@@ -13,7 +13,7 @@ import "../../../styles/beacons.css";
 
 type Crop = { x: number; y: number; width: number };
 type Clip = { id: string; title: string; duration_ms: number; category: string | null; mature: boolean; created_at: string; clipper: Chip | null; file: string; thumbnail: string | null };
-type Studio = { eligible: boolean; configured: boolean; uploads: boolean; daily_limit: number; remaining: number; last_crop: Crop | null; beacons: BeaconItem[]; clips: Clip[] };
+type Studio = { eligible: boolean; configured: boolean; uploads: boolean; daily_limit: number; remaining: number; last_crop: Crop | null; beacons: (BeaconItem & { clip_restricted: boolean })[]; clips: Clip[] };
 
 const STATUS: Record<string, string> = { DRAFT: "Waiting for upload", PROCESSING: "Processing", READY: "Ready to publish", PUBLISHED: "Published", REMOVED: "Removed by staff", FAILED: "Failed" };
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -184,7 +184,7 @@ function BeaconStudio() {
           </span>
           <div>
             <h3>{["READY", "PUBLISHED"].includes(b.status) ? <Link href={beaconPath(b.id)}>{b.title}</Link> : b.title}</h3>
-            <p className="muted">{STATUS[b.status] ?? b.status}{b.hidden && b.status === "PUBLISHED" ? " · Hidden by staff" : ""} · {b.source === "CLIP" ? "From a clip" : "Upload"}{b.duration_ms ? ` · ${duration(b.duration_ms)}` : ""}{item.clipper?.display_name ? ` · clipped by ${item.clipper.display_name}` : ""}</p>
+            <p className="muted">{STATUS[b.status] ?? b.status}{b.hidden && b.status === "PUBLISHED" ? " · Hidden by staff" : ""}{item.clip_restricted && b.status === "PUBLISHED" ? " · Hidden: its clip isn't public" : ""} · {b.source === "CLIP" ? "From a clip" : "Upload"}{b.duration_ms ? ` · ${duration(b.duration_ms)}` : ""}{item.clipper?.display_name ? ` · clipped by ${item.clipper.display_name}` : ""}</p>
             {b.failure && <p className="notice">{b.failure}</p>}
             {b.status === "PUBLISHED" && <p className="muted">{compact(b.views)} views · {compact(b.likes)} likes{s ? ` · ${s.completions} completions · ${s.follows} follows · ${s.live_joins} live joins` : ""}</p>}
             <div className="video-actions">
