@@ -99,9 +99,9 @@ export function HomeEditor({ onSaved }: { onSaved?: () => void }) {
       onDragStart={e => { setDragging(i); e.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => setDragging(null)}
       onDragOver={e => { e.preventDefault(); if (dragging !== null && dragging !== i) { moveTo(dragging, i); setDragging(i); } }}>
       <span className="drag-grip" aria-hidden="true">⋮⋮</span><span>{SECTION_NAMES[key]}</span>
-      <label className="checkbox small"><input type="checkbox" checked={!hidden.includes(key)} onChange={() => toggle(key)} /> Show</label>
+      <div className="row section-controls"><label className="checkbox small"><input type="checkbox" checked={!hidden.includes(key)} onChange={() => toggle(key)} /> Show</label>
       <button type="button" className="small quiet" disabled={i === 0} onClick={() => moveTo(i, i - 1)} aria-label={`Move ${SECTION_NAMES[key]} up`}>Up</button>
-      <button type="button" className="small quiet" disabled={i === list.length - 1} onClick={() => moveTo(i, i + 1)} aria-label={`Move ${SECTION_NAMES[key]} down`}>Down</button></li>)}</ol>
+      <button type="button" className="small quiet" disabled={i === list.length - 1} onClick={() => moveTo(i, i + 1)} aria-label={`Move ${SECTION_NAMES[key]} down`}>Down</button></div></li>)}</ol>
     {dirty && <button type="button" className="small" onClick={() => void saveOrder()}>Save Home</button>}
     <Status state={state} />
   </Section>;
