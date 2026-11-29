@@ -80,22 +80,27 @@ pub async fn erase(db: &mut PgConnection, user_id: &str) -> Result<()> {
 }
 pub async fn compact_council(db: &mut PgConnection, owner: &str) -> Result<()> {
     // Positions are constrained to 1..8 with a non-deferrable key, so renumber by re-inserting.
-    let members: Vec<String> =
-        sqlx::query_scalar("SELECT member_id FROM war_council WHERE user_id=$1 ORDER BY position")
-            .bind(owner)
-            .fetch_all(&mut *db)
-            .await?;
+    // A seat is a channel or a guild (migration 0181).
+    let seats: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT member_id,guild_id FROM war_council WHERE user_id=$1 ORDER BY position",
+    )
+    .bind(owner)
+    .fetch_all(&mut *db)
+    .await?;
     sqlx::query("DELETE FROM war_council WHERE user_id=$1")
         .bind(owner)
         .execute(&mut *db)
         .await?;
-    for (i, member) in members.iter().enumerate() {
-        sqlx::query("INSERT INTO war_council(user_id,position,member_id) VALUES($1,$2,$3)")
-            .bind(owner)
-            .bind(i as i32 + 1)
-            .bind(member)
-            .execute(&mut *db)
-            .await?;
+    for (i, (member, guild)) in seats.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO war_council(user_id,position,member_id,guild_id) VALUES($1,$2,$3,$4)",
+        )
+        .bind(owner)
+        .bind(i as i32 + 1)
+        .bind(member)
+        .bind(guild)
+        .execute(&mut *db)
+        .await?;
     }
     Ok(())
 }

@@ -268,20 +268,24 @@ Added October 21, 2026, to make bought and bot follows worthless.
 - The owner sees both numbers on Studio → Channel overview (`GET /api/me/followers`: counted, pending and the threshold).
 
 ## War Council (Top 8)
+The streamers and orgs a channel collaborates with or stands behind, in its own order (Joe, November 29, 2026: "like MySpace's top 8").
 - **Rules:**
-  - Up to 8 members in positions 1-8, with no duplicates and not including yourself.
-  - Members must be eligible (not internal, deleted, held or restricted), with no block in either direction at save time.
+  - Up to 8 seats in positions 1-8, with no duplicates and not including yourself. A seat holds a **channel** or a **guild** (an org, [GUILDS.md](GUILDS.md)); guilds and channels mix freely (migration `0181`: `war_council.guild_id`, exactly one of `member_id`/`guild_id`).
+  - Channel members must be eligible (not internal, deleted, held or restricted), with no block in either direction at save time. Guilds must be active and must not have blocked you.
   - No consent or notification is involved, and members don't have to be followed.
-- **Editing:** at `/studio/channel/war-council`: search by username or display name (10 results, eligible users only), add, reorder by drag or move up/down, remove. Saving replaces the whole list in one transaction.
+- **Editing:** at `/studio/channel/war-council`: search by username or display name (10 eligible users) and by guild name, tag or address (10 active guilds, verified first), add, reorder by move up/down, remove. Saving replaces the whole list in one transaction; `PUT /me/war-council {members}` takes usernames and `g/{slug}` for guilds.
 - **Errors:**
   - "Your War Council is full." (409)
   - "You can't add yourself."
   - "That user can't be added." (404 or 403)
+  - "That guild can't be added." (404)
 - **Display:**
-  - A framed 4x2 grid (2x4 on mobile) of square tiles, each with avatar, display name and @username, linking to the member's channel.
+  - A framed 4x2 grid (2x4 on mobile) of tiles, each with avatar, display name and @username, linking to the member's channel. Tiles grow to fit the name and handle (a forced square hid both at narrow widths, November 29, 2026).
+  - A channel that's live carries a LIVE tag and links to its watch page.
+  - A guild tile shows its emblem, name, and "Verified org" or "Guild" with its tag, linking to `/g/{slug}`.
   - Position 1 carries a crown mark (a static icon, no glow).
   - The section is titled "War Council".
-  - At read time, members who became ineligible are skipped and the remaining members fill the gaps in order. The stored positions are kept, and the owner sees "1 member is no longer available" with a remove action.
+  - At read time, members who became ineligible and guilds no longer active are skipped and the remaining seats fill the gaps in order. The stored positions are kept, and the owner sees "1 member is no longer available" with a remove action.
 - **Blocking:** removes the other user from your War Council and removes you from theirs, immediately.
 - **Stubs:**
   - Member tile color uses the viewer's theme accent; the member's faction badge waits for Module 4.
@@ -305,7 +309,7 @@ Added October 21, 2026, to make bought and bot follows worthless.
   - A compact card with thumbnail, title, artist and a play button.
   - The provider iframe is created **only after the visitor clicks play**: `youtube-nocookie.com/embed/ID`, or the `w.soundcloud.com/player` widget. Playback then starts in the iframe, and the default volume is applied through the provider's player API.
   - Never autoplays. The legacy autoplay flag is ignored.
-  - One player per page; it stops when the visitor navigates away.
+  - One player per channel. Once started it plays in a small "Now playing" dock (bottom right; a short strip above the bottom nav on phones) that **keeps playing while the visitor moves between the channel's tabs** (Home, Wall, Videos, Schedule, About), so the song sets the page's vibe instead of cutting out on every click. The header card turns into Stop. It stops on the watch page and pop-out chat (the stream has the sound), when the visitor opens another channel or leaves channel pages, and never restarts by itself when they come back (November 29, 2026).
   - Keyboard operable, with a visible pause control.
 - **Removal:** the owner can clear the song at any time.
 - **Import:**
@@ -1429,7 +1433,8 @@ The framed header carries the whole identity. Top to bottom:
   - **Shine.**
   - **Achievements.**
   - **Recent activity.**
-- **Ordering:** the owner orders them in the Persona editor (`profiles.home_order`). Sections that are empty are hidden from visitors, as before.
+  - **Sponsors** and **Streaming setup** (added November 29, 2026, so a channel can put its business front and center; both also stay on the About tab).
+- **Ordering:** the owner orders them in the Persona editor (`profiles.home_order`) by dragging or with Up and Down, and can turn any section off (`profiles.home_hidden`, migration `0181`). Sections that are empty are hidden from visitors, as before. Sections added later appear at the end, shown.
 - **The About tab** keeps sponsors and streaming setup. It's hidden when it has neither.
 - **Owner prompts:** empty sections no longer show per-section prompts to the owner. They're gathered into one "Finish your page" panel at the top of the owner's own Home, linking to each step. The page readiness checklist (P3) gains intro, About me, Currently, song and showcase.
 - **Viewer relationship line.** Signed-in visitors who aren't the owner see one line at the top of Home, about only themselves and this channel. For example: "You're a Regular here · Following since March 2026 · You're on their War Council". It shows the loyalty rank only once they've earned Engagement Valor here, plus "They're on your War Council" when it applies. Never a comparison or a count of other people.

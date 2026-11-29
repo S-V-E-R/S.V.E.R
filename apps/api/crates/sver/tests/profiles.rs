@@ -881,11 +881,32 @@ async fn follows_council_and_blocks(env: &Env) {
             .await,
         StatusCode::NOT_FOUND
     );
+    // A seat can hold a guild (an org), saved by its page address.
+    sqlx::query("INSERT INTO guilds(id,slug,name,tag,verified) VALUES('guild-council','Iron_Pact','Iron Pact','IRON',true)")
+        .execute(&env.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        alice
+            .status(
+                "PUT",
+                "/api/me/war-council",
+                json!({"members": ["g/no_such_guild"]})
+            )
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        alice
+            .ok("GET", "/api/me/war-council/search?q=iron", Value::Null)
+            .await["guilds"][0]["slug"],
+        "Iron_Pact"
+    );
     alice
         .ok(
             "PUT",
             "/api/me/war-council",
-            json!({"members": ["Ally_3x", "Ally_1x", "DaveDoes"]}),
+            json!({"members": ["Ally_3x", "Ally_1x", "DaveDoes", "g/iron_pact"]}),
         )
         .await;
     let council = env
@@ -897,9 +918,16 @@ async fn follows_council_and_blocks(env: &Env) {
         .as_array()
         .unwrap()
         .iter()
-        .map(|m| m["user"]["username"].as_str().unwrap())
+        .map(|m| {
+            m["user"]["username"]
+                .as_str()
+                .or(m["guild"]["name"].as_str())
+                .unwrap()
+        })
         .collect();
-    assert_eq!(names, ["Ally_3x", "Ally_1x", "DaveDoes"]);
+    assert_eq!(names, ["Ally_3x", "Ally_1x", "DaveDoes", "Iron Pact"]);
+    assert_eq!(council["members"][3]["guild"]["verified"], true);
+    assert!(council["members"][3]["user"].is_null());
     assert!(
         !alice
             .ok("GET", "/api/me/war-council/search?q=ally", Value::Null)
@@ -947,7 +975,32 @@ async fn follows_council_and_blocks(env: &Env) {
     alice.ok("PUT", "/api/blocks/DaveDoes", Value::Null).await;
     assert_eq!(env.count("SELECT count(*) FROM follows f JOIN users a ON a.id=f.follower_id JOIN users b ON b.id=f.following_id WHERE (a.username,b.username) IN (('DaveDoes','Alice_Plays'),('Alice_Plays','DaveDoes'))").await, 0);
     assert_eq!(env.count("SELECT count(*) FROM war_council w JOIN users m ON m.id=w.member_id JOIN users o ON o.id=w.user_id WHERE (o.username='Alice_Plays' AND m.username='DaveDoes') OR (o.username='DaveDoes' AND m.username='Alice_Plays')").await, 0);
-    assert_eq!(env.count("SELECT max(position)::bigint FROM war_council w JOIN users o ON o.id=w.user_id WHERE o.username='Alice_Plays'").await, 2, "Positions are compacted");
+    assert_eq!(env.count("SELECT max(position)::bigint FROM war_council w JOIN users o ON o.id=w.user_id WHERE o.username='Alice_Plays'").await, 3, "Positions are compacted");
+    assert_eq!(env.count("SELECT position::bigint FROM war_council w JOIN users o ON o.id=w.user_id WHERE o.username='Alice_Plays' AND w.guild_id='guild-council'").await, 3, "Compaction keeps guild seats");
+    // An archived guild is skipped for visitors and counted as unavailable for the owner.
+    sqlx::query("UPDATE guilds SET status='ARCHIVED' WHERE id='guild-council'")
+        .execute(&env.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        env.anon
+            .ok("GET", "/api/channels/Alice_Plays", Value::Null)
+            .await["war_council"]["members"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        alice
+            .ok("GET", "/api/channels/Alice_Plays", Value::Null)
+            .await["war_council"]["unavailable_count"],
+        1
+    );
+    sqlx::query("DELETE FROM guilds WHERE id='guild-council'")
+        .execute(&env.app.db)
+        .await
+        .unwrap();
     assert_eq!(
         dave.ok("GET", "/api/channels/Alice_Plays", Value::Null)
             .await["viewer"]["blocked"],
@@ -4760,11 +4813,13 @@ async fn persona_pass(env: &Env) {
         .unwrap();
     let mine = owner.ok("GET", "/api/me/persona", Value::Null).await;
     assert_eq!(mine["variants"], json!(["forge", "ash"]));
-    assert_eq!(mine["home_order"].as_array().unwrap().len(), 9);
+    assert_eq!(mine["home_order"].as_array().unwrap().len(), 11);
+    assert_eq!(mine["home_hidden"], json!([]));
     // Another faction's variant, an unknown section or a made-up verb are refused.
     for bad in [
         json!({"theme_variant": "moon"}),
         json!({"home_order": ["wall", "guestbook"]}),
+        json!({"home_hidden": ["guestbook"]}),
         json!({"currently_verb": "DANCING"}),
     ] {
         assert_eq!(
@@ -4776,7 +4831,7 @@ async fn persona_pass(env: &Env) {
         .ok(
             "PUT",
             "/api/me/persona",
-            json!({"theme_variant": "forge", "home_order": ["wall", "about_me"], "page_layout": "stream", "currently_verb": "PLAYING", "currently_text": "Celeste", "song_why": "It plays every reset"}),
+            json!({"theme_variant": "forge", "home_order": ["wall", "about_me"], "home_hidden": ["activity", "sponsors"], "page_layout": "stream", "currently_verb": "PLAYING", "currently_text": "Celeste", "song_why": "It plays every reset"}),
         )
         .await;
     let page = guest
@@ -4789,9 +4844,10 @@ async fn persona_pass(env: &Env) {
     assert_eq!(c["home_order"][1], "about_me");
     assert_eq!(
         c["home_order"].as_array().unwrap().len(),
-        9,
+        11,
         "the rest follow"
     );
+    assert_eq!(c["home_hidden"], json!(["activity", "sponsors"]));
     assert_eq!(c["currently"]["label"], "Playing");
     assert_eq!(c["currently"]["text"], "Celeste");
     assert_eq!(c["song_why"], "It plays every reset");
