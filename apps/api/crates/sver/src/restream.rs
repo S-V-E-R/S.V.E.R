@@ -90,13 +90,13 @@ async fn check_server(app: &App, server: &str) -> Result<String> {
     if parsed.host_str().is_none() {
         return Err(Error::bad(SERVER_HELP));
     }
-    if app.config.production {
-        if let Err(refused) = resolve(&parsed).await {
-            return Err(Error::bad(match refused {
-                Refused::Unresolved => "That server address didn't resolve.",
-                Refused::Private => "Restreams can't go to private addresses.",
-            }));
-        }
+    if app.config.production
+        && let Err(refused) = resolve(&parsed).await
+    {
+        return Err(Error::bad(match refused {
+            Refused::Unresolved => "That server address didn't resolve.",
+            Refused::Private => "Restreams can't go to private addresses.",
+        }));
     }
     Ok(parsed.as_str().trim_end_matches('/').to_string())
 }
@@ -322,7 +322,11 @@ type Target = (String, Option<String>);
 /// must not start: nothing resolved, or one of the addresses isn't public.
 fn target(server: &str, addrs: &[IpAddr]) -> Option<Target> {
     let mut url = url::Url::parse(server).ok()?;
-    let first = *addrs.first()?;
+    // Docker's default bridge has no IPv6 route, so prefer IPv4 when a host has both.
+    let first = *addrs
+        .iter()
+        .find(|ip| ip.is_ipv4())
+        .or_else(|| addrs.first())?;
     if addrs.iter().any(|ip| !crate::boards::public(*ip)) {
         return None;
     }
