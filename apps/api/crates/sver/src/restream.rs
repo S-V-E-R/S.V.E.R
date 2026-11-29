@@ -12,7 +12,7 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::IpAddr,
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
@@ -24,6 +24,8 @@ pub const MAX_DESTINATIONS: i64 = 3;
 const LIVE_AFTER: Duration = Duration::from_secs(15);
 /// Fast failures in a row before the destination shows "key rejected".
 const REJECT_AFTER: u32 = 3;
+/// The longest a starting relay waits for its server's name to resolve.
+const RESOLVE_WITHIN: Duration = Duration::from_secs(5);
 const SERVER_HELP: &str = "Enter the platform's full rtmp:// or rtmps:// server address.";
 
 /// Default ingest servers; Kick and custom destinations give their own (Kick's differs per account).
@@ -45,6 +47,35 @@ pub fn after_exit(ran: Duration, failures: u32) -> (&'static str, u64, u32) {
     }
 }
 
+/// Why a server's address can't be used.
+enum Refused {
+    /// The name didn't resolve, which can pass.
+    Unresolved,
+    /// It resolved to nothing, or to an address that isn't public.
+    Private,
+}
+/// The addresses a server's host resolves to, all of them public. Checked when a destination is
+/// saved and again each time a relay starts, because a name can point somewhere else later.
+async fn resolve(server: &url::Url) -> std::result::Result<Vec<IpAddr>, Refused> {
+    let host = server
+        .host_str()
+        .ok_or(Refused::Private)?
+        .trim_matches(['[', ']']);
+    let default = match server.scheme() {
+        "rtmps" => 443,
+        _ => 1935,
+    };
+    let port = server.port().unwrap_or(default);
+    let addrs: Vec<IpAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|_| Refused::Unresolved)?
+        .map(|a| a.ip())
+        .collect();
+    if addrs.is_empty() || addrs.iter().any(|ip| !crate::boards::public(*ip)) {
+        return Err(Refused::Private);
+    }
+    Ok(addrs)
+}
 /// An rtmp:// or rtmps:// server on a public address (no credentials, no private hosts).
 async fn check_server(app: &App, server: &str) -> Result<String> {
     let parsed = url::Url::parse(server.trim()).map_err(|_| Error::bad(SERVER_HELP))?;
@@ -56,20 +87,15 @@ async fn check_server(app: &App, server: &str) -> Result<String> {
             "Put the stream key in the key field, not in the server address.",
         ));
     }
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| Error::bad(SERVER_HELP))?
-        .trim_matches(['[', ']'])
-        .to_string();
+    if parsed.host_str().is_none() {
+        return Err(Error::bad(SERVER_HELP));
+    }
     if app.config.production {
-        let port = parsed.port().unwrap_or(1935);
-        let addrs: Vec<IpAddr> = tokio::net::lookup_host((host.as_str(), port))
-            .await
-            .map_err(|_| Error::bad("That server address didn't resolve."))?
-            .map(|a| a.ip())
-            .collect();
-        if addrs.is_empty() || addrs.iter().any(|ip| !crate::boards::public(*ip)) {
-            return Err(Error::bad("Restreams can't go to private addresses."));
+        if let Err(refused) = resolve(&parsed).await {
+            return Err(Error::bad(match refused {
+                Refused::Unresolved => "That server address didn't resolve.",
+                Refused::Private => "Restreams can't go to private addresses.",
+            }));
         }
     }
     Ok(parsed.as_str().trim_end_matches('/').to_string())
@@ -251,6 +277,9 @@ struct Supervisor {
     relays: HashMap<String, Relay>,
     /// Destination → (don't start before, failures in a row).
     waits: HashMap<String, (Instant, u32)>,
+    /// Destinations a tick is checking the address of right now. Changing or deleting one takes
+    /// it out, so that tick doesn't start it with what it read before the change.
+    resolving: HashSet<String>,
 }
 static SUPERVISOR: LazyLock<Mutex<Supervisor>> = LazyLock::new(Mutex::default);
 
@@ -275,6 +304,7 @@ fn forget(id: &str) {
     let mut s = SUPERVISOR.lock().unwrap_or_else(|e| e.into_inner());
     s.relays.remove(id); // kill_on_drop ends the process
     s.waits.remove(id);
+    s.resolving.remove(id);
 }
 async fn status(app: &App, id: &str, status: &str, detail: Option<&str>) -> Result<()> {
     sqlx::query("UPDATE restream_destinations SET status=$2,detail=$3,status_at=now() WHERE id=$1 AND (status,detail) IS DISTINCT FROM ($2,$3)")
@@ -286,6 +316,31 @@ async fn status(app: &App, id: &str, status: &str, detail: Option<&str>) -> Resu
     Ok(())
 }
 type Wanted = (String, String, String, String, String);
+/// Where a relay connects: the output URL without the key, and the `-rtmp_tcurl` to send with it.
+type Target = (String, Option<String>);
+/// How a relay reaches `server`, given the addresses its host resolved to just now. None means it
+/// must not start: nothing resolved, or one of the addresses isn't public.
+fn target(server: &str, addrs: &[IpAddr]) -> Option<Target> {
+    let mut url = url::Url::parse(server).ok()?;
+    let first = *addrs.first()?;
+    if addrs.iter().any(|ip| !crate::boards::public(*ip)) {
+        return None;
+    }
+    if url.scheme() == "rtmps" {
+        // ponytail: TLS needs the hostname for SNI, so the URL stays as saved and ffmpeg resolves
+        // the name again milliseconds after this check; a very short rebinding window remains.
+        // The durable fix is an egress firewall around a separate restream container.
+        return Some((server.to_string(), None));
+    }
+    if url.scheme() != "rtmp" {
+        return None;
+    }
+    // ffmpeg gets the address that was just checked, so it never resolves the name itself; the
+    // tcurl keeps the platform's own hostname in the RTMP connect.
+    url.set_ip_host(first).ok()?;
+    let connect = url.as_str().trim_end_matches('/').to_string();
+    Some((connect, Some(server.to_string())))
+}
 
 /// Every few seconds: start relays for live channels' enabled destinations, notice exits, back off,
 /// and stop relays that are no longer wanted. `source` is where relays pull from.
@@ -297,6 +352,8 @@ pub async fn tick(app: &App, source: &str) -> Result<()> {
         .fetch_all(&app.db)
         .await?;
     let mut updates: Vec<(String, &'static str, Option<&'static str>)> = Vec::new();
+    // What starts this tick, each with its unsealed key.
+    let mut starting: Vec<(&Wanted, String)> = Vec::new();
     {
         let mut s = SUPERVISOR.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
@@ -334,11 +391,12 @@ pub async fn tick(app: &App, source: &str) -> Result<()> {
             }
         }
         // Starts, within capacity.
-        for (id, server, sealed, broadcast, public_id) in &wanted {
+        for dest in &wanted {
+            let (id, _, sealed, _, _) = dest;
             if s.relays.contains_key(id) || s.waits.get(id).is_some_and(|w| w.0 > now) {
                 continue;
             }
-            if s.relays.len() >= capacity() {
+            if s.relays.len() + starting.len() >= capacity() {
                 updates.push((id.clone(), "waiting", Some("Restreaming is at capacity right now. This destination starts when space frees up; your S.V.E.R stream isn't affected.")));
                 continue;
             }
@@ -346,8 +404,80 @@ pub async fn tick(app: &App, source: &str) -> Result<()> {
                 updates.push((id.clone(), "rejected", Some("Save the stream key again.")));
                 continue;
             };
+            starting.push((dest, key));
+        }
+        s.resolving = starting.iter().map(|(dest, _)| dest.0.clone()).collect();
+    }
+    // Each server's address is checked again now, since the name can point somewhere else than
+    // when it was saved. The lock is released first: it's never held across an await.
+    let mut found: Vec<Option<std::result::Result<Target, Refused>>> = Vec::new();
+    let mut lookups = tokio::task::JoinSet::new();
+    for (at, (dest, _)) in starting.iter().enumerate() {
+        let server = dest.1.clone();
+        if !app.config.production {
+            // Development connects as saved, so relays can reach local test servers.
+            found.push(Some(Ok((server, None))));
+            continue;
+        }
+        found.push(None);
+        lookups.spawn(async move {
+            let addrs = match url::Url::parse(&server) {
+                Ok(url) => tokio::time::timeout(RESOLVE_WITHIN, resolve(&url))
+                    .await
+                    .unwrap_or(Err(Refused::Unresolved)),
+                Err(_) => Err(Refused::Private),
+            };
+            let decided = addrs.and_then(|a| target(&server, &a).ok_or(Refused::Private));
+            (at, decided)
+        });
+    }
+    while let Some(done) = lookups.join_next().await {
+        if let Ok((at, decided)) = done {
+            found[at] = Some(decided);
+        }
+    }
+    {
+        let mut s = SUPERVISOR.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let unchanged = std::mem::take(&mut s.resolving);
+        for ((dest, key), decided) in starting.into_iter().zip(found) {
+            let (id, _, _, broadcast, public_id) = dest;
+            // Changed or deleted during the check: the next tick starts it with what was saved.
+            if !unchanged.contains(id)
+                || s.relays.contains_key(id)
+                || s.waits.get(id).is_some_and(|w| w.0 > now)
+            {
+                continue;
+            }
+            let (connect, tcurl) = match decided {
+                Some(Ok(decided)) => decided,
+                Some(Err(Refused::Unresolved)) => {
+                    // Backs off like a relay that failed straight away.
+                    let failures = s.waits.get(id).map_or(0, |w| w.1);
+                    let (_, wait, failures) = after_exit(Duration::ZERO, failures);
+                    s.waits
+                        .insert(id.clone(), (now + Duration::from_secs(wait), failures));
+                    updates.push((
+                        id.clone(),
+                        "reconnecting",
+                        Some("Couldn't reach the platform; retrying."),
+                    ));
+                    continue;
+                }
+                Some(Err(Refused::Private)) => {
+                    // The long wait of a rejection; saving the destination again clears it.
+                    let (_, wait, failures) = after_exit(Duration::ZERO, REJECT_AFTER);
+                    s.waits
+                        .insert(id.clone(), (now + Duration::from_secs(wait), failures));
+                    updates.push((id.clone(), "rejected", Some("This server address can't be used for restreaming. Check the server address and save it again.")));
+                    continue;
+                }
+                // The check didn't finish; the next tick tries again.
+                None => continue,
+            };
             // Output goes nowhere: ffmpeg's messages can contain the destination key.
-            let child = Command::new("ffmpeg")
+            let mut command = Command::new("ffmpeg");
+            command
                 .args(["-hide_banner", "-loglevel", "quiet", "-nostdin"])
                 .args(["-rw_timeout", "15000000", "-i"])
                 .arg(format!("{source}/{public_id}"))
@@ -355,8 +485,13 @@ pub async fn tick(app: &App, source: &str) -> Result<()> {
                 // video and audio go out (FLV can't carry other streams).
                 .args(["-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-f", "flv"])
                 .args(["-rw_timeout", "15000000"])
-                .args(["-flvflags", "no_duration_filesize"])
-                .arg(format!("{server}/{key}"))
+                .args(["-flvflags", "no_duration_filesize"]);
+            if let Some(tcurl) = &tcurl {
+                // The output URL has the address, so this carries the platform's hostname.
+                command.args(["-rtmp_tcurl", tcurl.as_str()]);
+            }
+            let child = command
+                .arg(format!("{connect}/{key}"))
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -414,5 +549,59 @@ mod tests {
             after_exit(Duration::from_secs(600), 2),
             ("reconnecting", 2, 1)
         );
+    }
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
+    }
+    fn to(connect: &str, tcurl: Option<&str>) -> Option<Target> {
+        Some((connect.to_string(), tcurl.map(str::to_string)))
+    }
+    #[test]
+    fn rtmp_relays_connect_to_the_checked_address() {
+        let server = "rtmp://live.example.com/app";
+        assert_eq!(
+            target(server, &[ip("8.8.8.8"), ip("1.1.1.1")]),
+            to("rtmp://8.8.8.8/app", Some(server))
+        );
+        // IPv6 goes in brackets.
+        assert_eq!(
+            target(server, &[ip("2606:4700:4700::1111")]),
+            to("rtmp://[2606:4700:4700::1111]/app", Some(server))
+        );
+        // A custom port and the whole path are kept.
+        let server = "rtmp://ingest.example.com:1936/live/extra";
+        assert_eq!(
+            target(server, &[ip("8.8.8.8")]),
+            to("rtmp://8.8.8.8:1936/live/extra", Some(server))
+        );
+    }
+    #[test]
+    fn rtmps_relays_keep_the_hostname() {
+        // TLS needs the name, so the URL stays as saved and no tcurl is sent.
+        let server = "rtmps://live.example.com:443/app";
+        assert_eq!(
+            target(server, &[ip("8.8.8.8"), ip("1.1.1.1")]),
+            to(server, None)
+        );
+    }
+    #[test]
+    fn relays_never_start_towards_private_addresses() {
+        let public = ip("8.8.8.8");
+        for server in [
+            "rtmp://live.example.com/app",
+            "rtmps://live.example.com/app",
+        ] {
+            for bad in [
+                "10.0.0.5",
+                "127.0.0.1",
+                "169.254.169.254",
+                "::ffff:10.0.0.5",
+            ] {
+                assert_eq!(target(server, &[ip(bad)]), None, "{server} {bad}");
+                // One private address among public ones is enough.
+                assert_eq!(target(server, &[public, ip(bad)]), None, "{server} {bad}");
+            }
+            assert_eq!(target(server, &[]), None, "{server}");
+        }
     }
 }
