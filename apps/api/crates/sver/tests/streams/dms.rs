@@ -308,9 +308,10 @@ pub async fn exercise(e: &Env) {
         .await
         .unwrap();
     assert_eq!(left, vec![id], "only the reported message is held");
+    e.sql("DELETE FROM reports WHERE target_type='dm_message'")
+        .await;
+    e.clear_audit("WHERE action='dm_read'").await;
     for statement in [
-        "DELETE FROM reports WHERE target_type='dm_message'",
-        "DELETE FROM moderation_actions WHERE action='dm_read'",
         "DELETE FROM staff_roles WHERE user_id='dm-staff'",
         "DELETE FROM dm_conversations",
     ] {
@@ -692,9 +693,10 @@ async fn private_mode(e: &Env) {
             .0,
         StatusCode::OK
     );
+    e.sql("DELETE FROM reports WHERE target_type='dm_message'")
+        .await;
+    e.clear_audit("WHERE action='dm_read'").await;
     for statement in [
-        "DELETE FROM reports WHERE target_type='dm_message'",
-        "DELETE FROM moderation_actions WHERE action='dm_read'",
         "DELETE FROM staff_roles WHERE user_id='dm-pstaff'",
         "DELETE FROM dm_conversations",
     ] {

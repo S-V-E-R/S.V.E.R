@@ -322,14 +322,10 @@ pub async fn exercise(e: &Env) {
         assert!(actions.iter().any(|a| a == action), "{action} audited");
     }
 
-    for statement in [
-        "DELETE FROM appeals",
-        "DELETE FROM account_bans",
-        "DELETE FROM moderation_actions",
-        "DELETE FROM follows",
-        "DELETE FROM staff_roles",
-    ] {
-        e.sql(statement).await;
-    }
+    e.sql("DELETE FROM appeals").await;
+    e.sql("DELETE FROM account_bans").await;
+    e.clear_audit("").await;
+    e.sql("DELETE FROM follows").await;
+    e.sql("DELETE FROM staff_roles").await;
     e.sql("DELETE FROM users WHERE id LIKE 'ban-%'").await;
 }

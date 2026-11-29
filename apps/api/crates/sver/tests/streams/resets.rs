@@ -169,13 +169,10 @@ pub async fn exercise(e: &Env) {
         .fetch_one(&e.app.db).await.unwrap();
     assert_eq!(audited, 1);
 
-    for statement in [
-        "DELETE FROM username_holds WHERE user_id LIKE 'reset-%'",
-        "DELETE FROM moderation_actions",
-        "DELETE FROM follows",
-        "DELETE FROM staff_roles",
-    ] {
-        e.sql(statement).await;
-    }
+    e.sql("DELETE FROM username_holds WHERE user_id LIKE 'reset-%'")
+        .await;
+    e.clear_audit("").await;
+    e.sql("DELETE FROM follows").await;
+    e.sql("DELETE FROM staff_roles").await;
     e.sql("DELETE FROM users WHERE id LIKE 'reset-%'").await;
 }
