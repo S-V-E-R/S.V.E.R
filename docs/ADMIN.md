@@ -76,10 +76,11 @@ The page only reads. Every action happens on its own page.
   - Restore content: when an appeal is overturned, or a removal was a mistake.
   - Staff never set someone's email as verified, and never set a password.
 - **Take It Down** (`/admin/take-it-down`): the request queue, countdowns, removal and copy-matching tools, and the 3-year records ([TAKE_IT_DOWN.md](TAKE_IT_DOWN.md)).
-- **Child safety** (`/admin/child-safety`, admin only):
-  - **Matches:** a hash match from the matching service in [BEACONS.md](BEACONS.md) blocks the media and opens a case here.
-  - **Media stays hidden:** staff see the match details, not the media, unless viewing is unavoidable to confirm a report.
-  - **NCMEC reports:** filed from here and logged.
+- **Child safety** (`/admin/child-safety`, admin only; planned, not built). There is no in-app hash matching, case page or NCMEC filing flow yet. Today's process:
+  - **Matches:** a hash-matching scan of images served from the media domain is switched on at the CDN level. On a match it blocks the URL and emails staff.
+  - **Removal:** staff remove and quarantine the image with the Take It Down staff tools, which also block exact copies.
+  - **Media stays hidden:** staff work from the match details, not the media, unless viewing is unavoidable to confirm a report.
+  - **NCMEC reports:** staff file the CyberTipline report by hand. A Take It Down request that involves a minor cannot close until staff record a reference.
 - **Copyright** (`/admin/copyright`): notices, counter-notices, the waiting period before restoring content, and repeat-infringer counts ([VODS_CLIPS.md](VODS_CLIPS.md)).
 
 **Integrity**

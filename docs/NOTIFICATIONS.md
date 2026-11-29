@@ -105,6 +105,8 @@ Legacy kept notification preferences and a notifications list, but most types we
 
 ## Done when
 
+**Status:** not all of this is met yet. Items 2, 3, 6, 8 and 9 hold. Item 1 is partly met: opening `/notifications` marks everything read, there are no filters, and only go-live notifications are grouped. Item 4 is not met: there is no email digest setting, and only go-live email has one-click unsubscribe. Item 5 (quiet hours) and item 7 (hourly and daily push caps) are not built. Settings also has no muted-channels list.
+
 1. The bell, the panel and `/notifications` show live unread counts and grouped notifications, and mark as read across tabs.
 2. Each type obeys its settings. Required notices can't be turned off. Per-channel mutes and blocks always suppress.
 3. Push works in desktop browsers and in the installed web app on phones, and failed subscriptions are cleaned up.
