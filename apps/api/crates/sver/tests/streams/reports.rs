@@ -204,6 +204,7 @@ pub async fn exercise(e: &Env) {
     for statement in [
         "UPDATE moderation_actions SET note='x'",
         "DELETE FROM moderation_actions",
+        "TRUNCATE moderation_actions",
     ] {
         let refused = sqlx::query(statement).execute(&e.app.db).await;
         let err = refused.unwrap_err().to_string();
