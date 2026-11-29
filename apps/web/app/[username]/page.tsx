@@ -12,19 +12,30 @@ import { ActivityFeed } from "../../components/ActivityFeed";
 import { Achievements } from "../../components/Achievements";
 import { Shine } from "../../components/Shine";
 import { TrailerCard } from "../../components/TrailerCard";
+import { GuildEmblem } from "../../components/Guilds";
+import { SetupSection, Sponsors, hasSetup, hasSponsors, type About } from "../../components/AboutSections";
 import { apiGet } from "../../lib/server-api";
 import { channelMetadata, loadChannel, type ChannelParams } from "../../lib/channel";
-import { HOME_SECTIONS, type ActivityItem, type Channel, type Chip, type HomeSection } from "../../lib/types";
+import { HOME_SECTIONS, type ActivityItem, type Channel, type HomeSection } from "../../lib/types";
 
-/** A square War Council tile linking to the member's channel; position 1 carries a static crown (docs/PROFILES.md, War Council). */
-function CouncilTile({ user, crown }: { user: Chip; crown: boolean }) {
+type Seat = Channel["war_council"]["members"][number];
+/** A War Council tile linking to the member's channel or the guild's page; position 1 carries a
+ *  static crown, and live channels a LIVE tag (docs/PROFILES.md, War Council). */
+function CouncilTile({ seat }: { seat: Seat }) {
+  const { user, guild, crown } = seat;
+  const crownMark = crown && <span className="crown" title="Top spot" role="img" aria-label="Top spot"><svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeLinejoin="round" aria-hidden="true"><path d="M1.5 9.5h9L10 3.5 7.8 5.5 6 2 4.2 5.5 2 3.5z" /></svg></span>;
+  if (guild) return <Link className="council-tile" href={`/g/${guild.slug}`}>
+    {crownMark}<GuildEmblem guild={{ name: guild.name, tag: guild.tag, avatar: guild.image }} size={72} />
+    <strong>{guild.name}</strong><span className="handle">{guild.verified ? "Verified org" : "Guild"} · {guild.tag}</span>
+  </Link>;
+  if (!user) return null;
   const body = <>
-    {crown && <span className="crown" title="Top spot" role="img" aria-label="Top spot"><svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeLinejoin="round" aria-hidden="true"><path d="M1.5 9.5h9L10 3.5 7.8 5.5 6 2 4.2 5.5 2 3.5z" /></svg></span>}
+    {crownMark}{user.live && <span className="live badge council-live">Live</span>}
     <Avatar sizes={user.avatar} name={user.display_name} size={72} />
     {user.faction && <Crest faction={user.faction} size={18} />}<strong>{user.display_name}</strong>
     {user.username && <span className="handle">@{user.username}</span>}
   </>;
-  return user.linked && user.username ? <Link className="council-tile" href={`/${user.username}`}>{body}</Link> : <span className="council-tile">{body}</span>;
+  return user.linked && user.username ? <Link className="council-tile" href={`/${user.username}${user.live ? "/live" : ""}`}>{body}</Link> : <span className="council-tile">{body}</span>;
 }
 
 export async function generateMetadata({ params }: { params: ChannelParams }) {
@@ -83,15 +94,19 @@ export default async function ChannelHome({ params, searchParams }: { params: Ch
   const council = data.war_council.members;
   const posts = [...data.wall_preview.pinned, ...data.wall_preview.latest];
   const schedule = data.schedule_next.items;
-  const [activityRes, videosRes] = await Promise.all([
+  const hidden = new Set(c.home_hidden ?? []);
+  const order: HomeSection[] = (c.home_order?.length ? c.home_order : [...HOME_SECTIONS]).filter(k => !hidden.has(k));
+  const wantsAbout = order.includes("sponsors") || order.includes("setup");
+  const [activityRes, videosRes, aboutRes] = await Promise.all([
     apiGet<{ items: ActivityItem[]; next_cursor: string | null }>(`/api/channels/${encodeURIComponent(c.username)}/activity`),
     c.has_videos ? apiGet<{ videos: VideoCard[] }>(`/api/channels/${encodeURIComponent(c.username)}/videos?popular=false&offset=0`) : Promise.resolve({ data: null }),
+    wantsAbout ? apiGet<About>(`/api/channels/${encodeURIComponent(c.username)}/about`) : Promise.resolve({ data: null }),
   ]);
+  const about = aboutRes.data;
   const activity = activityRes.data;
   const videos = (videosRes.data?.videos ?? []).filter(v => v.video.kind !== "VOD").slice(0, 3);
   const intro = data.header?.intro_body ? data.header : null;
   const owner = viewer.is_owner;
-  const order: HomeSection[] = c.home_order?.length ? c.home_order : [...HOME_SECTIONS];
   // Each section renders only with content; the owner's empty ones are listed in Finish your page.
   const sections: Record<HomeSection, React.ReactNode> = {
     trailer: c.trailer && <TrailerCard key="trailer" trailer={c.trailer} />,
@@ -101,7 +116,7 @@ export default async function ChannelHome({ params, searchParams }: { params: Ch
     </div>,
     war_council: council.length > 0 && <section key="war_council" className="panel section">
       <h2>War Council</h2>
-      <ol className="council">{council.map(m => <li key={m.position} className={m.crown ? "crowned" : undefined}><CouncilTile user={m.user} crown={m.crown} /></li>)}</ol>
+      <ol className="council">{council.map(m => <li key={m.position} className={m.crown ? "crowned" : undefined}><CouncilTile seat={m} /></li>)}</ol>
       {owner && data.war_council.unavailable_count > 0 && <p className="muted">{data.war_council.unavailable_count} member(s) are no longer available and are hidden. <Link href="/studio/channel#war-council">Review</Link></p>}
     </section>,
     wall: (posts.length > 0 || data.wall_preview.viewer.can_post) && <section key="wall" className="panel section">
@@ -119,6 +134,8 @@ export default async function ChannelHome({ params, searchParams }: { params: Ch
     shine: <Shine key="shine" username={c.username} isOwner={owner} signedIn={!!viewer.signed_in} />,
     achievements: <Achievements key="achievements" username={c.username} />,
     activity: activity && <ActivityFeed key="activity" username={c.username} initial={activity} isOwner={owner} />,
+    sponsors: hasSponsors(about) && <Sponsors key="sponsors" about={about} prompt={false} />,
+    setup: hasSetup(about) && <SetupSection key="setup" about={about} prompt={false} />,
   };
   return <ChannelFrame data={data} path={`/${c.username}`}>
     {!owner && <RelationshipLine data={data} />}

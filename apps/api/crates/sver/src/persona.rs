@@ -11,9 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-/// Home's sections, in the default order. The owner can reorder them; none can be dropped,
-/// and empty ones are hidden from visitors.
-pub const HOME_SECTIONS: [&str; 9] = [
+/// Home's sections, in the default order. The owner can reorder and hide them (`home_hidden`),
+/// and empty ones are hidden from visitors. Sponsors and setup also stay on the About tab.
+pub const HOME_SECTIONS: [&str; 11] = [
     "trailer",
     "about_me",
     "war_council",
@@ -23,6 +23,8 @@ pub const HOME_SECTIONS: [&str; 9] = [
     "shine",
     "achievements",
     "activity",
+    "sponsors",
+    "setup",
 ];
 /// The words "Currently" can start with.
 pub const CURRENTLY: [(&str, &str); 6] = [
@@ -65,9 +67,17 @@ pub fn currently_label(verb: &str) -> Option<&'static str> {
     CURRENTLY.iter().find(|(k, _)| *k == verb).map(|(_, l)| *l)
 }
 
-type Row = (String, String, String, String, String, Vec<String>);
+type Row = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    Vec<String>,
+    Vec<String>,
+);
 async fn row(db: &mut PgConnection, user: &str) -> Res<Row> {
-    Ok(sqlx::query_as("SELECT currently_verb,currently_text,song_why,theme_variant,page_layout,home_order FROM profiles WHERE user_id=$1")
+    Ok(sqlx::query_as("SELECT currently_verb,currently_text,song_why,theme_variant,page_layout,home_order,home_hidden FROM profiles WHERE user_id=$1")
         .bind(user)
         .fetch_optional(db)
         .await?
@@ -80,7 +90,7 @@ pub async fn channel_fields(
     user: &str,
     faction: Option<&str>,
 ) -> Res<Value> {
-    let (verb, current, why, variant, layout, order) = row(db, user).await?;
+    let (verb, current, why, variant, layout, order, hidden) = row(db, user).await?;
     let level = progression::level(progression::total(db, user).await?);
     let (streamed, has_videos, has_beacons, live_category): (bool, bool, bool, Option<String>) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND confirmed_live_at IS NOT NULL),
@@ -115,6 +125,7 @@ pub async fn channel_fields(
         "theme_variant": variant,
         "layout": layout,
         "home_order": home_order(&order),
+        "home_hidden": hidden,
     }))
 }
 
@@ -152,7 +163,7 @@ pub async fn relationship(db: &mut PgConnection, channel: &str, viewer: &str) ->
 pub async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = signed_in(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
-    let (verb, current, why, variant, layout, order) = row(&mut db, &user.id).await?;
+    let (verb, current, why, variant, layout, order, hidden) = row(&mut db, &user.id).await?;
     let faction = crate::factions::membership(&mut db, &user.id).await?;
     let revision: i64 = sqlx::query_scalar(
         "SELECT coalesce((SELECT revision FROM profile_sections WHERE user_id=$1 AND section='persona'),0)",
@@ -169,6 +180,7 @@ pub async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         "faction": faction,
         "page_layout": layout,
         "home_order": home_order(&order),
+        "home_hidden": hidden,
         "sections": HOME_SECTIONS,
         "verbs": CURRENTLY.iter().map(|(k, l)| json!({"verb": k, "label": l})).collect::<Vec<_>>(),
         "revision": revision,
@@ -183,6 +195,7 @@ pub struct PersonaInput {
     theme_variant: Option<String>,
     page_layout: Option<String>,
     home_order: Option<Vec<String>>,
+    home_hidden: Option<Vec<String>>,
     revision: Option<i64>,
 }
 
@@ -220,11 +233,16 @@ pub async fn save(
             "Choose stream first or persona first.",
         ));
     }
-    if let Some(order) = &input.home_order
-        && (order.len() > HOME_SECTIONS.len()
-            || order.iter().any(|s| !HOME_SECTIONS.contains(&s.as_str())))
-    {
-        return Err(Fail::field("home_order", "Unknown section."));
+    for (field, list) in [
+        ("home_order", &input.home_order),
+        ("home_hidden", &input.home_hidden),
+    ] {
+        if let Some(list) = list
+            && (list.len() > HOME_SECTIONS.len()
+                || list.iter().any(|s| !HOME_SECTIONS.contains(&s.as_str())))
+        {
+            return Err(Fail::field(field, "Unknown section."));
+        }
     }
     let mut tx = app.db.begin().await?;
     ensure_unrestricted(&mut tx, &user.id).await?;
@@ -241,7 +259,7 @@ pub async fn save(
         }
     }
     let revision = bump_section(&mut tx, &user.id, "persona", input.revision).await?;
-    sqlx::query("UPDATE profiles SET currently_verb=coalesce($2,currently_verb),currently_text=coalesce($3,currently_text),song_why=coalesce($4,song_why),theme_variant=coalesce($5,theme_variant),page_layout=coalesce($6,page_layout),home_order=coalesce($7,home_order),updated_at=now() WHERE user_id=$1")
+    sqlx::query("UPDATE profiles SET currently_verb=coalesce($2,currently_verb),currently_text=coalesce($3,currently_text),song_why=coalesce($4,song_why),theme_variant=coalesce($5,theme_variant),page_layout=coalesce($6,page_layout),home_order=coalesce($7,home_order),home_hidden=coalesce($8,home_hidden),updated_at=now() WHERE user_id=$1")
         .bind(&user.id)
         .bind(&input.currently_verb)
         .bind(current)
@@ -249,6 +267,7 @@ pub async fn save(
         .bind(&input.theme_variant)
         .bind(&input.page_layout)
         .bind(&input.home_order)
+        .bind(&input.home_hidden)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;

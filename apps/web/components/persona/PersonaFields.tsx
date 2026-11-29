@@ -6,7 +6,7 @@ import { SECTION_NAMES, type HomeSection } from "../../lib/types";
 
 type Persona = {
   currently_verb: string; currently_text: string; song_why: string; theme_variant: string; variants: string[]; faction: string | null;
-  page_layout: "" | "stream" | "persona"; home_order: HomeSection[]; verbs: { verb: string; label: string }[];
+  page_layout: "" | "stream" | "persona"; home_order: HomeSection[]; home_hidden: HomeSection[]; verbs: { verb: string; label: string }[];
 };
 const VARIANT_NAMES: Record<string, string> = { "": "Default", forge: "Forge", ash: "Ash", moon: "Moon", deep: "Deep", crown: "Crown", dawn: "Dawn" };
 const DEFAULT_NAMES: Record<string, string> = { myria: "Ember", aetheron: "Violet", glint: "Gold" };
@@ -75,25 +75,34 @@ export function ThemeEditor({ onSaved }: { onSaved?: () => void }) {
   </Section>;
 }
 
-/** Stream first or persona first, and the order of Home's sections. */
+/** Stream first or persona first, and the order of Home's sections, each shown or hidden. */
 export function HomeEditor({ onSaved }: { onSaved?: () => void }) {
   const { data, save } = usePersona();
   const [order, setOrder] = useState<HomeSection[] | null>(null);
+  const [hiddenEdit, setHidden] = useState<HomeSection[] | null>(null);
+  const [dragging, setDragging] = useState<number | null>(null);
   const [state, setState] = useState<SaveState>({});
   if (!data) return null;
   const list = order ?? data.home_order;
-  const move = (i: number, by: number) => { const n = [...list]; [n[i], n[i + by]] = [n[i + by], n[i]]; setOrder(n); };
+  const hidden = hiddenEdit ?? data.home_hidden ?? [];
+  const dirty = order !== null || hiddenEdit !== null;
+  const moveTo = (from: number, to: number) => { const n = [...list]; n.splice(to, 0, ...n.splice(from, 1)); setOrder(n); };
+  const toggle = (key: HomeSection) => setHidden(hidden.includes(key) ? hidden.filter(k => k !== key) : [...hidden, key]);
   async function saveLayout(layout: Persona["page_layout"]) { const result = await save({ page_layout: layout }); setState(result); if (result.saved) onSaved?.(); }
-  async function saveOrder() { const result = await save({ home_order: list }); setState(result); if (result.saved) { setOrder(null); onSaved?.(); } }
-  return <Section title="Your Home" intro="Choose what visitors see first, and the order of Home's sections. Empty sections stay hidden from visitors.">
+  async function saveOrder() { const result = await save({ home_order: list, home_hidden: hidden }); setState(result); if (result.saved) { setOrder(null); setHidden(null); onSaved?.(); } }
+  return <Section title="Your Home" intro="Arrange your Home: drag sections (or use Up and Down) into the order you want, and turn off any you'd rather not show. Empty sections stay hidden from visitors.">
     <fieldset className="stack"><legend>While you&apos;re live</legend>
       {([["", "Automatic: stream first once you've streamed"], ["stream", "Stream first: your player right under your header"], ["persona", "Persona first: a Live now card, then your Home"]] as const).map(([v, label]) =>
         <label key={v} className="checkbox"><input type="radio" name="layout" checked={data.page_layout === v} onChange={() => void saveLayout(v)} /> {label}</label>)}
     </fieldset>
-    <ol className="section-order">{list.map((key, i) => <li key={key}><span>{SECTION_NAMES[key]}</span>
-      <button type="button" className="small quiet" disabled={i === 0} onClick={() => move(i, -1)} aria-label={`Move ${SECTION_NAMES[key]} up`}>Up</button>
-      <button type="button" className="small quiet" disabled={i === list.length - 1} onClick={() => move(i, 1)} aria-label={`Move ${SECTION_NAMES[key]} down`}>Down</button></li>)}</ol>
-    {order && <button type="button" className="small" onClick={() => void saveOrder()}>Save order</button>}
+    <ol className="section-order">{list.map((key, i) => <li key={key} draggable className={[hidden.includes(key) && "off", dragging === i && "dragging"].filter(Boolean).join(" ") || undefined}
+      onDragStart={e => { setDragging(i); e.dataTransfer.effectAllowed = "move"; }} onDragEnd={() => setDragging(null)}
+      onDragOver={e => { e.preventDefault(); if (dragging !== null && dragging !== i) { moveTo(dragging, i); setDragging(i); } }}>
+      <span className="drag-grip" aria-hidden="true">⋮⋮</span><span>{SECTION_NAMES[key]}</span>
+      <label className="checkbox small"><input type="checkbox" checked={!hidden.includes(key)} onChange={() => toggle(key)} /> Show</label>
+      <button type="button" className="small quiet" disabled={i === 0} onClick={() => moveTo(i, i - 1)} aria-label={`Move ${SECTION_NAMES[key]} up`}>Up</button>
+      <button type="button" className="small quiet" disabled={i === list.length - 1} onClick={() => moveTo(i, i + 1)} aria-label={`Move ${SECTION_NAMES[key]} down`}>Down</button></li>)}</ol>
+    {dirty && <button type="button" className="small" onClick={() => void saveOrder()}>Save Home</button>}
     <Status state={state} />
   </Section>;
 }

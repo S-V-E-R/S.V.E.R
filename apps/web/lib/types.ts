@@ -18,16 +18,18 @@ export type Shine = { live: { name: string; url: string } | null; badges: { char
 export const CREATOR_TIERS = ["Scout", "Trailblazer", "Pioneer", "Pathfinder"];
 /** A page block: About text, a panel, quotes, a game shelf or an answered prompt. */
 export type PageBlock = { type: "ABOUT" | "PANEL" | "QUOTES" | "GAME_SHELF" | "PROMPT"; enabled: boolean; config: { body?: string; title?: string; quotes?: { text: string; attribution: string }[]; games?: string[]; question?: string; answer?: string } };
-export const HOME_SECTIONS = ["trailer", "about_me", "war_council", "wall", "up_next", "videos", "shine", "achievements", "activity"] as const;
+export const HOME_SECTIONS = ["trailer", "about_me", "war_council", "wall", "up_next", "videos", "shine", "achievements", "activity", "sponsors", "setup"] as const;
 export type HomeSection = typeof HOME_SECTIONS[number];
-export const SECTION_NAMES: Record<HomeSection, string> = { trailer: "Trailer", about_me: "About me", war_council: "War Council", wall: "Wall", up_next: "Up next", videos: "Latest videos", shine: "Shine", achievements: "Achievements", activity: "Recent activity" };
+export const SECTION_NAMES: Record<HomeSection, string> = { trailer: "Trailer", about_me: "About me", war_council: "War Council", wall: "Wall", up_next: "Up next", videos: "Latest videos", shine: "Shine", achievements: "Achievements", activity: "Recent activity", sponsors: "Sponsors", setup: "Streaming setup" };
+/** A guild (an org) in a War Council seat. */
+export type GuildSeat = { slug: string; name: string; tag: string; verified: boolean; image: string | null };
 /** Who someone is on their page: level, title, frame, showcase, Currently, layout and theme (docs/PROFILES.md "Persona pass"). */
 export type Persona = {
   level?: number; title?: string; frame?: number;
   showcase?: { key: string; name: string; description?: string; earned_at: string | null }[];
   currently?: { verb: string; label: string; text: string } | null;
   streaming_category?: string | null; streamed?: boolean; has_videos?: boolean; has_beacons?: boolean;
-  song_why?: string; theme_variant?: string | null; layout?: "stream" | "persona"; home_order?: HomeSection[];
+  song_why?: string; theme_variant?: string | null; layout?: "stream" | "persona"; home_order?: HomeSection[]; home_hidden?: HomeSection[];
 };
 export type Channel = {
   channel: { plays?: boolean; board?: boolean; username: string; display_name: string; bio: string; mood_emoji: string; status_text: string; avatar: Sizes; banner: Sizes; joined_at: string; follower_count: number; following_count: number; links: Link[]; song: Song; song_notice: string | null; trailer: Trailer; live: boolean; live_preview?: string | null; live_started_at?: string | null; faction: Faction | null; season_rewards: { season: number; faction: Faction; awarded_at: string; valor_pending: boolean }[]; creator_tier?: number; shine?: Shine; supporter?: import("../components/Supporter").SupporterMarks; discord_rank?: { name: string; level: number; faction: Faction | null } | null } & Persona;
@@ -37,7 +39,7 @@ export type Channel = {
   fan_art_enabled: boolean;
   /** Owner-editable header copy with defaults resolved (docs/PROFILES.md, P9). */
   header: { label: string | null; welcome: string | null; intro_title: string; intro_body: string; vibe: string };
-  war_council: { members: { position: number; user: Chip; crown: boolean }[]; unavailable_count: number };
+  war_council: { members: { position: number; user: Chip | null; guild: GuildSeat | null; crown: boolean }[]; unavailable_count: number };
   wall_preview: { pinned: Post[]; latest: Post[]; viewer: WallViewer };
   schedule_next: { timezone: string | null; items: Occurrence[] };
   viewer: Viewer;
