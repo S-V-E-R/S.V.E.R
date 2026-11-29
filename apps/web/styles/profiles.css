@@ -448,8 +448,10 @@ progress::-webkit-progress-bar{background:var(--bg)}progress::-webkit-progress-v
 .variant-swatch i{display:block;width:14px;height:24px}
 .variant-swatch i:nth-child(1){background:var(--accent-light)}.variant-swatch i:nth-child(2){background:var(--accent)}.variant-swatch i:nth-child(3){background:var(--accent-dark)}
 .section-order{list-style:none;margin:12px 0;padding:0;display:grid;gap:8px}
-.section-order li{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--line)}
-.section-order li span{flex:1}
+/* Rows wrap: on narrow panels the name stays on top and Show, Up and Down drop below together. */
+.section-order li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--line)}
+.section-order li span{flex:1 1 120px;min-width:0}
+.section-order .section-controls{flex:none;gap:8px}
 .section-order li{cursor:grab}
 .section-order li .drag-grip{flex:none;color:var(--ink-muted)}
 .section-order li.off span:not(.drag-grip){color:var(--ink-muted);text-decoration:line-through}
