@@ -190,11 +190,12 @@ pub async fn source_restricted(db: &mut PgConnection, clip: &str) -> Res<bool> {
     .await?)
 }
 /// SQL: whether the Beacon aliased `beacon` is kept from everyone but its owner by its source
-/// clip. A clip Beacon follows its clip's visibility, and one that lost its clip stays hidden;
-/// uploads are never restricted (docs/BEACONS.md).
+/// clip. A Beacon with a clip follows its clip's visibility; one without a clip (uploads) is
+/// never restricted (docs/BEACONS.md). There is no "lost its clip" case to cover: video rows
+/// are retired by status, never deleted, so `clip_id` is not nulled after the fact.
 pub fn beacon_source_restricted_sql(beacon: &str) -> String {
     format!(
-        "(({beacon}.source='CLIP' OR {beacon}.clip_id IS NOT NULL) AND {})",
+        "({beacon}.clip_id IS NOT NULL AND {})",
         source_restricted_sql(&format!("{beacon}.clip_id"))
     )
 }
