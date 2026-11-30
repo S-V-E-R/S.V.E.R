@@ -933,11 +933,21 @@ pub async fn delete_account(
 ) -> Result<(CookieJar, Json<Value>)> {
     let (mut tx, user, _) = sensitive(&app, &jar, &input.code).await?;
     crate::streams::revoke(&mut tx, &user.id).await?;
-    sqlx::query("UPDATE users SET deleted_at=now() WHERE id=$1")
-        .bind(&user.id)
-        .execute(&mut *tx)
-        .await?;
+    let deleted_at: DateTime<Utc> =
+        sqlx::query_scalar("UPDATE users SET deleted_at=now() WHERE id=$1 RETURNING deleted_at")
+            .bind(&user.id)
+            .fetch_one(&mut *tx)
+            .await?;
     invalidate(&mut tx, &user.id, None).await?;
+    // Queued after `invalidate`, and as mail it never clears, so the address always hears of a
+    // deletion while it can still be undone.
+    let subject = "Your S.V.E.R account is scheduled for deletion";
+    let due = (deleted_at + Duration::days(14)).format("%B %-d, %Y");
+    let body = format!(
+        "{subject}\n\nHi {}, your account will be erased on {due}. To keep it, sign in at {}/login before then and choose \"Keep my account\".\n\nIf you didn't ask for this, sign in and keep the account, then change your password.",
+        user.username, app.config.origin
+    );
+    crate::jobs::queue_address(&app, &mut tx, Some(&user.id), &user.email, subject, &body).await?;
     tx.commit().await?;
     // Nothing more is charged to an account nobody can sign in to. If Stripe can't be reached now,
     // the jobs loop stops the renewals on its next pass, and before anything is erased.
@@ -966,10 +976,24 @@ pub async fn restore_account(
         .execute(&mut *tx)
         .await?;
     invalidate(&mut tx, &user.id, None).await?;
+    let subject = "Your S.V.E.R account will not be deleted";
+    let body = format!(
+        "{subject}\n\nHi {}, the deletion of your account was cancelled and nothing will be erased.\n\nIf this wasn't you, reset your password at {}/forgot and review your devices at {}/account.",
+        user.username, app.config.origin, app.config.origin
+    );
+    crate::jobs::queue_address(&app, &mut tx, Some(&user.id), &user.email, subject, &body).await?;
     user.auth_version += 1;
     user.deleted_at = None;
     let jar = new_session(&app, &mut tx, &user, jar, &headers, user.mfa_enabled).await?;
     tx.commit().await?;
+    // Renewals stopped when the deletion was requested come back with the account. If Stripe can't
+    // be reached now, the jobs loop restores them on its next pass.
+    if crate::subs::resume_restored(&app).await.is_err() {
+        eprintln!("subs_event=resume_restored outcome=retry");
+    }
+    if crate::supporters::resume_restored(&app).await.is_err() {
+        eprintln!("supporters_event=resume_restored outcome=retry");
+    }
     Ok((jar, Json(json!({"restored":true}))))
 }
 pub fn authorize_streaming(user: &User, session: &Session) -> Result<()> {
