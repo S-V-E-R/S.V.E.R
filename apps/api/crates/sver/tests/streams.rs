@@ -70,6 +70,8 @@ mod game_detection;
 mod gateway;
 #[path = "streams/gifs.rs"]
 mod gifs;
+#[path = "streams/health.rs"]
+mod health;
 #[path = "streams/integrity.rs"]
 mod integrity;
 #[path = "streams/kick_chat.rs"]
@@ -736,6 +738,7 @@ async fn guilds_and_squads() {
     result.unwrap();
 }
 async fn exercise(e: &Env) {
+    health::exercise(e).await;
     playback::exercise(e).await;
     chat::exercise(e).await;
     support::exercise(e).await;

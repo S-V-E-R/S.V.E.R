@@ -465,6 +465,20 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
     }
     response
 }
+/// Readiness: 200 only while the database answers, 503 otherwise. This is what the uptime
+/// monitor polls. Liveness (`/api/health`) never touches dependencies, so a database blip
+/// doesn't restart the API. The one-second cap answers the monitor well before the pool's own
+/// acquire timeout would, and the body never carries error text.
+async fn readiness(State(app): State<App>) -> (StatusCode, Json<serde_json::Value>) {
+    let ping = sqlx::query("SELECT 1").execute(&app.db);
+    match tokio::time::timeout(Duration::from_secs(1), ping).await {
+        Ok(Ok(_)) => (StatusCode::OK, Json(json!({"status":"ready"}))),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status":"unavailable"})),
+        ),
+    }
+}
 pub fn router(app: App) -> Router {
     Router::new()
         .merge(videos::routes())
@@ -475,6 +489,7 @@ pub fn router(app: App) -> Router {
             "/api/health",
             get(|| async { Json(json!({"status":"ok"})) }),
         )
+        .route("/api/ready", get(readiness))
         .route("/api/auth/config", get(auth::public_config))
         .route("/api/roadmap", get(roadmap::read))
         .route(
