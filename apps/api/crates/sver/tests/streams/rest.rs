@@ -750,9 +750,14 @@ pub async fn exercise(e: &Env) {
     creator(e, "rt-zero", "RtZero").await;
     assert!(settle("rt-zero").await.unwrap(), "nothing owed");
     assert_eq!(sent(), before + 3, "three final payouts in all");
-    // Later suites see no deleted creator and no queued notice.
+    // Later suites see no deleted creator, no queued notice and no payout runs from
+    // here: open data counts the creators paid each month. The ledger rows stay; they balance.
     e.sql("UPDATE users SET deleted_at=NULL WHERE id='rt-gone'")
         .await;
+    sqlx::query("DELETE FROM payout_runs WHERE user_id IN ('rt-gone','rt-stuck','rt-hold')")
+        .execute(&e.app.db)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM mail_jobs WHERE user_id='rt-stuck'")
         .execute(&e.app.db)
         .await

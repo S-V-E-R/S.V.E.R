@@ -373,7 +373,7 @@ pub async fn settle_before_erasure(app: &App, user: &str) -> Res<bool> {
         return Ok(true);
     }
     // Switched off or held: the money waits here, and the creator has nothing to fix.
-    let off = crate::switches::off(&mut *tx, "payouts").await?;
+    let off = crate::switches::off(&mut tx, "payouts").await?;
     if off || held(&mut tx, user).await? {
         eprintln!(
             "payout_event=final outcome={}",
