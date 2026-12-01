@@ -9,7 +9,7 @@
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "node --test lib/*.test.mts"
+    "test": "node --test lib/*.test.mts && node ../../scripts/check-signup.cjs"
   },
   "dependencies": {
     "hls.js": "^1.7.4",
@@ -25,6 +25,7 @@
     "@types/react-dom": "^19.2.0",
     "eslint": "^9.39.5",
     "eslint-config-next": "16.4.5",
+    "jsdom": "^26.1.0",
     "typescript": "^6.0.3"
   },
   "packageManager": "pnpm@10.34.6",

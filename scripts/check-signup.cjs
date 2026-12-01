@@ -1,12 +1,13 @@
-// Component checks using the existing legacy jsdom installation; no browser/provider traffic.
-// node scripts/check-signup.cjs C:\streaming\SVER\node_modules\jsdom
+// jsdom component checks of the auth screens (apps/web/app/screens.tsx); no browser/provider traffic.
+// Runs in `pnpm test` (apps/web); jsdom, react and typescript come from apps/web/node_modules.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
-const webRequire = createRequire(path.resolve("apps/web/package.json"));
-const { JSDOM } = require(process.argv[2] || "jsdom");
+const web = path.join(__dirname, "../apps/web");
+const webRequire = createRequire(path.join(web, "package.json"));
+const { JSDOM } = webRequire("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/signup" });
 for (const name of ["window", "document", "history", "FormData", "HTMLElement", "HTMLInputElement", "Event", "MouseEvent"]) global[name] = dom.window[name];
 Object.defineProperty(global, "navigator", { value: dom.window.navigator, configurable: true });
@@ -33,21 +34,24 @@ global.fetch = async (url, options = {}) => {
   return reply({}); // Do not navigate away in this component check.
 };
 const compile = file => ts.transpileModule(fs.readFileSync(file, "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
-const source = compile("apps/web/app/screens.tsx");
-const compiled = { exports: {} };
-vm.runInThisContext(`(function(require, module, exports) {${source}\n})`, { filename: "screens.test.cjs" })(name => {
-  if (name === "next/link") return ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children);
-  if (name === "next/script") return function Script({ onReady }) { React.useEffect(onReady, []); return null; };
-  // Account-only media is outside these signup checks.
-  if (name === "../components/Avatar") return { Avatar: () => null };
-  if (name === "../lib/factions") return { isFaction: value => ["myria", "aetheron", "glint"].includes(value) };
-  if (name === "../components/Turnstile") {
-    const component = { exports: {} };
-    vm.runInThisContext(`(function(require,module,exports){${compile("apps/web/components/Turnstile.tsx")}\n})`)(dependency => dependency === "next/script" ? function Script({onReady}) { React.useEffect(onReady,[]); return null; } : webRequire(dependency),component,component.exports);
-    return component.exports;
-  }
-  return webRequire(name);
-}, compiled, compiled.exports);
+// Next.js pieces and images are stubbed; every other relative import loads the real repo module.
+const stubs = {
+  "next/link": ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children),
+  "next/script": function Script({ onReady }) { React.useEffect(onReady, []); return null; },
+  "../components/Avatar": { Avatar: () => null },
+  "../components/Crest": { Crest: () => null },
+};
+function load(file) {
+  const module = { exports: {} };
+  vm.runInThisContext(`(function(require, module, exports) {${compile(file)}\n})`, { filename: file })(name => {
+    if (name in stubs) return stubs[name];
+    if (!name.startsWith(".")) return webRequire(name);
+    const base = path.join(path.dirname(file), name);
+    return load([".ts", ".tsx"].map(ext => base + ext).find(fs.existsSync));
+  }, module, module.exports);
+  return module.exports;
+}
+const compiled = { exports: load(path.join(web, "app/screens.tsx")) };
 const root = createRoot(document.getElementById("root"));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const button = text => [...document.querySelectorAll("button")].find(item => item.textContent.trim() === text || item.querySelector("span:last-child")?.textContent === text);
@@ -79,7 +83,7 @@ async function settle() { await act(async () => { await pause(400); }); }
     assert.equal(document.querySelector('[name="username"]').value, "Suggested_User");
     assert.ok(document.querySelector('[name="date_of_birth"]'));
     await settle();
-    assert.equal(document.querySelector("#username-status").textContent, "Username is available.");
+    assert.equal(document.querySelector("#username-status").textContent, "Available. Your channel: sver.tv/Suggested_User");
     await type("username", "Taken_User");
     await settle();
     assert.equal(document.querySelector('[name="username"]').checkValidity(), false);
@@ -90,7 +94,7 @@ async function settle() { await act(async () => { await pause(400); }); }
     await type("username", "Free_User");
     await settle();
     await act(async () => { slowReply(); });
-    assert.equal(document.querySelector("#username-status").textContent, "Username is available.", "Stale response must not replace current feedback");
+    assert.equal(document.querySelector("#username-status").textContent, "Available. Your channel: sver.tv/Free_User", "Stale response must not replace current feedback");
     assert.equal(document.querySelector('[name="username"]').checkValidity(), true);
     await type("username", "ab");
     assert.match(document.querySelector("#username-status").textContent, /3–25/);
