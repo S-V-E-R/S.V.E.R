@@ -74,6 +74,25 @@ const providerNames: Record<string, string> = { google: "Google", twitch: "Twitc
 function ProviderIcon({ name }: { name: string }) {
   return <span className={`provider-icon ${name}`} aria-hidden="true">{({ google: "G", twitch: "T", discord: "D", kick: "K" } as Record<string, string>)[name] ?? "?"}</span>;
 }
+/** New recovery codes, shown once. "Done" waits for the box, because they can't be shown again. */
+function RecoveryCodes({ codes, username, onDone }: { codes: string[]; username: string; onDone: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const text = codes.join("\n");
+  function save() {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([`${text}\n`], { type: "text/plain" }));
+    link.download = `sver-${username}-recovery-codes.txt`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  return <div className="recovery"><h3>Save these recovery codes</h3><p>Each code works once. They will not be shown again. Store them somewhere safe before leaving.</p><textarea aria-label="Recovery codes to save" readOnly value={text} rows={10} />
+    <div className="stack">
+      <div className="row"><button type="button" className="quiet small" onClick={async () => { try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* the codes stay selectable */ } }}>{copied ? "Copied" : "Copy"}</button><button type="button" className="quiet small" onClick={save}>Download .txt</button></div>
+      <label className="checkbox"><input type="checkbox" checked={saved} onChange={e => setSaved(e.target.checked)} /> I’ve saved these codes somewhere safe.</label>
+      <button type="button" className="quiet" disabled={!saved} onClick={onDone}>Done</button>
+    </div></div>;
+}
 export default function AuthScreen({ screen }: { screen: string }) {
   const [config, setConfig] = useState<Config>();
   const [me, setMe] = useState<Me>();
@@ -94,6 +113,10 @@ export default function AuthScreen({ screen }: { screen: string }) {
   const affectedAsked = useRef(false);
   const [deletionNote, setDeletionNote] = useState("");
   const [pendingSignup, setPendingSignup] = useState<{ provider: string; username: string }>();
+  const [sentTo, setSentTo] = useState("");
+  const stepTitle = useRef<HTMLHeadingElement>(null);
+  // The form (and its focused button) is gone once the step shows, so focus moves to the new heading and it is read out.
+  useEffect(() => { if (sentTo) stepTitle.current?.focus(); }, [sentTo]);
   const form = useRef<HTMLFormElement>(null);
   const [back, setBack] = useState<string | null>(null);
   const returnTo = useRef("/");
@@ -166,7 +189,8 @@ export default function AuthScreen({ screen }: { screen: string }) {
     await run(async () => {
       let result: Reply;
       switch (screen) {
-        case "signup": result = await request("signup", { ...values, turnstile_token: botToken, ref: storedReferral() || undefined }); window.location.assign("/welcome"); break;
+        // No navigation yet: the check-your-email step shows first. The address is normalized the way the API stores it.
+        case "signup": await request("signup", { ...values, turnstile_token: botToken, ref: storedReferral() || undefined }); setSentTo(String(values.email).trim().toLowerCase()); break;
         case "oauth-signup": await request("oauth/signup", { ...values, turnstile_token: botToken, ref: storedReferral() || undefined }); window.location.assign("/welcome"); break;
         // A pending deletion goes to the account page: that is where "Keep my account" is.
         case "login": result = await request("login", values); window.location.assign(result.requires_mfa ? (next === "/" ? "/mfa" : `/mfa?${new URLSearchParams({ next })}`) : result.pending_deletion ? "/account" : next); break;
@@ -240,8 +264,8 @@ export default function AuthScreen({ screen }: { screen: string }) {
       </section><section className="panel"><span className="eyebrow">02 / SECOND FACTOR</span><h2>Authenticator security <span className={`badge ${me.mfa_enabled ? "verified" : ""}`}>{me.mfa_enabled ? "ON" : "OFF"}</span></h2><p>Add an authenticator app to protect your account. Required before you can access streaming credentials.</p>
         {!me.mfa_enabled && !setup && <button disabled={busy} onClick={() => securityAction("mfa/setup")}>Set up authenticator</button>}
         {setup?.secret && <div className="setup"><p>In your authenticator app, add a time-based account named S.V.E.R and enter this setup key:</p><code className="secret">{setup.secret}</code><a href={setup.uri}>Open authenticator app</a><form onSubmit={e => { e.preventDefault(); const code = new FormData(e.currentTarget).get("code"); run(async () => { const r = await request("mfa/enable", { code }); setRecovery(r.recovery_codes); setSetup(undefined); await loadAccount(); }); }}><Field label="Six-digit authenticator code" name="code" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} /><button disabled={busy}>Enable authenticator</button></form></div>}
-        {me.mfa_enabled && <><p>{me.recovery_codes_remaining} recovery codes remaining.</p><div className="stack"><button className="quiet" disabled={busy} onClick={() => securityAction("mfa/recovery")}>Generate new recovery codes</button><button className="quiet danger-text" disabled={busy} onClick={() => securityAction("mfa/disable")}>Disable authenticator</button></div></>}
-        {recovery && <div className="recovery"><h3>Save these recovery codes</h3><p>Each code works once. They will not be shown again. Store them somewhere safe before leaving.</p><textarea aria-label="Recovery codes to save" readOnly value={recovery.join("\n")} rows={10} /><button className="quiet" onClick={() => setRecovery(undefined)}>I’ve saved my codes</button></div>}
+        {me.mfa_enabled && <><p>{me.recovery_codes_remaining} recovery codes remaining.</p><div className="stack"><button className="quiet" disabled={busy} onClick={() => { if (window.confirm("Make new recovery codes? Your current codes stop working, and your other devices are signed out.")) void securityAction("mfa/recovery"); }}>Generate new recovery codes</button><button className="quiet danger-text" disabled={busy} onClick={() => securityAction("mfa/disable")}>Disable authenticator</button></div></>}
+        {recovery && <RecoveryCodes key={recovery.join()} codes={recovery} username={me.username} onDone={() => setRecovery(undefined)} />}
       </section><section className="panel"><span className="eyebrow">03 / CONNECTIONS</span><h2>Your sign-in methods</h2><p>{me.has_password ? "Email and password is enabled." : "You use a provider to sign in. Password recovery can also add a password after you prove mailbox ownership."}</p><div className="connections">{Object.entries(providerNames).map(([p, name]) => <div className="connection" key={p}><ProviderIcon name={p} /><span>{name}<small>{me.providers.includes(p) ? "Connected" : config?.providers.includes(p) ? "Not connected" : "Not configured yet"}</small></span><button className="quiet small" disabled={busy || (!me.providers.includes(p) && !config?.providers.includes(p))} onClick={() => me.providers.includes(p) ? run(async () => { await confirmPrimary(); await request(`oauth/${p}`, { code: mfaCode }, "DELETE"); setMfaCode(""); await loadAccount(); setMessage(`${name} disconnected.`); }) : oauth(p, "link")}>{me.providers.includes(p) ? "Unlink" : "Connect"}</button></div>)}</div><Link href="/forgot">Reset or add a password</Link></section>
       <section className="panel"><span className="eyebrow">04 / DEVICES</span><h2>Active sessions</h2><p>Only keep devices you recognize.</p><div className="sessions">{sessions.map(s => <div className="session" key={s.id}><div><strong>{s.id === me.session_id ? "This device" : "Another device"}</strong><small title={s.user_agent}>{s.user_agent}</small><small>Active {new Date(s.last_seen_at).toLocaleString()}</small></div><button className="quiet small" disabled={busy} onClick={() => run(async () => { await request(`sessions/${s.id}`, undefined, "DELETE"); if (s.id === me.session_id) window.location.assign("/login"); else await loadAccount(); })}>Revoke</button></div>)}</div><button className="quiet" disabled={busy} onClick={() => run(async () => { await request("sessions", undefined, "DELETE"); window.location.assign("/login"); })}>Sign out everywhere</button></section>
       <section className="panel"><span className="eyebrow">05 / EMAIL AND PASSWORD</span><h2>Change your email or password</h2><p>Confirm it&apos;s you above first. Each change sends a notice to {me.email}.</p>
@@ -278,6 +302,12 @@ export default function AuthScreen({ screen }: { screen: string }) {
   const configured = Object.entries(providerNames).filter(([p]) => config?.providers.includes(p));
   // Only providers that are set up are offered; with none, the email form stands alone.
   const providerButtons = withProviders && configured.length > 0 && <div className="providers">{configured.map(([p, name]) => <button type="button" className="provider" key={p} disabled={busy} onClick={() => oauth(p, screen === "signup" ? "signup" : "login")}><ProviderIcon name={p} /><span>Continue with {name}</span></button>)}</div>;
+  // After email signup the visitor is signed in, and a reload of /signup goes Home. So this step is page state, and its button moves on to /welcome itself.
+  if (sentTo) return <div className="entry-page">
+    <SignupSteps current={1} />
+    <section className="auth-panel frame" aria-labelledby="auth-title"><h1 id="auth-title" className="auth-title" ref={stepTitle} tabIndex={-1}>Check your email</h1><p className="intro" style={{ overflowWrap: "anywhere" }}>We sent a link to <strong>{sentTo}</strong>. Open it to confirm your address. The link works for 24 hours.</p>{notice}
+      <div className="stack"><button type="button" className="primary" onClick={() => window.location.assign("/welcome")}>Continue to your side</button><button type="button" className="quiet" disabled={busy} onClick={() => run(async () => { await request("email/resend", {}); setMessage("Sent again. Use the link in the newest email; earlier links stop working."); })}>Resend email</button></div>
+    </section></div>;
   return <div className="entry-page">
     {isSignup && <SignupSteps current={1} />}
     <section className="auth-panel frame" aria-labelledby="auth-title"><h1 id="auth-title" className="auth-title">{titles[screen][0]}</h1><p className="intro">{titles[screen][1]}</p>{notice}
