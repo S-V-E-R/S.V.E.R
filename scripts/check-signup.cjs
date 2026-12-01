@@ -1,12 +1,13 @@
 // jsdom component checks of the auth screens (apps/web/app/screens.tsx); no browser/provider traffic.
-// node scripts/check-signup.cjs <dir>/node_modules/jsdom   (npm install --prefix <dir> jsdom@26; apps/web deps installed)
+// Runs in `pnpm test` (apps/web); jsdom, react and typescript come from apps/web/node_modules.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
-const webRequire = createRequire(path.resolve("apps/web/package.json"));
-const { JSDOM } = require(process.argv[2] || "jsdom");
+const web = path.join(__dirname, "../apps/web");
+const webRequire = createRequire(path.join(web, "package.json"));
+const { JSDOM } = webRequire("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/signup" });
 for (const name of ["window", "document", "history", "FormData", "HTMLElement", "HTMLInputElement", "Event", "MouseEvent"]) global[name] = dom.window[name];
 Object.defineProperty(global, "navigator", { value: dom.window.navigator, configurable: true });
@@ -50,7 +51,7 @@ function load(file) {
   }, module, module.exports);
   return module.exports;
 }
-const compiled = { exports: load("apps/web/app/screens.tsx") };
+const compiled = { exports: load(path.join(web, "app/screens.tsx")) };
 const root = createRoot(document.getElementById("root"));
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const button = text => [...document.querySelectorAll("button")].find(item => item.textContent.trim() === text || item.querySelector("span:last-child")?.textContent === text);
