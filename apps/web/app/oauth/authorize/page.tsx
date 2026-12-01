@@ -28,8 +28,9 @@ export default function Authorize() {
     const r = await send<{ redirect: string }>("POST", "/api/oauth/authorize", { ...params, approve, may_define: mayDefine });
     if (r.ok) window.location.assign(r.data.redirect); else { setError(r.error); setBusy(false); }
   }
+  // SiteShell's return-to skips /oauth, so the link carries this page and its query (client_id, redirect_uri, state) itself.
   return <div className="auth-page"><section className="panel stack">
-    {signedOut ? <><h1>Sign in to continue</h1><p>An app wants to use your S.V.E.R account. Sign in first, then come back to this page.</p><Link className="button" href="/login">Log in</Link></>
+    {signedOut ? <><h1>Sign in to continue</h1><p>An app wants to use your S.V.E.R account. Sign in first, then come back to this page.</p><Link className="button" href={`/login?${new URLSearchParams({ next: window.location.pathname + window.location.search })}`}>Log in</Link></>
       : error ? <><h1>This app can&apos;t connect</h1><p role="alert" className="form-message error">{error}</p></>
       : !consent ? <p className="loading">Loading…</p>
       : <>

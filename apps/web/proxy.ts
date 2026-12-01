@@ -21,7 +21,13 @@ function to(request: NextRequest, path: string, status: 302 | 308, query = reque
 export async function proxy(request: NextRequest) {
   const segments = request.nextUrl.pathname.split("/").filter(Boolean);
   if (["videos", "clips", "embed", "beacons"].includes(segments[0])) return NextResponse.next();
-  if (segments.length === 0 || STATIC.has(segments[0])) return NextResponse.next();
+  if (segments.length === 0 || STATIC.has(segments[0])) {
+    // Signed-in pages read this to bring a signed-out visitor back here after login (loginPath in app/session.ts).
+    // Always set here, so a value sent by the client never reaches a page.
+    const headers = new Headers(request.headers);
+    headers.set("x-sver-path", request.nextUrl.pathname + request.nextUrl.search);
+    return NextResponse.next({ request: { headers } });
+  }
   const [first, ...rest] = segments;
   // Aliases: /s/{name}, /u/{name} and /@{name} are permanent; /watch/{name} goes to the live view.
   if ((first === "s" || first === "u") && rest.length > 0) return to(request, `/${rest.join("/")}`, 308);

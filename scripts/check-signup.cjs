@@ -29,6 +29,9 @@ global.fetch = async (url, options = {}) => {
     if (name === "Slow_Taken") return new Promise(resolve => { slowReply = () => resolve(reply({ available: false, message: "That username is already taken." })); });
     return reply({ available: name !== "Taken_User", message: name === "Taken_User" ? "That username is already taken." : "Username is available." });
   }
+  // Email signup and resend succeed. They stay out of `requests`, which counts provider starts only.
+  if (url === "/api/auth/signup" && options.method === "POST") return reply({ signed_in: true, verification_queued: true });
+  if (url === "/api/auth/email/resend" && options.method === "POST") return reply({ verification_queued: true });
   assert.match(url, /^\/api\/auth\/oauth\/(google|twitch|discord)\/start$/);
   requests.push({ url, body: JSON.parse(options.body) });
   return reply({}); // Do not navigate away in this component check.
@@ -77,6 +80,25 @@ async function settle() { await act(async () => { await pause(400); }); }
       assert.equal(sent.url, `/api/auth/oauth/${provider.toLowerCase()}/start`);
       assert.deepEqual(sent.body, { intent: "signup", code: "" }, "Provider signup starts with no form details or bot token");
     }
+    // Email signup: the check-your-email step replaces the form, shows the normalized address and can resend.
+    await type("email", "  New.Player@Example.invalid ");
+    await type("username", "New_Player");
+    await type("password", "correct-horse-battery");
+    await type("date_of_birth", "2000-01-01");
+    await settle();
+    await act(async () => { bot("token"); });
+    assert.ok(document.querySelector("form").checkValidity(), "The filled signup form must be valid");
+    await click("Continue");
+    await settle();
+    assert.equal(document.querySelector('[role="alert"]')?.textContent, undefined, "Email signup must not show an error");
+    assert.equal(document.querySelector("#auth-title").textContent, "Check your email");
+    assert.equal(document.activeElement, document.querySelector("#auth-title"), "Focus moves to the new step's heading");
+    assert.match(document.querySelector(".intro").textContent, /We sent a link to new\.player@example\.invalid\./);
+    assert.equal(document.querySelector('[name="email"]'), null);
+    await click("Resend email");
+    await settle();
+    assert.equal(document.querySelector(".notice.success").textContent, "Sent again. Use the link in the newest email; earlier links stop working.");
+    assert.ok(button("Continue to your side"), "The step must offer the way on to /welcome");
     await act(async () => { root.render(React.createElement(compiled.exports.default, { screen: "oauth-signup", key: "completion" })); });
     assert.equal(document.querySelector('[name="email"]'), null);
     assert.equal(document.querySelector('[name="password"]'), null);
@@ -101,7 +123,7 @@ async function settle() { await act(async () => { await pause(400); }); }
     await type("username", "");
     assert.equal(document.querySelector("#username-status").textContent, "");
     assert.equal(requests.length, 3);
-    process.stdout.write("Signup component checks passed: direct provider starts with blank/invalid forms, suggested username after OAuth, no email/password at completion, availability and stale responses.\n");
+    process.stdout.write("Signup component checks passed: direct provider starts with blank/invalid forms, the check-your-email step and resend after email signup, suggested username after OAuth, no email/password at completion, availability and stale responses.\n");
   } finally {
     await act(async () => { root.unmount(); });
     dom.window.close();
