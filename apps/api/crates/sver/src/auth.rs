@@ -942,7 +942,8 @@ pub async fn delete_account(
     // Queued after `invalidate`, and as mail it never clears, so the address always hears of a
     // deletion while it can still be undone.
     let subject = "Your S.V.E.R account is scheduled for deletion";
-    let due = (deleted_at + Duration::days(14)).format("%B %-d, %Y");
+    let deletion_due = deleted_at + Duration::days(14);
+    let due = deletion_due.format("%B %-d, %Y");
     let body = format!(
         "{subject}\n\nHi {}, your account will be erased on {due}. To keep it, sign in at {}/login before then and choose \"Keep my account\".\n\nIf you didn't ask for this, sign in and keep the account, then change your password.",
         user.username, app.config.origin
@@ -958,7 +959,7 @@ pub async fn delete_account(
     }
     Ok((
         clear_cookie(&app, jar, app.config.cookie_name()),
-        Json(json!({"deletion_requested":true})),
+        Json(json!({"deletion_requested":true,"deletion_due":deletion_due})),
     ))
 }
 pub async fn restore_account(

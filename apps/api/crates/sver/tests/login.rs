@@ -1750,7 +1750,8 @@ async fn exercise(app: App, mock: Mock) {
             .0,
         StatusCode::FORBIDDEN
     );
-    a.ok("POST", "/api/auth/account/delete", json!({})).await;
+    let delete_reply = a.ok("POST", "/api/auth/account/delete", json!({})).await;
+    assert!(delete_reply["deletion_due"].is_string());
     // Mail queued for this account, unsealed.
     let deletion_mails = || async {
         let rows: Vec<String> = sqlx::query_scalar(
@@ -1777,7 +1778,11 @@ async fn exercise(app: App, mock: Mock) {
         StatusCode::UNAUTHORIZED
     );
     a.login("first@example.invalid", new_password).await;
-    assert!(a.ok("GET", "/api/auth/me", Value::Null).await["deletion_due"].is_string());
+    // The date the deletion reply gave is the one the grace period shows.
+    assert_eq!(
+        a.ok("GET", "/api/auth/me", Value::Null).await["deletion_due"],
+        delete_reply["deletion_due"]
+    );
     assert_eq!(
         a.call("GET", "/api/auth/sessions", Value::Null).await.0,
         StatusCode::FORBIDDEN

@@ -64,7 +64,7 @@ Carried over from legacy and decided by Joe on October 3, 2026. Every streamer s
 - Gift subs: one month to a named viewer, or 5, 10 or 20 one-month gifts to random signed-in chatters in that channel who allow gifts (a setting, default on). A gifted month never auto-renews; the recipient can choose to keep the subscription, with the first charge when the gift ends ([CHANNEL_ADDITIONS.md](CHANNEL_ADDITIONS.md)).
 - Paid by card (auto-renews monthly) or by Purchased Valor (one month at a time).
 - Cancel anytime; benefits run to the end of the paid month. Upgrading tiers takes effect immediately with Stripe's proration.
-- Deleting an account stops renewal of its card subscriptions and membership at once (November 10, 2026); benefits run to the end of the paid month, and restoring the account doesn't turn renewal back on. Subscriptions to a deleted channel stop renewing when it is erased after 14 days. If Stripe can't be reached, the jobs loop retries, and nothing is erased until it succeeds.
+- Deleting an account stops renewal of its card subscriptions and membership at once (November 10, 2026). A pending deletion locks the account, so its benefits can't be used, and they end when it is erased. Restoring the account turns back on the renewals that deletion stopped. Subscriptions to a deleted channel stop renewing when it is erased after 14 days. If Stripe can't be reached, the jobs loop retries, and nothing is erased until it succeeds.
 - **Renewal terms** (California's automatic renewal law; added October 7, 2026): the Subscribe panel states the monthly price and that card subscriptions renew until cancelled right beside each card button, the same terms sit above Stripe Checkout's pay button (`custom_text`), and a new card subscription gets an acknowledgment email with the terms, the next charge date and how to cancel. Renewals don't send it again. The "keep a gifted subscription" step ([CHANNEL_ADDITIONS.md](CHANNEL_ADDITIONS.md)) must show the same terms when it's built.
 - Buyers aged 13 to 17, and accounts with no date of birth on file (some imported accounts): before their first purchase a parent or guardian confirms, at checkout, that they are the cardholder and consent to the purchase. Purchases by an account under 18 are capped at $50 a calendar month (UTC), counting card subscription renewals already charged that month and those still due before it ends, so a purchase can never leave a later renewal over the cap. A parent can report an unauthorized purchase through support for a refund, which reverses the Valor or subscription.
 
@@ -139,6 +139,7 @@ Decided by Joe on October 3, 2026.
 - A dispute that isn't reimbursed reverses the streamer's share. If that share was already paid out, the streamer's balance goes negative and is recovered from their future earnings before the next payout or Early Pay.
 - Guardian-owned payout accounts (ages 13 to 17) work the same way; payouts go to the guardian's account.
 - Payout setup, Early Pay and payout history live in Creator Studio.
+- Earnings still owed to a deleted account are paid as one final payout before it is erased. Erasure waits until that payout is done.
 
 ## Before launch
 

@@ -18,7 +18,8 @@ export async function authPage(screen: AuthScreenName, searchParams: AuthSearchP
     }
     if (screen !== "account" && account) {
       const error = (await searchParams).error;
-      redirect(typeof error === "string" ? `/account?${new URLSearchParams({ error })}` : "/");
+      // During the grace period the deletion email's /login link lands on "Keep my account".
+      redirect(typeof error === "string" ? `/account?${new URLSearchParams({ error })}` : account.deletion_due ? "/account" : "/");
     }
   }
   return <AuthScreen screen={screen} />;
