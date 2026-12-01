@@ -311,10 +311,10 @@ pub async fn exercise(e: &Env) {
     for statement in [
         "DELETE FROM integrity_cases",
         "DELETE FROM broadcasts WHERE id IN ('int-b','int-old')",
-        "DELETE FROM moderation_actions",
-        "DELETE FROM staff_roles",
     ] {
         e.sql(statement).await;
     }
+    e.clear_audit("").await;
+    e.sql("DELETE FROM staff_roles").await;
     e.sql("DELETE FROM users WHERE id LIKE 'int-%'").await;
 }

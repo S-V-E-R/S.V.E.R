@@ -112,6 +112,7 @@ pub async fn has_streamed(db: &mut PgConnection, user: &str) -> Res<bool> {
 }
 
 /// Public playback: published, not hidden or held, from an eligible channel the viewer may see.
+/// A clip Beacon is public only while its source clip is.
 /// The creator can always preview their own Beacon while it exists.
 pub async fn accessible(
     app: &App,
@@ -136,6 +137,10 @@ pub async fn accessible(
         return Err(Fail::missing());
     }
     let mut db = app.db.acquire().await?;
+    // A clip Beacon follows its source clip: others see it only while that clip is public.
+    if crate::videos::review::beacon_source_restricted(&mut db, &beacon.id).await? {
+        return Err(Fail::missing());
+    }
     let channel = profiles::channel_user_by_id(&mut db, owner)
         .await?
         .ok_or_else(Fail::missing)?;

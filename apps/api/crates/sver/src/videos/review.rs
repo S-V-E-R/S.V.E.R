@@ -175,3 +175,38 @@ pub async fn source_held(db: &mut PgConnection, clip: &str) -> Res<bool> {
     .fetch_one(db)
     .await?)
 }
+/// SQL: whether the clip whose id is the expression `clip` is anything other than a public video.
+/// A NULL or unknown id counts as restricted.
+pub fn source_restricted_sql(clip: &str) -> String {
+    format!("NOT EXISTS(SELECT 1 FROM videos sv WHERE sv.id={clip} AND sv.visibility='PUBLIC')")
+}
+pub async fn source_restricted(db: &mut PgConnection, clip: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {}",
+        source_restricted_sql("$1")
+    )))
+    .bind(clip)
+    .fetch_one(db)
+    .await?)
+}
+/// SQL: whether the Beacon aliased `beacon` is kept from everyone but its owner by its source
+/// clip. A Beacon with a clip follows its clip's visibility; one without a clip (uploads) is
+/// never restricted (docs/BEACONS.md). There is no "lost its clip" case to cover: video rows
+/// are retired by status, never deleted, so `clip_id` is not nulled after the fact.
+pub fn beacon_source_restricted_sql(beacon: &str) -> String {
+    format!(
+        "({beacon}.clip_id IS NOT NULL AND {})",
+        source_restricted_sql(&format!("{beacon}.clip_id"))
+    )
+}
+pub async fn beacon_source_restricted(db: &mut PgConnection, beacon: &str) -> Res<bool> {
+    let restricted: Option<bool> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM beacons b WHERE b.id=$1",
+        beacon_source_restricted_sql("b")
+    )))
+    .bind(beacon)
+    .fetch_optional(db)
+    .await?;
+    // A Beacon deleted in the meantime is not shown either.
+    Ok(restricted.unwrap_or(true))
+}

@@ -70,6 +70,8 @@ mod game_detection;
 mod gateway;
 #[path = "streams/gifs.rs"]
 mod gifs;
+#[path = "streams/health.rs"]
+mod health;
 #[path = "streams/integrity.rs"]
 mod integrity;
 #[path = "streams/kick_chat.rs"]
@@ -403,6 +405,20 @@ impl Env {
     async fn sql(&self, query: impl sqlx::SqlSafeStr) {
         sqlx::query(query).execute(&self.app.db).await.unwrap();
     }
+    /// Tests share one schema per test function, so sections clear their audit rows between
+    /// them. Production cannot take this path: it never runs ALTER TABLE outside migrations.
+    async fn clear_audit(&self, filter: &str) {
+        // Test-only: `filter` is a literal written in the test. One multi-statement string is
+        // one implicit transaction, so the trigger is never seen disabled by anyone else.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE moderation_actions DISABLE TRIGGER moderation_actions_append_only; \
+             DELETE FROM moderation_actions {filter}; \
+             ALTER TABLE moderation_actions ENABLE TRIGGER moderation_actions_append_only"
+        )))
+        .execute(&self.app.db)
+        .await
+        .unwrap();
+    }
     /// Everyone so far has watched everyone else live long enough for their follows to count
     /// (docs/PROFILES.md "Verified followers"); tests/streams/verified_followers.rs covers waiting.
     async fn watched_all(&self) {
@@ -722,6 +738,7 @@ async fn guilds_and_squads() {
     result.unwrap();
 }
 async fn exercise(e: &Env) {
+    health::exercise(e).await;
     playback::exercise(e).await;
     chat::exercise(e).await;
     support::exercise(e).await;

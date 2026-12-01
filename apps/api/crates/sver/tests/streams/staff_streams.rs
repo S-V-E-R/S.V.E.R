@@ -463,8 +463,8 @@ pub async fn exercise(e: &Env) {
         .await;
     e.sql("DELETE FROM stream_categories WHERE id='music-workshop'")
         .await;
+    e.clear_audit("WHERE actor_id='so-staff'").await;
     for statement in [
-        "DELETE FROM moderation_actions WHERE actor_id='so-staff'",
         "DELETE FROM staff_roles WHERE user_id='so-staff'",
         "DELETE FROM users WHERE id LIKE 'so-%'",
     ] {

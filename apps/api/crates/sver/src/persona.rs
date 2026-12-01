@@ -92,14 +92,16 @@ pub async fn channel_fields(
 ) -> Res<Value> {
     let (verb, current, why, variant, layout, order, hidden) = row(db, user).await?;
     let level = progression::level(progression::total(db, user).await?);
-    let (streamed, has_videos, has_beacons, live_category): (bool, bool, bool, Option<String>) = sqlx::query_as(
+    // Only the restriction SQL with a literal alias is interpolated; values are bound.
+    let (streamed, has_videos, has_beacons, live_category): (bool, bool, bool, Option<String>) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND confirmed_live_at IS NOT NULL),
                 EXISTS(SELECT 1 FROM videos WHERE owner_id=$1 AND status='READY' AND visibility<>'PRIVATE'),
-                EXISTS(SELECT 1 FROM beacons WHERE owner_id=$1 AND status='PUBLISHED'),
+                EXISTS(SELECT 1 FROM beacons be WHERE be.owner_id=$1 AND be.status='PUBLISHED' AND NOT {}),
                 (SELECT c.name FROM broadcasts b JOIN stream_settings s ON s.owner_id=b.owner_id
                    LEFT JOIN stream_categories c ON c.id=s.category_id
                   WHERE b.owner_id=$1 AND b.state IN ('LIVE','RECONNECTING') LIMIT 1)",
-    )
+        crate::videos::review::beacon_source_restricted_sql("be")
+    )))
     .bind(user)
     .fetch_one(&mut *db)
     .await?;

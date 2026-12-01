@@ -1750,18 +1750,49 @@ async fn exercise(app: App, mock: Mock) {
             .0,
         StatusCode::FORBIDDEN
     );
-    a.ok("POST", "/api/auth/account/delete", json!({})).await;
+    let delete_reply = a.ok("POST", "/api/auth/account/delete", json!({})).await;
+    assert!(delete_reply["deletion_due"].is_string());
+    // Mail queued for this account, unsealed.
+    let deletion_mails = || async {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT payload FROM mail_jobs WHERE user_id=$1 ORDER BY created_at DESC",
+        )
+        .bind(&user_id)
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+        rows.iter()
+            .map(|r| sec::unseal(&app, "mail", r).unwrap())
+            .map(|m| serde_json::from_str::<Value>(&m).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let queued_mails = deletion_mails().await;
+    let scheduled_mail = queued_mails
+        .iter()
+        .find(|m| m["subject"] == "Your S.V.E.R account is scheduled for deletion")
+        .unwrap();
+    let scheduled_text = scheduled_mail["text"].as_str().unwrap();
+    assert!(scheduled_text.contains("Keep my account"));
     assert_eq!(
         a.call("GET", "/api/auth/me", Value::Null).await.0,
         StatusCode::UNAUTHORIZED
     );
     a.login("first@example.invalid", new_password).await;
-    assert!(a.ok("GET", "/api/auth/me", Value::Null).await["deletion_due"].is_string());
+    // The date the deletion reply gave is the one the grace period shows.
+    assert_eq!(
+        a.ok("GET", "/api/auth/me", Value::Null).await["deletion_due"],
+        delete_reply["deletion_due"]
+    );
     assert_eq!(
         a.call("GET", "/api/auth/sessions", Value::Null).await.0,
         StatusCode::FORBIDDEN
     );
     a.ok("POST", "/api/auth/account/restore", json!({})).await;
+    let queued_mails = deletion_mails().await;
+    let cancelled = queued_mails
+        .iter()
+        .any(|m| m["subject"] == "Your S.V.E.R account will not be deleted");
+    assert!(cancelled);
     assert!(a.ok("GET", "/api/auth/me", Value::Null).await["deletion_due"].is_null());
     exercise_account_changes(&app, &mut a, &router, new_password).await;
     assert_eq!(

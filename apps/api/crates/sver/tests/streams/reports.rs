@@ -198,7 +198,19 @@ pub async fn exercise(e: &Env) {
         .await;
     e.sql("DELETE FROM broadcasts WHERE id='rep-b'").await;
     e.sql("DELETE FROM reports").await;
-    e.sql("DELETE FROM moderation_actions").await;
+    // The audit log refuses edits and deletes in the database itself. Seed a row so the
+    // row-level trigger always has something to refuse.
+    e.sql("INSERT INTO moderation_actions(id,action,target_type,target_id) VALUES ('rep-guard','guard_check','user','rep-guard')").await;
+    for statement in [
+        "UPDATE moderation_actions SET note='x'",
+        "DELETE FROM moderation_actions",
+        "TRUNCATE moderation_actions",
+    ] {
+        let refused = sqlx::query(statement).execute(&e.app.db).await;
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains("append-only"), "{statement}: {err}");
+    }
+    e.clear_audit("").await;
     e.sql("DELETE FROM chat_messages").await;
     e.sql("DELETE FROM users WHERE id LIKE 'rep-%'").await;
 }

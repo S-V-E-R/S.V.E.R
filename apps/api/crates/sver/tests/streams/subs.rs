@@ -380,12 +380,73 @@ pub async fn exercise(e: &Env) {
         ("/v1/subscriptions/sub_sb_1", "cancel_at_period_end=true")
     );
     assert!(!renews().await);
+    let flagged = || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT stopped_by_deletion FROM channel_subs WHERE stripe_subscription='sub_sb_1'",
+        )
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+    };
+    assert!(flagged().await);
+    // Cancelling the deletion turns renewal back on; a Stripe failure leaves it to retry.
     e.sql("UPDATE users SET deleted_at=NULL WHERE id='sb-gifter'")
+        .await;
+    e.fake.lock().unwrap().decline = Some("/v1/subscriptions/sub_sb_1".into());
+    assert!(sver::subs::resume_restored(&e.app).await.is_err());
+    assert!(!renews().await, "not marked renewing until Stripe agrees");
+    assert!(flagged().await);
+    e.fake.lock().unwrap().decline = None;
+    sver::subs::resume_restored(&e.app).await.unwrap();
+    let (path, form) = e.fake.lock().unwrap().stripe.last().unwrap().clone();
+    assert_eq!(
+        (path.as_str(), form.as_str()),
+        ("/v1/subscriptions/sub_sb_1", "cancel_at_period_end=false")
+    );
+    assert!(renews().await);
+    assert!(!flagged().await);
+    // A channel about to be erased: the renewal stops for good and the subscriber is told once.
+    let notices = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM notifications WHERE user_id='sb-gifter' AND channel_id='sb-gifter' AND kind='sub_ending' AND event_key LIKE 'sub_channel_deleted:%'",
+        )
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+    };
+    e.sql(
+        "UPDATE users SET deleted_at=now()-interval '15 days' WHERE id=(SELECT channel_id FROM channel_subs WHERE stripe_subscription='sub_sb_1')",
+    )
+    .await;
+    sver::subs::stop_deleted(&e.app).await.unwrap();
+    assert!(!renews().await);
+    assert!(!flagged().await);
+    assert_eq!(notices().await, 1);
+    // The channel's erasure outranks a deleted subscriber: still one notice, nothing to restore.
+    e.sql("UPDATE users SET deleted_at=now() WHERE id='sb-gifter'")
         .await;
     e.sql(
         "UPDATE channel_subs SET cancel_at_period_end=false WHERE stripe_subscription='sub_sb_1'",
     )
     .await;
+    sver::subs::stop_deleted(&e.app).await.unwrap();
+    e.sql("UPDATE users SET deleted_at=NULL WHERE id='sb-gifter'")
+        .await;
+    sver::subs::resume_restored(&e.app).await.unwrap();
+    assert!(!renews().await);
+    assert!(!flagged().await);
+    assert_eq!(notices().await, 1);
+    // Back to a live channel and renewing subscriptions for what follows.
+    e.sql(
+        "UPDATE users SET deleted_at=NULL WHERE id=(SELECT channel_id FROM channel_subs WHERE stripe_subscription='sub_sb_1')",
+    )
+    .await;
+    e.sql(
+        "UPDATE channel_subs SET cancel_at_period_end=false WHERE 'sub_channel_deleted:'||stripe_subscription IN (SELECT event_key FROM notifications)",
+    )
+    .await;
+    e.sql("DELETE FROM notifications WHERE event_key LIKE 'sub_channel_deleted:%'")
+        .await;
     assert_eq!(
         event(e, updated("customer.subscription.deleted")).await,
         StatusCode::OK

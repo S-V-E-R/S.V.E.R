@@ -161,6 +161,14 @@ async fn beacon(e: &Env, id: &str) -> Value {
         .unwrap()
 }
 
+async fn clip_visibility(e: &Env, id: &str, visibility: &str) {
+    sqlx::query("UPDATE videos SET visibility=$2 WHERE id=$1")
+        .bind(id)
+        .bind(visibility)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn beacons_publish_watermark_count_and_remove() {
     let (admin, db, schema) = isolated_database().await;
@@ -1052,6 +1060,94 @@ async fn beacons_publish_watermark_count_and_remove() {
             .unwrap()
             .contains("/thumbnail?ticket=")
     );
+    // A clip Beacon follows its source clip: while the clip isn't public, only its owner sees it.
+    {
+        let watch = format!("/api/beacons/{id}");
+        let comments = format!("/api/beacons/{id}/comments");
+        let preview = format!("/api/beacons/{id}/share");
+        let origin = e.app.config.origin.to_string();
+        let (status, body) = call(&e, "GET", &watch, None, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let playback = body["playback"]["hd"].as_str().unwrap().to_string();
+        let thumbnail = share["thumbnail"].as_str().unwrap().replace(&origin, "");
+        for url in [&playback, &thumbnail] {
+            assert_eq!(fetch(&e.app, url, None).await.0, StatusCode::OK);
+        }
+        clip_visibility(&e, &clip, "SUBSCRIBERS").await;
+        let lists = [
+            ("/api/beacons/shelf", "items"),
+            ("/api/channels/Streamer/beacons", "items"),
+            ("/api/search?q=Clutch", "beacons"),
+            ("/api/beacons/feed?seed=abc", "items"),
+        ];
+        let viewers: [Option<&str>; 2] = [None, Some(&viewer)];
+        for who in viewers {
+            for (path, key) in lists {
+                let (status, body) = call(&e, "GET", path, who, Value::Null).await;
+                assert_eq!(status, StatusCode::OK, "{path}: {body}");
+                let items = body[key].as_array().unwrap();
+                assert!(items.iter().all(|i| i["beacon"]["id"] != id), "{path}");
+            }
+            for path in [&watch, &preview, &comments] {
+                let (status, _) = call(&e, "GET", path, who, Value::Null).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+            }
+            // Tickets handed out earlier stop working too, the 7-day share ticket included.
+            for url in [&playback, &thumbnail] {
+                let (status, _) = fetch(&e.app, url, who).await;
+                assert_eq!(status, StatusCode::NOT_FOUND, "{url}");
+            }
+        }
+        let comment = json!({"body":"Nice one"});
+        let (status, _) = call(&e, "POST", &comments, Some(&viewer), comment).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        // The owner still previews it, Studio says why nobody else can, and the clip isn't offered.
+        let mine = e.call("GET", &watch, Value::Null).await;
+        assert_eq!(mine["is_owner"], true, "{mine}");
+        let (status, _) = e
+            .request("GET", &comments, Value::Null, true, true, false)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let studio = e.call("GET", "/api/me/beacons", Value::Null).await;
+        let listed = studio["beacons"].as_array().unwrap();
+        let item = listed.iter().find(|i| i["beacon"]["id"] == id).unwrap();
+        assert_eq!(item["clip_restricted"], true);
+        let clips = studio["clips"].as_array().unwrap();
+        assert!(clips.iter().all(|c| c["id"] != clip));
+        let fresh = uuid::Uuid::new_v4().to_string();
+        let (status, body) = e
+            .request("POST", "/api/me/beacons", create(&fresh), true, true, false)
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+        // The refusal is about the clip's visibility, not the daily limit.
+        assert!(format!("{body:?}").contains("Only public clips can become Beacons."));
+        // Public again: everything is back without touching the Beacon.
+        clip_visibility(&e, &clip, "PUBLIC").await;
+        let (_, body) = call(&e, "GET", "/api/beacons/shelf", None, Value::Null).await;
+        let items = body["items"].as_array().unwrap();
+        assert!(items.iter().any(|i| i["beacon"]["id"] == id));
+        let (status, _) = call(&e, "GET", &watch, None, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let studio = e.call("GET", "/api/me/beacons", Value::Null).await;
+        let listed = studio["beacons"].as_array().unwrap();
+        let item = listed.iter().find(|i| i["beacon"]["id"] == id).unwrap();
+        assert_eq!(item["clip_restricted"], false);
+        // Auto Beacons skip a clip that isn't public; the approval itself still goes through.
+        let videos = e.call("GET", "/api/me/videos", Value::Null).await;
+        let mut settings = videos["settings"].clone();
+        settings["auto_beacons"] = json!(true);
+        e.call("PUT", "/api/me/videos", settings.clone()).await;
+        let subs = uuid::Uuid::new_v4().to_string();
+        waiting(&subs).await;
+        clip_visibility(&e, &subs, "SUBSCRIBERS").await;
+        let approve = json!({"approve":true,"reason":"Approved in Creator Studio"});
+        let approved = e
+            .call("POST", &format!("/api/videos/{subs}/approval"), approve)
+            .await;
+        assert_eq!(approved["beacon"], Value::Null, "not a public clip");
+        settings["auto_beacons"] = json!(false);
+        e.call("PUT", "/api/me/videos", settings).await;
+    }
     // Link previews are cached by the sites that show them, so their ticket lasts days.
     let raw = share["mp4"]
         .as_str()

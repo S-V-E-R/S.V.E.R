@@ -711,8 +711,8 @@ pub async fn exercise(e: &Env) {
     genre_lane(e).await;
     follows(e).await;
 
+    e.clear_audit("WHERE actor_id='mg-staff'").await;
     for statement in [
-        "DELETE FROM moderation_actions WHERE actor_id='mg-staff'",
         "DELETE FROM staff_roles WHERE user_id='mg-staff'",
         "DELETE FROM integrity_cases WHERE id='mg-ic'",
         "DELETE FROM users WHERE id LIKE 'mg-%'",

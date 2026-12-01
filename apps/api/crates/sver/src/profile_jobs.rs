@@ -108,6 +108,17 @@ pub async fn compact_council(db: &mut PgConnection, owner: &str) -> Result<()> {
 pub async fn tick(app: &App) -> Result<()> {
     let due: Vec<String> = sqlx::query_scalar("SELECT id FROM users WHERE deleted_at<=now()-interval '14 days' AND NOT legacy_deletion_hold ORDER BY deleted_at,id LIMIT 50").fetch_all(&app.db).await?;
     for id in due {
+        // Earnings are the creator's money: every cent owed is paid before the rows that record
+        // it are erased. An account still owed, or whose payout isn't confirmed, waits a pass.
+        // ponytail: waiting accounts keep their place at the head of `due`, so 50 of them would
+        // stall the erasures behind them; order by a last-tried time if that ever matters.
+        let settled = crate::payouts::settle_before_erasure(app, &id)
+            .await
+            .unwrap_or(false);
+        if !settled {
+            eprintln!("profile_event=erasure outcome=waiting_payout");
+            continue;
+        }
         // One account that fails rolls back alone (the transaction drops) and is retried next pass.
         let mut tx = app.db.begin().await?;
         let erased: Result<()> = async {

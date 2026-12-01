@@ -385,7 +385,8 @@ async fn cancel(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         None,
     )
     .await?;
-    sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=true,updated_at=now() WHERE stripe_subscription=$1")
+    // The supporter's own cancel is final: `resume_restored` must never turn it back on.
+    sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=true,stopped_by_deletion=false,updated_at=now() WHERE stripe_subscription=$1")
         .bind(&subscription).execute(&app.db).await?;
     Ok(Json(mine(&mut *app.db.acquire().await?, &user.id).await?))
 }
@@ -579,12 +580,40 @@ pub async fn stop_deleted(app: &App) -> Res<()> {
     for subscription in due {
         let stopped: Res<()> = async {
             stripe::stop_renewal(&app.http, &app.config.stripe, &subscription).await?;
-            sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=true,pending_tier=NULL,updated_at=now() WHERE stripe_subscription=$1")
+            sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=true,stopped_by_deletion=true,pending_tier=NULL,updated_at=now() WHERE stripe_subscription=$1")
                 .bind(&subscription).execute(&app.db).await?;
             Ok(())
         }
         .await;
         outcome = outcome.and(stopped);
+    }
+    outcome
+}
+/// Turns a membership's renewal back on where `stop_deleted` stopped it and the account's deletion
+/// has since been cancelled (as `subs::resume_restored` does for channel subscriptions).
+pub async fn resume_restored(app: &App) -> Res<()> {
+    let due: Vec<String> = sqlx::query_scalar("SELECT p.stripe_subscription FROM platform_subscriptions p JOIN users u ON u.id=p.user_id WHERE u.deleted_at IS NULL AND p.stopped_by_deletion AND p.stripe_subscription IS NOT NULL AND p.paid_through>now()")
+        .fetch_all(&app.db)
+        .await?;
+    // One subscription Stripe refuses must not hold up the rest; it keeps its mark for the next
+    // pass.
+    let mut outcome = Ok(());
+    for subscription in due {
+        let resumed: Res<()> = async {
+            stripe::post(
+                &app.http,
+                &app.config.stripe,
+                &format!("subscriptions/{subscription}"),
+                &[("cancel_at_period_end", "false".into())],
+                None,
+            )
+            .await?;
+            sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=false,stopped_by_deletion=false,updated_at=now() WHERE stripe_subscription=$1")
+                .bind(&subscription).execute(&app.db).await?;
+            Ok(())
+        }
+        .await;
+        outcome = outcome.and(resumed);
     }
     outcome
 }

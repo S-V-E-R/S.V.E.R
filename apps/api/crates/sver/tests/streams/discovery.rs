@@ -407,8 +407,8 @@ pub async fn exercise(e: &Env) {
         .fetch_one(&e.app.db).await.unwrap();
     assert_eq!(audited, 3);
 
+    e.clear_audit("WHERE actor_id='dv-staff'").await;
     for statement in [
-        "DELETE FROM moderation_actions WHERE actor_id='dv-staff'",
         "DELETE FROM staff_roles WHERE user_id='dv-staff'",
         "DELETE FROM users WHERE id LIKE 'dv-%'",
     ] {

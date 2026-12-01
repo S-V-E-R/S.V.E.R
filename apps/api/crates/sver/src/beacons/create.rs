@@ -75,6 +75,14 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         .await?;
     let ids: Vec<String> = beacons.iter().map(|b| b.id.clone()).collect();
     let counts = stats(&mut db, &ids).await?;
+    // Clip Beacons nobody else can see because their source clip isn't public.
+    let restricted: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT b.id FROM beacons b WHERE b.id=ANY($1) AND {}",
+        crate::videos::review::beacon_source_restricted_sql("b")
+    )))
+    .bind(&ids)
+    .fetch_all(&mut *db)
+    .await?;
     let mut items = present(&app, &mut db, beacons, Some(&user), true).await?;
     for item in &mut items {
         let id = item["beacon"]["id"]
@@ -88,9 +96,11 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
                 .map_or(0, |c| c.2)
         };
         item["stats"] = json!({"completions":count("COMPLETION"),"follows":count("FOLLOW"),"live_joins":count("LIVE_JOIN")});
+        item["clip_restricted"] = json!(restricted.contains(&id));
     }
-    // Approved clips of this channel, newest first, with a short-lived preview for the crop tool.
-    let clips: Vec<crate::videos::Video> = sqlx::query_as("SELECT v.* FROM videos v WHERE v.owner_id=$1 AND v.kind='CLIP' AND v.status='READY' AND v.approval='APPROVED' AND v.mp4_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM video_holds WHERE video_id=v.id) ORDER BY v.created_at DESC LIMIT 60")
+    // Approved public clips of this channel (only those can become Beacons), newest first, with a
+    // short-lived preview for the crop tool.
+    let clips: Vec<crate::videos::Video> = sqlx::query_as("SELECT v.* FROM videos v WHERE v.owner_id=$1 AND v.kind='CLIP' AND v.status='READY' AND v.approval='APPROVED' AND v.visibility='PUBLIC' AND v.mp4_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM video_holds WHERE video_id=v.id) ORDER BY v.created_at DESC LIMIT 60")
         .bind(&user.id)
         .fetch_all(&mut *db)
         .await?;
@@ -277,6 +287,10 @@ async fn from_clip(tx: &mut PgConnection, b: ClipBeacon<'_>) -> Res<()> {
     {
         return Err(Fail::bad("Choose one of your channel's approved clips."));
     }
+    // A Beacon from a clip that isn't public would never be shown; say so up front.
+    if crate::videos::review::source_restricted(tx, b.clip_id).await? {
+        return Err(Fail::bad("Only public clips can become Beacons."));
+    }
     let charity: Option<(String, String)> = sqlx::query_as(
         "SELECT cs.charity_name,cs.donate_url FROM charity_streams cs WHERE cs.broadcast_id=$1 AND EXISTS(SELECT 1 FROM charity_links k WHERE k.url=cs.donate_url AND k.status='approved') LIMIT 1",
     )
@@ -313,7 +327,8 @@ async fn from_clip(tx: &mut PgConnection, b: ClipBeacon<'_>) -> Res<()> {
 /// Auto Beacons (docs/BEACONS.md "Sources"): when the streamer approves their own clip with
 /// "Make Beacons from approved clips" on, it becomes a published Beacon in their last crop (a
 /// centered 9:16 window the first time). Skipped quietly whenever they couldn't post one by hand:
-/// restricted, never streamed, copyright-restricted, over the daily limit, or already made.
+/// restricted, never streamed, copyright-restricted, over the daily limit, already made, or the
+/// clip isn't public.
 pub(crate) async fn auto_from_clip(app: &App, owner: &str, clip_id: &str) -> Res<Option<String>> {
     if !app.config.videos.storage.available() {
         return Ok(None);
@@ -340,6 +355,10 @@ pub(crate) async fn auto_from_clip(app: &App, owner: &str, clip_id: &str) -> Res
         return Ok(None);
     }
     let clip = crate::videos::load(&mut tx, clip_id).await?;
+    // Only public clips can become Beacons; skip here so the approval never fails over it.
+    if crate::videos::review::source_restricted(&mut tx, clip_id).await? {
+        return Ok(None);
+    }
     let Ok(title) = title(&clip.title) else {
         return Ok(None);
     };

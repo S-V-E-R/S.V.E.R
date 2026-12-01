@@ -126,6 +126,14 @@ pub async fn tick(app: &App) -> Result<()> {
     if crate::dms::tick(app).await.is_err() {
         eprintln!("dm_event=expiry outcome=retry");
     }
+    // Renewals stopped for a deletion that was since cancelled come back. This never holds up the
+    // pass, and runs before the stop below so that one has the last word on a channel being erased.
+    if crate::subs::resume_restored(app).await.is_err() {
+        eprintln!("subs_event=resume_restored outcome=retry");
+    }
+    if crate::supporters::resume_restored(app).await.is_err() {
+        eprintln!("supporters_event=resume_restored outcome=retry");
+    }
     // Renewals a deleted account pays for stop before anything is erased; while Stripe can't be
     // reached, erasure waits for the next pass rather than orphan a subscription that still bills.
     if crate::subs::stop_deleted(app).await.is_ok()
