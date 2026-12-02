@@ -939,6 +939,11 @@ pub async fn delete_account(
             .fetch_one(&mut *tx)
             .await?;
     invalidate(&mut tx, &user.id, None).await?;
+    // Phones can't unregister once their session is gone; they register again when signed in.
+    sqlx::query("DELETE FROM expo_devices WHERE user_id=$1")
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
     // Queued after `invalidate`, and as mail it never clears, so the address always hears of a
     // deletion while it can still be undone.
     let subject = "Your S.V.E.R account is scheduled for deletion";
