@@ -404,7 +404,11 @@ pub async fn prove_mfa(
             return Ok(());
         }
     }
-    let clean = code.replace('-', "").to_ascii_uppercase();
+    // A recovery code matches however it was typed: dashes, spaces and letter case are dropped.
+    // The authenticator check above still reads the code as sent.
+    let clean = code
+        .replace(|c: char| c == '-' || c.is_whitespace(), "")
+        .to_ascii_uppercase();
     if !(10..=64).contains(&clean.len()) {
         return Err(Error::bad(
             "Invalid or already used authenticator/recovery code.",

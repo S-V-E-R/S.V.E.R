@@ -1,8 +1,9 @@
 name: Android test build
 
 # A sideloadable APK of apps/mobile for testers, published as a GitHub prerelease.
-# Signed with the Expo template's debug key: every build installs over the last one,
-# but it is not a Play Store key. A real upload key comes with the store release.
+# Builds of main are signed with the release key held in repo secrets, when those exist,
+# so each one installs over the last. PRs, other branches and local builds keep the Expo
+# template's debug key. Neither is a Play Store key. An upload key comes with the store release.
 on:
   push:
     branches: [main]
@@ -48,8 +49,45 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec expo prebuild --platform android --no-install
       # arm64 for phones, x86_64 for emulators and Chromebooks; 32-bit ABIs are left out to keep the build small.
-      - run: ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64
+      # prebuild regenerates android/, so the release key goes in as the Android Gradle Plugin's
+      # injected signing properties, not as an edit to build.gradle. Only a run on main is given the secrets.
+      - name: Build the APK
         working-directory: apps/mobile/android
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.ANDROID_KEY_ALIAS || '' }}
+          ANDROID_KEY_PASSWORD: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.ANDROID_KEY_PASSWORD || '' }}
+        run: |
+          signing=()
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            if [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is set, but its password or alias secret is missing."
+              exit 1
+            fi
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            signing=(
+              "-Pandroid.injected.signing.store.file=$RUNNER_TEMP/release.jks"
+              "-Pandroid.injected.signing.store.password=$ANDROID_KEYSTORE_PASSWORD"
+              "-Pandroid.injected.signing.key.alias=$ANDROID_KEY_ALIAS"
+              "-Pandroid.injected.signing.key.password=$ANDROID_KEY_PASSWORD"
+            )
+          elif [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$GITHUB_EVENT_NAME" != "pull_request" ]; then
+            echo "::warning::The Android signing secrets are not set. This APK is signed with the debug key."
+          fi
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a,x86_64 "${signing[@]}"
+      # The injected properties are not proven on this Android Gradle Plugin version, so the signer is
+      # checked: a build that was given the release key must not come out with the debug one.
+      - name: Check the APK signer
+        run: |
+          [ -f "$RUNNER_TEMP/release.jks" ] || exit 0
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n 1)
+          certs=$("${tools}apksigner" verify --print-certs android/app/build/outputs/apk/release/app-release.apk)
+          echo "$certs"
+          if grep -q "CN=Android Debug" <<<"$certs"; then
+            echo "::error::The release key was supplied, but the APK is signed with the debug key."
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: sver-android-${{ github.run_number }}
@@ -66,4 +104,4 @@ jobs:
           cp android/app/build/outputs/apk/release/app-release.apk "$apk"
           gh release create "$tag" "$apk" --prerelease --target "${{ github.sha }}" \
             --title "Android test build ${{ github.run_number }}" \
-            --notes "Test APK of the S.V.E.R app from ${GITHUB_SHA::8}, pointed at sver.tv. On the phone: download the .apk, allow installs from your browser, open it. Later builds install over this one. Push alerts are not set up in this build."
+            --notes "Test APK of the S.V.E.R app from ${GITHUB_SHA::8}, pointed at sver.tv. On the phone: download the .apk, allow installs from your browser, open it. If it won't install over an older test build, uninstall that one first (builds from before the release key use a different signature), then log in again. Push alerts are not set up in this build."

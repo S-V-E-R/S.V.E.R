@@ -114,6 +114,7 @@ export type Account = {
   username: string;
   faction: string | null;
   email_verified: boolean;
+  mfa_enabled: boolean;
   deletion_due: string | null;
 };
 
