@@ -1056,6 +1056,20 @@ async fn exercise(app: App, mock: Mock) {
         a.ok("GET", "/api/auth/me", Value::Null).await["recovery_codes_remaining"],
         8
     );
+    // A recovery code typed with spaces, in lower case, still works.
+    b.ok("POST", "/api/auth/logout", json!({})).await;
+    b.login("first@example.invalid", password).await;
+    let spaced = recovery[9]
+        .as_str()
+        .unwrap()
+        .replace('-', " ")
+        .to_lowercase();
+    b.ok(
+        "POST",
+        "/api/auth/mfa/login",
+        json!({ "code": format!(" {spaced} ") }),
+    )
+    .await;
 
     let mut recovery_client = Browser::new(router.clone(), 3);
     recovery_client

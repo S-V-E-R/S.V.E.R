@@ -23,6 +23,7 @@ function accountFrom(data: {
   username?: unknown;
   faction?: unknown;
   email_verified?: unknown;
+  mfa_enabled?: unknown;
   deletion_due?: unknown;
 }): Account | null {
   if (typeof data.id !== "string" || typeof data.username !== "string") return null;
@@ -31,6 +32,7 @@ function accountFrom(data: {
     username: data.username,
     faction: typeof data.faction === "string" ? data.faction : null,
     email_verified: data.email_verified === true,
+    mfa_enabled: data.mfa_enabled === true,
     deletion_due: typeof data.deletion_due === "string" ? data.deletion_due : null,
   };
 }
@@ -54,11 +56,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh().finally(() => setReady(true));
   }, [refresh]);
 
-  const accountId = account?.id;
+  // The API refuses push for an account pending deletion, so registering waits until Keep my account clears it.
+  const pushId = account && !account.deletion_due ? account.id : undefined;
   useEffect(() => {
-    if (!accountId) return;
+    if (!pushId) return;
     void registerDevice();
-  }, [accountId]);
+  }, [pushId]);
 
   const finish = useCallback(async (result: Result<LoginBody>) => {
     if (result.ok && result.data.signed_in) await refresh();
