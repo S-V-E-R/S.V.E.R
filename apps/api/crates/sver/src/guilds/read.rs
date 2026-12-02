@@ -112,7 +112,7 @@ pub(super) async fn page(
             .cmp(&b["occurrence"]["start_at"].as_str())
     });
     schedule.truncate(100);
-    let (follow, muted, application, badge, invite) = if let Some(u) = &viewer {
+    let (follow, muted, application, badge, invite, shares) = if let Some(u) = &viewer {
         let follow: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM guild_follows WHERE guild_id=$1 AND user_id=$2)",
         )
@@ -130,9 +130,10 @@ pub(super) async fn page(
         .fetch_one(&mut *db)
         .await?;
         let invite:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM guild_invitations WHERE guild_id=$1 AND user_id=$2 AND created_at>now()-interval '30 days')").bind(&g.id).bind(&u.id).fetch_one(&mut *db).await?;
-        (follow, muted, application, badge, invite)
+        let shares: bool = sqlx::query_scalar("SELECT coalesce((SELECT analytics_share FROM guild_members WHERE guild_id=$1 AND user_id=$2),false)").bind(&g.id).bind(&u.id).fetch_one(&mut *db).await?;
+        (follow, muted, application, badge, invite, shares)
     } else {
-        (false, false, None, false, false)
+        (false, false, None, false, false, false)
     };
     let management = if manage {
         let applications:Vec<Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('id',a.id,'user',{},'message',a.message,'created_at',a.created_at) FROM guild_applications a JOIN channel_users c ON c.id=a.user_id WHERE a.guild_id=$1 AND a.status='OPEN' ORDER BY a.created_at,a.id",profiles::chip_sql("c"))))
@@ -147,7 +148,43 @@ pub(super) async fn page(
         Value::Null
     };
     Ok(Json(
-        json!({"guild":card(&app,&mut db,&g).await?,"members":members,"schedule":schedule,"viewer":{"signed_in":viewer.is_some(),"role":me,"can_manage":manage,"following":follow,"muted":muted,"application":application,"badge":badge,"invited":invite},"management":management}),
+        json!({"guild":card(&app,&mut db,&g).await?,"members":members,"schedule":schedule,"viewer":{"analytics_share":shares,"signed_in":viewer.is_some(),"role":me,"can_manage":manage,"following":follow,"muted":muted,"application":application,"badge":badge,"invited":invite},"management":management}),
+    ))
+}
+/// GET /api/guilds/{slug}/analytics?days=7|30|90: totals for the members who share their
+/// analytics, combined and each in join order (never by audience size), for the leader and
+/// officers.
+pub(super) async fn analytics(
+    State(app): State<App>,
+    jar: CookieJar,
+    Path(slug): Path<String>,
+    Query(range): Query<crate::analytics::Range>,
+) -> Res<Json<Value>> {
+    let user = profiles::signed_in(&app, &jar).await?;
+    let from = crate::analytics::since(&range)?;
+    profiles::rate(&app, format!("guild-analytics:{}", user.id), 30, 60).await?;
+    let mut db = app.db.acquire().await?;
+    let g = load(&mut db, &slug).await?;
+    manager(&mut db, &g, &user.id, false).await?;
+    let rows: Vec<(String, bool)> = sqlx::query_as("SELECT user_id,analytics_share FROM guild_members WHERE guild_id=$1 ORDER BY joined_at,user_id")
+        .bind(&g.id).fetch_all(&mut *db).await?;
+    let sharing: Vec<String> = rows.iter().filter(|r| r.1).map(|r| r.0.clone()).collect();
+    // Hidden or banned accounts don't surface, as on the guild page.
+    let found = profiles::public_channels(&mut db, &sharing).await?;
+    let users: Vec<_> = sharing
+        .iter()
+        .filter_map(|id| found.iter().find(|u| &u.id == id))
+        .collect();
+    let ids: Vec<String> = users.iter().map(|u| u.id.clone()).collect();
+    let mut roster = crate::analytics::roster(&mut db, &ids, from).await?;
+    let totals = roster["members"].take();
+    let members: Vec<Value> = users
+        .iter()
+        .zip(totals.as_array().into_iter().flatten())
+        .map(|(u, t)| json!({"user":profiles::chip(&app,u),"totals":t}))
+        .collect();
+    Ok(Json(
+        json!({"from":from,"combined":roster["combined"],"members":members,"not_sharing":rows.len()-ids.len()}),
     ))
 }
 pub(super) async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {

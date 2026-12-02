@@ -277,6 +277,14 @@ async fn update(
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }
+/// Switches a member flips on their own guild_members row: action -> (column, logged when on,
+/// logged when off).
+fn member_switch(action: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match action {
+        "share_analytics" => Some(("analytics_share", "analytics_shared", "analytics_unshared")),
+        _ => None,
+    }
+}
 #[derive(Deserialize)]
 struct Action {
     action: String,
@@ -379,6 +387,24 @@ async fn act(
                 return Err(Fail::missing());
             }
             depart(&mut tx, &g, &user.id, Some(&user.id)).await?;
+        }
+        // A member's own switches on their membership row. No eligibility gate, so consent can
+        // always be withdrawn; every change goes in the membership log.
+        action if let Some((column, on, off)) = member_switch(action) => {
+            if me.is_none() {
+                return Err(Fail::missing());
+            }
+            // `column` comes from the fixed list in member_switch; the values are bound.
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE guild_members SET {column}=$3 WHERE guild_id=$1 AND user_id=$2"
+            )))
+            .bind(&g.id)
+            .bind(&user.id)
+            .bind(input.enabled)
+            .execute(&mut *tx)
+            .await?;
+            let logged = if input.enabled { on } else { off };
+            event(&mut tx, &g.id, Some(&user.id), None, logged).await?;
         }
         "verification" => {
             manager(&mut tx, &g, &user.id, true).await?;
@@ -759,6 +785,7 @@ pub fn routes() -> Router<App> {
         .route("/api/guilds", get(read::list).post(create))
         .route("/api/guilds/{slug}", get(read::page).patch(update))
         .route("/api/guilds/{slug}/actions", post(act))
+        .route("/api/guilds/{slug}/analytics", get(read::analytics))
         .route(
             "/api/guilds/{slug}/media/{kind}",
             post(upload).layer(DefaultBodyLimit::max(10 * 1024 * 1024 + 16384)),

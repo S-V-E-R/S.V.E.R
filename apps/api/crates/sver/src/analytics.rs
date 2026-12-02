@@ -17,6 +17,7 @@ use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use std::net::SocketAddr;
 
 /// Sources a player may claim. `magnet_channel` and `raid` are decided by the server.
@@ -152,8 +153,9 @@ async fn seen(
     Ok(Json(json!({})))
 }
 
+/// `?days=7|30|90`, checked by [`since`].
 #[derive(Deserialize)]
-struct Range {
+pub struct Range {
     #[serde(default)]
     days: Option<i64>,
 }
@@ -176,7 +178,7 @@ async fn platform(
     crate::safety::staff(&app, &jar).await?;
     report(&app, None, since(&range)?).await.map(Json)
 }
-fn since(range: &Range) -> Res<DateTime<Utc>> {
+pub fn since(range: &Range) -> Res<DateTime<Utc>> {
     let days = range.days.unwrap_or(30);
     if ![7, 30, 90].contains(&days) {
         return Err(Fail::field("days", "Choose 7, 30 or 90 days."));
@@ -184,13 +186,18 @@ fn since(range: &Range) -> Res<DateTime<Utc>> {
     Ok(Utc::now() - Duration::days(days))
 }
 
-/// The analytics for one channel, or the whole platform with `channel` None, since `from`. Only
+/// Viewing totals since `from` over a set of channels. Unique viewers are distinct across the set
+/// and concurrent viewers are summed per minute across it. `None` is the whole platform; an empty
+/// slice is nothing, so a roster nobody shares must be passed as `Some(&[])`, never `None`. Only
 /// visits viewer integrity counted are used.
-pub async fn report(app: &App, channel: Option<&str>, from: DateTime<Utc>) -> Res<Value> {
-    let mut db = app.db.acquire().await?;
-    let totals: Value = sqlx::query_scalar("WITH v AS (SELECT * FROM watch_visits WHERE ($1::text IS NULL OR channel_id=$1) AND counted AND started_at>=$2),
-        firsts AS (SELECT viewer_key,min(started_at) AS first FROM watch_visits WHERE ($1::text IS NULL OR channel_id=$1) AND counted GROUP BY 1),
-        m AS (SELECT date_trunc('minute',s.taken_at),sum(s.counted+s.trusted) AS n FROM integrity_snapshots s JOIN broadcasts b ON b.id=s.broadcast_id WHERE ($1::text IS NULL OR b.owner_id=$1) AND s.taken_at>=$2 GROUP BY 1)
+pub async fn totals(
+    db: &mut PgConnection,
+    channels: Option<&[String]>,
+    from: DateTime<Utc>,
+) -> Res<Value> {
+    Ok(sqlx::query_scalar("WITH v AS (SELECT * FROM watch_visits WHERE ($1::text[] IS NULL OR channel_id=ANY($1)) AND counted AND started_at>=$2),
+        firsts AS (SELECT viewer_key,min(started_at) AS first FROM watch_visits WHERE ($1::text[] IS NULL OR channel_id=ANY($1)) AND counted GROUP BY 1),
+        m AS (SELECT date_trunc('minute',s.taken_at),sum(s.counted+s.trusted) AS n FROM integrity_snapshots s JOIN broadcasts b ON b.id=s.broadcast_id WHERE ($1::text[] IS NULL OR b.owner_id=ANY($1)) AND s.taken_at>=$2 GROUP BY 1)
         SELECT jsonb_build_object(
           'visits',(SELECT count(*) FROM v),
           'viewers',(SELECT count(DISTINCT viewer_key) FROM v),
@@ -201,12 +208,53 @@ pub async fn report(app: &App, channel: Option<&str>, from: DateTime<Utc>) -> Re
           'returning_viewers',(SELECT count(DISTINCT v.viewer_key) FROM v JOIN firsts f USING(viewer_key) WHERE f.first<$2),
           'follower_watch_share',coalesce((SELECT round((sum(seconds) FILTER (WHERE follower)/nullif(sum(seconds),0))::numeric,3) FROM v),0),
           'signed_in_share',coalesce((SELECT round((count(*) FILTER (WHERE viewer_key LIKE 'u:%'))::numeric/nullif(count(*),0),3) FROM v),0),
-          'new_follows',(SELECT count(*) FROM follows WHERE ($1::text IS NULL OR following_id=$1) AND created_at>=$2),
-          'chatters',(SELECT count(DISTINCT author_id) FROM chat_messages WHERE ($1::text IS NULL OR channel_id=$1) AND squad_id IS NULL AND created_at>=$2),
-          'live_hours',round(coalesce((SELECT sum(extract(epoch FROM coalesce(ended_at,now())-greatest(started_at,$2))) FROM broadcasts WHERE ($1::text IS NULL OR owner_id=$1) AND coalesce(ended_at,now())>$2 AND started_at IS NOT NULL),0)::numeric/3600,1),
+          'new_follows',(SELECT count(*) FROM follows WHERE ($1::text[] IS NULL OR following_id=ANY($1)) AND created_at>=$2),
+          'chatters',(SELECT count(DISTINCT author_id) FROM chat_messages WHERE ($1::text[] IS NULL OR channel_id=ANY($1)) AND squad_id IS NULL AND created_at>=$2),
+          'live_hours',round(coalesce((SELECT sum(extract(epoch FROM coalesce(ended_at,now())-greatest(started_at,$2))) FROM broadcasts WHERE ($1::text[] IS NULL OR owner_id=ANY($1)) AND coalesce(ended_at,now())>$2 AND started_at IS NOT NULL),0)::numeric/3600,1),
           'peak_viewers',coalesce((SELECT max(n) FROM m),0),
           'avg_viewers',coalesce((SELECT round(avg(n)::numeric,1) FROM m),0))")
-        .bind(channel).bind(from).fetch_one(&mut *db).await?;
+        .bind(channels).bind(from).fetch_one(db).await?)
+}
+/// What a guild member (or agency client) agrees to share: these totals, nothing else.
+const SHARED: [&str; 7] = [
+    "watch_hours",
+    "live_hours",
+    "viewers",
+    "visits",
+    "avg_viewers",
+    "peak_viewers",
+    "new_follows",
+];
+/// Roster analytics for channels that opted in: `combined` across all of them (viewers distinct
+/// across the set) and `members[i]` for `channels[i]`, each cut to the shared fields.
+pub async fn roster(db: &mut PgConnection, channels: &[String], from: DateTime<Utc>) -> Res<Value> {
+    let shared = |mut t: Value| {
+        if let Some(o) = t.as_object_mut() {
+            o.retain(|k, _| SHARED.contains(&k.as_str()));
+        }
+        t
+    };
+    let combined = shared(totals(db, Some(channels), from).await?);
+    let mut members = Vec::new();
+    // ponytail: one totals query per channel; a GROUP BY channel_id variant if rosters grow large.
+    for c in channels {
+        members.push(shared(
+            totals(db, Some(std::slice::from_ref(c)), from).await?,
+        ));
+    }
+    Ok(json!({"combined":combined,"members":members}))
+}
+
+/// The analytics for one channel, or the whole platform with `channel` None, since `from`. Only
+/// visits viewer integrity counted are used.
+pub async fn report(app: &App, channel: Option<&str>, from: DateTime<Utc>) -> Res<Value> {
+    let mut db = app.db.acquire().await?;
+    let totals = totals(
+        &mut db,
+        channel.map(|c| vec![c.to_owned()]).as_deref(),
+        from,
+    )
+    .await?;
     // A follow "came from" a visit when that signed-in viewer followed during it or within 10 minutes.
     let sources: Vec<Value> = sqlx::query_scalar("WITH v AS (SELECT * FROM watch_visits WHERE ($1::text IS NULL OR channel_id=$1) AND counted AND started_at>=$2)
         SELECT jsonb_build_object('source',source,'visits',count(*),'viewers',count(DISTINCT viewer_key),
@@ -323,10 +371,10 @@ async fn growth(
           'follows_total',(SELECT count(*) FROM follows),
           'chat_messages',(SELECT count(*) FROM chat_messages WHERE created_at>=$1 AND deleted_at IS NULL))")
         .bind(from).fetch_one(&app.db).await?;
-    // Viewing totals (peak and unique viewers, watch hours, follows, chatters) from the staff report.
+    // Viewing totals (peak and unique viewers, watch hours, follows, chatters), as in the staff report.
     if let (Some(o), Value::Object(t)) = (
         out.as_object_mut(),
-        report(&app, None, from).await?["totals"].take(),
+        totals(&mut *app.db.acquire().await?, None, from).await?,
     ) {
         o.extend(t);
     }

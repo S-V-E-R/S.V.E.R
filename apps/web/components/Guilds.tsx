@@ -4,7 +4,7 @@ import { useCallback, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { send, useLoad } from "../lib/client-api";
 import { UsernameInput } from "./UsernameInput";
-import type { Guild, GuildPage, MyGuilds } from "../lib/guilds";
+import type { Guild, GuildAnalytics, GuildPage, MyGuilds, RosterTotals } from "../lib/guilds";
 import type { Chip } from "../lib/types";
 import { Avatar } from "./Avatar";
 import { Crest } from "./FactionIdentity";
@@ -89,6 +89,30 @@ export function TeamShortcuts({ username, report }: { username: string; report: 
 }
 function Person({ user }: { user: Chip }) { return <span className="row"><Avatar sizes={user.avatar} name={user.display_name} size={32} />{user.faction && <Crest faction={user.faction} size={24} />}{user.linked && user.username ? <Link href={`/${user.username}`}>{user.display_name}</Link> : <span>{user.display_name}</span>}</span>; }
 
+const ROSTER: [keyof RosterTotals, string][] = [["watch_hours", "Watch hours"], ["live_hours", "Hours live"], ["viewers", "Unique viewers"], ["visits", "Visits"], ["avg_viewers", "Average viewers"], ["peak_viewers", "Peak viewers"], ["new_follows", "New follows"]];
+/** Roster analytics for the leader and officers: totals of members who opted in, combined (viewers
+ *  counted once across the roster) and each in join order. Never who watched. */
+function GuildRoster({ slug }: { slug: string }) {
+  const [days, setDays] = useState(30);
+  const [data, setData] = useState<GuildAnalytics | null>(null);
+  const [message, setMessage] = useState("");
+  const load = useCallback(async () => {
+    const r = await send<GuildAnalytics>("GET", `/api/guilds/${slug}/analytics?days=${days}`);
+    if (r.ok) { setData(r.data); setMessage(""); } else setMessage(r.error);
+  }, [days, slug]);
+  useLoad(load);
+  const row = (label: React.ReactNode, t: RosterTotals, key: string) => <tr key={key}><th scope="row">{label}</th>{ROSTER.map(([k]) => <td key={k}>{t[k].toLocaleString()}</td>)}</tr>;
+  return <section className="panel section"><h2>Roster analytics</h2>
+    <p role="group" aria-label="Time range">{[7, 30, 90].map(d => <button key={d} type="button" className={d === days ? "small" : "small quiet"} aria-pressed={d === days} onClick={() => setDays(d)}>Last {d} days</button>)}</p>
+    {message && <p role="alert" className="form-message error">{message}</p>}
+    {!data ? !message && <p className="loading">Loading…</p> : data.members.length === 0 ? <p className="muted">No members share their analytics yet.</p> : <>
+      <p className="muted">{data.members.length} {data.members.length === 1 ? "member shares" : "members share"}; {data.not_sharing} {data.not_sharing === 1 ? "doesn't" : "don't"}. Totals only. Unique viewers are counted once across the roster.</p>
+      <div className="table-scroll"><table className="table"><thead><tr><th>Channel</th>{ROSTER.map(([k, label]) => <th key={k}>{label}</th>)}</tr></thead>
+        <tbody>{row("Combined", data.combined, "combined")}{data.members.map((m, i) => row(<Person user={m.user} />, m.totals, m.user.username ?? String(i)))}</tbody></table></div>
+    </>}
+  </section>;
+}
+
 export function GuildView({ initial, settings = false, account }: { initial: GuildPage; settings?: boolean; account: string | null }) {
   const [page, setPage] = useState(initial);
   const [notice, setNotice] = useState("");
@@ -121,7 +145,8 @@ export function GuildView({ initial, settings = false, account }: { initial: Gui
     <nav className="row guild-nav" aria-label="Guild"><Link href={`/g/${g.slug}`} aria-current={!settings ? "page" : undefined}>Guild page</Link><Link href="/guilds">All guilds</Link>{v.can_manage && <Link href={`/g/${g.slug}/settings`} aria-current={settings ? "page" : undefined}>Manage guild</Link>}{v.signed_in && <Link href="/studio/guilds">My guilds</Link>}</nav>
     {notice && <p role="status" className="form-message">{notice}</p>}
     {!settings && <>
-      <div className="row">{v.signed_in ? <><button disabled={busy || (g.status !== "ACTIVE" && !v.following)} className="small" onClick={() => act({ action: v.following ? "unfollow" : "follow" })}>{v.following ? "Unfollow guild" : "Follow guild"}</button><button className="small quiet" disabled={busy} onClick={() => act({ action: v.muted ? "unmute" : "mute" })}>{v.muted ? "Unmute guild" : "Mute guild"}</button>{v.role && <><button className="small quiet" disabled={busy} onClick={async () => { const r = await send("PUT", "/api/me/guilds/badge", { guild_id: v.badge ? null : g.id }); setNotice(r.ok ? "Chat emblem saved." : r.error); if (r.ok) await reload(); }}>{v.badge ? "Hide chat emblem" : "Use chat emblem"}</button><button className="small quiet" disabled={busy} onClick={() => { if (window.confirm(v.role === "leader" ? "Leave this guild? Leadership passes to an eligible officer, or the guild is archived." : "Leave this guild? Rejoining requires a new application.")) void act({ action: "leave" }); }}>Leave guild</button></>}</> : <Link className="button" href={`/login?next=${encodeURIComponent(`/g/${g.slug}`)}`}>Sign in to follow or apply</Link>}</div>
+      <div className="row">{v.signed_in ? <><button disabled={busy || (g.status !== "ACTIVE" && !v.following)} className="small" onClick={() => act({ action: v.following ? "unfollow" : "follow" })}>{v.following ? "Unfollow guild" : "Follow guild"}</button><button className="small quiet" disabled={busy} onClick={() => act({ action: v.muted ? "unmute" : "mute" })}>{v.muted ? "Unmute guild" : "Mute guild"}</button>{v.role && <><button className="small quiet" disabled={busy} onClick={async () => { const r = await send("PUT", "/api/me/guilds/badge", { guild_id: v.badge ? null : g.id }); setNotice(r.ok ? "Chat emblem saved." : r.error); if (r.ok) await reload(); }}>{v.badge ? "Hide chat emblem" : "Use chat emblem"}</button><button className="small quiet" disabled={busy} aria-describedby="guild-share-help" onClick={() => act({ action: "share_analytics", enabled: !v.analytics_share })}>{v.analytics_share ? "Stop sharing my analytics" : "Share my analytics with guild leaders"}</button><button className="small quiet" disabled={busy} onClick={() => { if (window.confirm(v.role === "leader" ? "Leave this guild? Leadership passes to an eligible officer, or the guild is archived." : "Leave this guild? Rejoining requires a new application.")) void act({ action: "leave" }); }}>Leave guild</button></>}</> : <Link className="button" href={`/login?next=${encodeURIComponent(`/g/${g.slug}`)}`}>Sign in to follow or apply</Link>}</div>
+      {v.role && <p id="guild-share-help" className="muted small">Sharing shows the leader and officers your channel&apos;s totals: watch hours, hours live, viewers, visits, average and peak viewers, new follows. Never who watched.</p>}
       {g.about && <section className="panel section"><h2>About the guild</h2><p className="guild-copy">{g.about}</p></section>}
       {v.signed_in && !v.role && g.status === "ACTIVE" && <section className="panel section"><h2>Apply to join</h2>{v.invited && <p>You&apos;ve been invited to apply. Send a message to the team.</p>}{v.application && <p suppressHydrationWarning>Application: {v.application.status.toLowerCase()}. {v.application.note}{v.application.status === "DECLINED" && v.application.reapply_at && <> You can reapply from {new Date(v.application.reapply_at).toLocaleDateString()}.</>}</p>}{v.application?.status === "OPEN" ? <button disabled={busy} onClick={() => act({ action: "withdraw" })}>Withdraw application</button> : g.recruiting ? <form onSubmit={e => actionForm(e, "apply")}><label className="field">Tell the team about your streams<textarea name="message" required maxLength={500} rows={3} /></label><button disabled={busy}>Send application</button></form> : <p>This guild isn&apos;t accepting applications right now.</p>}</section>}
       <section className="section"><h2>Members</h2>{v.role && <p className="muted">Team shortcuts use your channel. <Link href="/studio/guilds#co-streams">Create or manage a co-stream</Link>.</p>}<div className="guild-grid">{page.members.map((m, i) => <article className="panel guild-member" key={m.user.username ?? i}><Person user={m.user} /><p>{m.role}{m.title && ` · ${m.title}`}{m.live && <span className="badge live">LIVE</span>}</p>{m.live && m.user.username && <Link className="button small" href={`/${m.user.username}/live`}>Watch</Link>}{v.role && m.live && m.user.username && m.user.username !== account && <TeamShortcuts username={m.user.username} report={setNotice} />}</article>)}</div>{page.members.length === 0 && <p className="muted">No public members to display.</p>}</section>
@@ -133,6 +158,7 @@ export function GuildView({ initial, settings = false, account }: { initial: Gui
       <section className="panel section"><h2>Invite to apply</h2><form onSubmit={e => actionForm(e, "invite")}><UsernameInput label="Streamer username" required /><button disabled={busy}>Send invitation</button></form></section>
       {/* Officers manage members only; the leader manages everyone (guilds/mod.rs `act`). */}
       <section className="panel section"><h2>Members &amp; roles</h2>{page.members.map((m, i) => <article className="guild-application" key={m.user.username ?? i}><Person user={m.user} /><p>{m.role}{m.title && ` · ${m.title}`}</p>{m.user.username && m.user.username !== account && (v.role === "leader" || m.role === "member") && <><form onSubmit={e => actionForm(e, "title", m.user.username!)}><label className="field">Member title<input name="message" maxLength={40} defaultValue={m.title} /></label><button className="small quiet" disabled={busy}>Save title</button></form><div className="row">{v.role === "leader" && <><button className="small quiet" disabled={busy} onClick={() => act({ action: "officer", username: m.user.username, enabled: m.role !== "officer" })}>{m.role === "officer" ? "Remove officer role" : "Make officer"}</button><button className="small quiet" disabled={busy} onClick={() => { if (window.confirm(`Transfer leadership to ${m.user.username}?`)) void act({ action: "transfer", username: m.user.username }); }}>Transfer leadership</button></>}<button className="small quiet" disabled={busy} onClick={() => { if (window.confirm(`Remove ${m.user.username} from the guild?`)) void act({ action: "remove", username: m.user.username }); }}>Remove member</button></div></>}</article>)}</section>
+      <GuildRoster slug={g.slug} />
       <section className="panel section"><h2>Blocked streamers</h2><form onSubmit={e => actionForm(e, "block")}><UsernameInput label="Username" required /><button disabled={busy}>Block applications &amp; remove membership</button></form><ul className="list">{manager.blocks.map(name => <li className="row" key={name}>{name}<button className="small quiet" disabled={busy} onClick={() => act({ action: "unblock", username: name })}>Unblock</button></li>)}</ul></section>
       {v.role === "leader" && <>
         <section className="panel section"><h2>Guild identity</h2><form key={g.revision} onSubmit={branding}><IdentityFields guild={g} /><button disabled={busy}>Save guild</button></form></section>

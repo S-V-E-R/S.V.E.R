@@ -1,10 +1,11 @@
 # Viewer analytics
 
-Added November 3, 2026 at Joe's direction (`analytics.rs`, migration 0155). The same report exists at three levels:
+Added November 3, 2026 at Joe's direction (`analytics.rs`, migration 0155). The same report exists at three levels, and its totals at a fourth:
 
 - **Creators:** Creator Studio → Analytics shows a streamer where their viewers come from, how long they stay, whether discovery brought them, and how often a live card that was seen turned into a visit.
 - **Staff:** Raven's Eye shows the same report for the whole platform, plus the top 20 channels by watch hours with each one's share from discovery (`GET /api/admin/analytics`, staff only).
 - **Public:** Open data shows six weekly platform figures from it (below).
+- **Guilds:** the leader and officers see totals for members who opted in (`GET /api/guilds/{slug}/analytics?days=7|30|90`, below).
 
 ## Rules
 
@@ -62,6 +63,22 @@ A live card counts as seen when at least half of it is on screen for a second, o
 
 `report(None, from)` is the creator report with every channel included: totals across channels (new viewers are new to S.V.E.R within the 90 days kept), per-minute concurrent viewers summed across live channels, sources, click-through per surface, visit lengths, referring sites and days. The discovery comparison uses each channel's own Live Now and MAGNet windows against that channel's other live time, summed. Instead of one channel's broadcasts it lists the top 20 channels.
 
+## Guild roster
+
+Added December 1, 2026 (orgs Phase 0, migration 0185). A guild member can share their channel's totals with the guild's leader and officers. It is off by default and each member turns it on or off on the guild page (`guild_members.analytics_share`); leaving the guild deletes the membership row, so sharing is off again after a rejoin.
+
+`GET /api/guilds/{slug}/analytics?days=7|30|90` (leader and officers, verified and in good standing; 30 requests a minute) returns:
+
+- **Combined:** the totals across every sharing member. Unique viewers are distinct across the roster, not summed: a viewer who watched three members counts once. Average and peak concurrent viewers are summed per minute across the roster.
+- **Per member:** the same totals for each sharing member, in the order they joined. Never sorted by audience size.
+- **Not sharing:** how many members don't share (a count only).
+
+Only seven fields are shared: watch hours, hours live, unique viewers, visits, average and peak concurrent viewers, and new follows. The rest of the report (sources, visit lengths, chatters, follower share and so on) stays with the streamer. Totals only, no viewer named, the same 90 days kept. Members whose account is hidden or banned are left out, as on the guild page.
+
+`analytics::totals(db, channels, from)` computes the totals over a list of channels (`channel_id = ANY`), and `analytics::roster` cuts them to the shared fields; the guild roster (and the agency roster later) use these, while the full report stays per channel or platform.
+
+Two sums to read with care: combined new follows counts follows, so one viewer following two members counts twice, and combined hours live adds members' live time even when they overlap.
+
 ## Open data
 
 Weekly, on `/open-data` and in `weekly.csv` (computed with the other figures, `open_data.rs`): hours watched, the percent of watch time from discovery, the average visit in minutes, the percent of homepage card views that led to a visit, the percent of MAGNet viewers who then opened the channel, and arrivals per hour while featured (on top of Live Now or on MAGNet) as a multiple of the rate the rest of the time. Like creators' hours, they're hidden until 10 channels had viewers that week, so no single channel's numbers show. Live Now turns are kept 90 days for these figures; Studio → MAGNet still shows 30.
@@ -70,4 +87,5 @@ Weekly, on `/open-data` and in `weekly.csv` (computed with the other figures, `o
 
 - One extra database write per heartbeat. Past a few thousand concurrent viewers, batch visit updates in memory and flush once a minute (`ponytail:` note in `analytics.rs`).
 - Live Now turns and MAGNet features that overlap are both counted as exposed time.
+- Guild roster analytics run one totals query per sharing member (`ponytail:` note in `analytics::roster`). If rosters grow large, group by channel in one query.
 - A source is the browser's claim, except MAGNet and raids. It's shown to the streamer only and affects nothing else.

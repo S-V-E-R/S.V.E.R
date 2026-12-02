@@ -31,7 +31,26 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
   - The guild's 2 to 5 character tag (for example `NOW`) stays as the emblem's label: it's what screen readers announce, and it shows in place of the emblem where images can't (Linked chat replies, notifications, plain-text views).
   - Emblems are square PNG or WebP, at least 112 px, shown at 18 px in chat and larger on the guild page and member lists. They follow the same review, report and removal rules as custom emotes, and can't imitate S.V.E.R, faction crests or verified marks.
 - **Team shortcuts:** in Creator Studio, quick raid, host and co-stream invite with guildmates who are live, and an option to add guildmates to the auto-host list.
+- **Roster analytics** (added December 1, 2026, orgs Phase 0): the leader and officers see channel totals for members who chose to share them, combined and per member, on the guild's settings page. Details below.
 - **Verified orgs:** staff can verify a guild that represents a real organization (esports team, creator collective, company), shown with a verified mark. Verification requests go through the admin queue.
+
+## Roster analytics
+
+- **Who sees it:** the leader and officers, on `/g/{name}/settings` → Roster analytics (7, 30 or 90 days). Officers stand in until org manager grants exist; then the guard moves to managers.
+- **Who is in it:** only members who turned on "Share my analytics with guild leaders" on the guild page. It's off by default, the leader opts in like anyone else, and anyone can turn it off at any time (no eligibility check stands in the way of withdrawing). Each change is written to the membership log.
+- **What is shared:** watch hours, hours live, unique viewers, visits, average and peak concurrent viewers and new follows, for each sharing member and combined (unique viewers counted once across the roster). Never who watched. Everything else in a streamer's analytics stays private. See [Viewer analytics](ANALYTICS.md#guild-roster).
+- **Leaving:** sharing ends when a member leaves or is removed, and is off again if they rejoin.
+
+Decisions (recorded December 1, 2026; Joe asked for the recommended defaults):
+
+- Only the totals query is generalized to a list of channels (`analytics::totals`); the full report stays per channel or platform, because both rosters (guilds now, agencies later) need totals only.
+- Access reuses the existing manager check (leader and officers of an active guild, verified and in good standing).
+- The leader's own channel isn't added automatically; one consent rule for everyone.
+- Only the seven fields above are shared, cut on the server, so what is shown matches what the member agreed to.
+- The opt-in is a member action on the guild page (`share_analytics` on the existing actions route), logged in the membership log.
+- Members are listed in join order; hidden or banned accounts are left out, as on the guild page.
+- No per-surface split (own channel vs org channel) until watch visits record the surface.
+- Rate limit: 30 requests a minute per person, since each call runs one query per sharing member.
 
 ## Names and safety
 
@@ -55,6 +74,7 @@ A streamer creates a guild; others apply and are accepted or declined by the lea
 
 ## Implementation and checks
 
+- Roster analytics: `GET /api/guilds/{slug}/analytics?days=7|30|90`; members opt in with `POST /api/guilds/{slug}/actions` `{action: "share_analytics", enabled}`. The guilds scenario in `tests/streams/teams.rs` covers opt-in and opt-out, distinct viewers across the roster, the seven fields, join order and who is refused; `check-teams.cjs` has a fixture for it.
 - Directory `/guilds`, public pages `/g/{name}`, management `/g/{name}/settings`, Creator Studio `/studio/guilds` (co-streams on the same page; `/studio/squads` redirects there), squad management `/squads/{id}`, staff review `/admin/guilds`.
 - Co-stream viewing (changed October 6, 2026 by Joe): every member's watch page `/{username}/live` shows the co-stream: all streams by default, that streamer full width with the others in a row below, or only one of them, audio from one stream at a time, and one merged chat. New co-streams always use merged chat; `GET /api/channels/{username}/squad` finds a channel's live co-stream.
 - Guild admission and leadership changes serialize in Postgres. Deleting or banning a leader promotes the oldest eligible officer who does not already lead another guild. Orphaned archives without a remaining content owner are retained for staff only.

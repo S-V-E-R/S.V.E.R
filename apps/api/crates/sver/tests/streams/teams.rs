@@ -432,6 +432,92 @@ pub async fn exercise(e: &Env) {
             .to_string()
             .contains("guild_decision")
     );
+    // Roster analytics: opt-in totals for the leader and officers, viewers distinct across members.
+    e.sql("INSERT INTO watch_visits(broadcast_id,channel_id,viewer_key,source,follower,started_at,last_at,seconds,counted) VALUES
+        ('team-0','team-0','u:team-fan','home',false,now()-interval '1 hour',now()-interval '30 minutes',1800,true),
+        ('team-4','team-4','u:team-fan','home',false,now()-interval '1 hour',now()-interval '50 minutes',600,true),
+        ('team-4','team-4','b:roster','direct',false,now()-interval '1 hour',now()-interval '50 minutes',600,true),
+        ('team-4','team-4','b:uncounted','direct',false,now()-interval '1 hour',now()-interval '50 minutes',600,false)").await;
+    let roster = "/api/guilds/test_team_0/analytics?days=7";
+    let report = ok(e, a, "GET", roster, Value::Null).await;
+    assert_eq!(report["members"], json!([]), "nobody shares yet");
+    assert_eq!(report["combined"]["visits"], 0, "{report}");
+    assert_eq!(report["not_sharing"], 2);
+    for token in [a, &tokens[4]] {
+        action(
+            e,
+            token,
+            "test_team_0",
+            json!({"action":"share_analytics","enabled":true}),
+        )
+        .await;
+    }
+    let page = ok(e, a, "GET", "/api/guilds/test_team_0", Value::Null).await;
+    assert_eq!(page["viewer"]["analytics_share"], true);
+    let report = ok(e, &tokens[4], "GET", roster, Value::Null).await;
+    assert_eq!(report["combined"]["viewers"], 2, "{report}");
+    assert_eq!(report["combined"]["visits"], 3);
+    assert_eq!(report["combined"]["watch_hours"], 0.8);
+    let members = report["members"].as_array().unwrap();
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0]["user"]["username"], "TeamPerson0");
+    assert_eq!(members[1]["user"]["username"], "TeamPerson4");
+    assert_eq!(members[1]["totals"]["viewers"], 2);
+    for totals in [&report["combined"], &members[0]["totals"]] {
+        let mut keys: Vec<_> = totals.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "avg_viewers",
+                "live_hours",
+                "new_follows",
+                "peak_viewers",
+                "viewers",
+                "visits",
+                "watch_hours"
+            ],
+            "only the shared fields"
+        );
+    }
+    for token in [&tokens[5], &fan] {
+        assert_eq!(
+            call(e, "GET", roster, Some(token), Value::Null).await.0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        e.request("GET", roster, Value::Null, false, true, false)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            e,
+            "GET",
+            "/api/guilds/test_team_0/analytics?days=14",
+            Some(a),
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    action(
+        e,
+        &tokens[4],
+        "test_team_0",
+        json!({"action":"share_analytics","enabled":false}),
+    )
+    .await;
+    let report = ok(e, a, "GET", roster, Value::Null).await;
+    assert_eq!(report["members"].as_array().unwrap().len(), 1);
+    assert_eq!(report["combined"]["viewers"], 1);
+    assert_eq!(report["not_sharing"], 1);
+    let logged: Vec<String> = sqlx::query_scalar("SELECT action FROM guild_events WHERE action LIKE 'analytics_%' AND actor_id='team-4' ORDER BY id")
+        .fetch_all(&e.app.db).await.unwrap();
+    assert_eq!(logged, ["analytics_shared", "analytics_unshared"]);
     action(e, a, "test_team_0", json!({"action":"leave"})).await;
     let page = ok(e, &tokens[4], "GET", "/api/guilds/test_team_0", Value::Null).await;
     assert_eq!(
