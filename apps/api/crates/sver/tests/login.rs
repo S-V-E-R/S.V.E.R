@@ -1764,8 +1764,21 @@ async fn exercise(app: App, mock: Mock) {
             .0,
         StatusCode::FORBIDDEN
     );
+    a.ok(
+        "POST",
+        "/api/me/push/expo",
+        json!({"token":"ExponentPushToken[deletion000000000001]"}),
+    )
+    .await;
     let delete_reply = a.ok("POST", "/api/auth/account/delete", json!({})).await;
     assert!(delete_reply["deletion_due"].is_string());
+    // A phone can't unregister once its session is gone, so scheduling drops it.
+    let phones: i64 = sqlx::query_scalar("SELECT count(*) FROM expo_devices WHERE user_id=$1")
+        .bind(&user_id)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(phones, 0);
     // Mail queued for this account, unsealed.
     let deletion_mails = || async {
         let rows: Vec<String> = sqlx::query_scalar(
