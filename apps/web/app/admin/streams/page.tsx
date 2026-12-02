@@ -6,7 +6,7 @@ import { send, useLoad } from "../../../lib/client-api";
 import { UsernameInput } from "../../../components/UsernameInput";
 import { GameCatalogReview } from "../../../components/GameCatalogReview";
 
-type Stream = { id: string; state: string; started_at: string; title: string; category: string | null; open_reports: number; followers_only_until: string | null; playback_problems?: Record<string, number>; mature?: boolean; mature_locked?: boolean;
+type Stream = { id: string; state: string; started_at: string; title: string; category: string | null; open_reports: number; followers_only_until: string | null; playback_problems?: Record<string, number>; mature?: boolean; mature_locked?: boolean; paid_promotion?: boolean;
   channel: { username: string; display_name: string };
   health: { video_codec?: string | null; input_kbps?: number | null; codec_warning?: boolean; bitrate_warning?: boolean; keyframe_warning?: boolean; keyframe_seconds?: number | null; b_frames?: boolean | null };
   counts: { sessions: number; public: number; trusted: number; excluded: number; pending: number } };
@@ -41,6 +41,13 @@ export default function LiveStreams({ catalogOnly = false }: { catalogOnly?: boo
     if (!reason) return;
     const result = await send("POST", `/api/admin/streams/${stream.id}/mature`, { reason });
     setMessage(result.ok ? `Labeled @${stream.channel.username}'s stream mature.` : result.error);
+    await load();
+  }
+  async function labelPaidPromotion(stream: Stream) {
+    const reason = window.prompt(`Label this broadcast of @${stream.channel.username}'s as paid promotion? Its recording, clips and Beacons keep the label. Reason (required):`)?.trim();
+    if (!reason) return;
+    const result = await send("POST", `/api/admin/streams/${stream.id}/paid-promotion`, { reason });
+    setMessage(result.ok ? `Labeled @${stream.channel.username}'s broadcast paid promotion.` : result.error);
     await load();
   }
   async function add(event: FormEvent<HTMLFormElement>) {
@@ -82,6 +89,7 @@ export default function LiveStreams({ catalogOnly = false }: { catalogOnly?: boo
           {Object.keys(s.playback_problems ?? {}).length > 0 && <p className="muted">Viewer playback reports: {Object.entries(s.playback_problems ?? {}).map(([k, n]) => `${PROBLEM_NAMES[k] ?? k} ${n}`).join(" · ")}</p>}
           {(s.open_reports > 0 || s.followers_only_until) && <p>{s.open_reports > 0 && <Link href="/admin/reports">{s.open_reports} open report{s.open_reports === 1 ? "" : "s"}</Link>}{s.followers_only_until && <span className="muted"> Shield mode on</span>}</p>}
           <div className="row">{s.mature_locked ? <span className="muted">Labeled mature by staff (locked until this broadcast ends)</span> : <button type="button" className="small quiet" onClick={() => lockMature(s)}>{s.mature ? "Lock the Mature label" : "Label mature and lock"}</button>}
+          {s.paid_promotion ? <span className="muted">Labeled paid promotion</span> : <button type="button" className="small quiet" onClick={() => labelPaidPromotion(s)}>Label paid promotion</button>}
           <button type="button" className="small quiet danger-text" onClick={() => stop(s)}>Stop stream</button></div>
         </li>)}</ul>}
     </Section>}

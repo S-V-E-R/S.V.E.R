@@ -48,6 +48,8 @@ pub struct Stream {
     pub charity: Option<String>,
     /// Labeled mature (docs/CHANNEL_ADDITIONS.md): a tag on the card.
     pub mature: bool,
+    /// Labeled paid promotion at any point in this broadcast (docs/CHANNEL_ADDITIONS.md).
+    pub paid_promotion: bool,
     /// ISO 639-1 code or "other"; None until the streamer picks one.
     pub language: Option<String>,
     /// Started within 30 minutes of the owner's previous broadcast ending: a restart, not a new
@@ -65,7 +67,7 @@ pub async fn live_streams(db: &mut PgConnection) -> Res<Vec<Stream>> {
           NOT EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=b.owner_id AND p.id<>b.id AND p.started_at<b.started_at) AS first_stream,
           coalesce((SELECT max(p.ended_at) FROM broadcasts p WHERE p.owner_id=b.owner_id AND p.id<>b.id AND p.started_at<b.started_at)<b.started_at-interval '30 days',false) AS returning,
           (SELECT cs.charity_name FROM charity_streams cs WHERE cs.broadcast_id=b.id AND EXISTS(SELECT 1 FROM charity_links k WHERE k.url=cs.donate_url AND k.status='approved')) AS charity,
-          coalesce(s.mature,false) AS mature, s.language,
+          coalesce(s.mature,false) AS mature, b.paid_promotion, s.language,
           EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=b.owner_id AND p.id<>b.id AND p.ended_at>b.started_at-interval '30 minutes' AND p.started_at<b.started_at) AS restarted
          FROM broadcasts b JOIN channel_users cu ON cu.id=b.owner_id AND cu.eligible
          LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id
@@ -233,7 +235,7 @@ pub fn card(app: &App, s: &Stream, now: DateTime<Utc>) -> Value {
         "avatar":profiles::avatar_json(app,s.avatar_key.as_deref()),"faction":s.faction,"title":s.title,
         "category":s.category,"category_id":s.category_id,"genre":s.genre,"started_at":s.started_at,"viewers":s.viewers,
         "thumbnail":format!("/api/discovery/thumbnails/{}",s.broadcast_id),"label":label,"charity":s.charity,
-        "fresh":!s.restarted && now-s.started_at<Duration::minutes(FRESH_MINUTES),"mature":s.mature,"language":s.language})
+        "fresh":!s.restarted && now-s.started_at<Duration::minutes(FRESH_MINUTES),"mature":s.mature,"paid_promotion":s.paid_promotion,"language":s.language})
 }
 
 /// Resolve at image-load time: a lazy card must not point at a still already replaced by capture.
@@ -651,6 +653,7 @@ async fn suggestions(
         returning: false,
         charity: None,
         mature: false,
+        paid_promotion: false,
         language: None,
         restarted: false,
     };
@@ -813,6 +816,7 @@ mod tests {
             returning: false,
             charity: None,
             mature: false,
+            paid_promotion: false,
             language: None,
             restarted: false,
         }

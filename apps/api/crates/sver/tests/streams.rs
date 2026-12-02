@@ -958,7 +958,8 @@ async fn exercise(e: &Env) {
         .0,
         StatusCode::CONFLICT
     );
-    // Channel editors: title, category, language and Mature on; never Mature off, never the key;
+    // Channel editors: title, category, language, Mature and Paid promotion on; never either off,
+    // never the key;
     // every edit is attributed and removal is immediate.
     let editor = chat::person(e, "stream-editor", "StreamEditor", true).await;
     let appointed = e
@@ -997,6 +998,19 @@ async fn exercise(e: &Env) {
             .0,
         StatusCode::BAD_REQUEST
     );
+    let (status, saved) = edit(
+        json!({"title":"Sponsored","category_id":"coding","revision":2,"paid_promotion":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(e.mine().await["settings"]["paid_promotion"], true);
+    assert_eq!(
+        edit(json!({"title":"Off","category_id":"coding","revision":3,"paid_promotion":false}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST,
+        "only the owner turns Paid promotion off"
+    );
     assert_eq!(e.mine().await["settings"]["edited_by"], "StreamEditor");
     let (status, _) = chat::call(
         e,
@@ -1010,17 +1024,19 @@ async fn exercise(e: &Env) {
     e.call("DELETE", "/api/me/editors/StreamEditor", Value::Null)
         .await;
     assert_eq!(
-        edit(json!({"title":"After removal","category_id":"coding","revision":2}))
+        edit(json!({"title":"After removal","category_id":"coding","revision":3}))
             .await
             .0,
         StatusCode::NOT_FOUND
     );
-    e.call(
+    let saved = e.call(
         "PATCH",
         "/api/me/stream",
-        json!({"title":"Building together","category_id":"coding","revision":2,"mature":false}),
+        json!({"title":"Building together","category_id":"coding","revision":3,"mature":false,"paid_promotion":false}),
     )
     .await;
+    assert_eq!(saved["saved"], true, "{saved}");
+    assert_eq!(e.mine().await["settings"]["paid_promotion"], false);
     assert_eq!(
         e.mine().await["settings"]["edited_by"],
         Value::Null,
@@ -1089,6 +1105,9 @@ async fn exercise(e: &Env) {
         e.hook(&key, "out-of-order", "publish").await,
         StatusCode::FORBIDDEN
     );
+    // Paid promotion is copied onto the broadcast when it starts.
+    e.sql("UPDATE stream_settings SET paid_promotion=true WHERE owner_id='stream-owner'")
+        .await;
     let (a, b) = tokio::join!(
         e.hook(&key, "publisher-a", "publish"),
         e.hook(&key, "publisher-b", "publish")
@@ -1119,7 +1138,13 @@ async fn exercise(e: &Env) {
         .await,
         StatusCode::CONFLICT
     );
-    let first = e.mine().await["broadcast"].clone();
+    let mine = e.mine().await;
+    assert_eq!(mine["settings"]["paid_promotion_live"], true, "{mine}");
+    e.sql("UPDATE stream_settings SET paid_promotion=false WHERE owner_id='stream-owner'")
+        .await;
+    e.sql("UPDATE broadcasts SET paid_promotion=false WHERE owner_id='stream-owner'")
+        .await;
+    let first = mine["broadcast"].clone();
     assert_eq!(first["state"], "STARTING");
     streams::tick(&e.app).await.unwrap();
     assert_eq!(

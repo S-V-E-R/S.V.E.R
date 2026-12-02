@@ -10,7 +10,7 @@ import { StudioAds } from "../../../components/Ads";
 
 /** A new channel's language defaults to the browser's (then "other"). */
 const defaultLanguage = () => fromBrowser(typeof navigator === "undefined" ? [] : navigator.languages)[0] ?? "other";
-type Settings = { title: string; category_id: string | null; revision: number; mature?: boolean; mature_locked?: boolean; language?: string | null; edited_by?: string | null };
+type Settings = { title: string; category_id: string | null; revision: number; mature?: boolean; mature_locked?: boolean; paid_promotion?: boolean; paid_promotion_live?: boolean; language?: string | null; edited_by?: string | null };
 type Health = { video_codec?: string | null; audio_codec?: string | null; width?: number | null; height?: number | null; input_kbps?: number | null; codec_warning?: boolean; bitrate_warning?: boolean; keyframe_seconds?: number | null; keyframe_warning?: boolean; b_frames?: boolean | null; captions?: boolean };
 type Detection = { available: boolean; on: boolean; category: string | null; suggestion: { category_id: string; name: string; mature: boolean } | null };
 type Stream = {
@@ -176,6 +176,8 @@ export default function StreamStudio() {
           {LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
         </select></label>
         <label className="checkbox"><input type="checkbox" checked={!!form.mature} disabled={busy || !data.eligible || (form.mature_locked && form.mature)} onChange={event => setForm({ ...form, mature: event.target.checked })} /> <span><strong>Mature</strong>: violent or horror games, strong language or mature themes. Viewers under 18 can&apos;t watch, and others see a warning first. It doesn&apos;t permit anything the <Link href="/guidelines">Community Guidelines</Link> ban. It stays on for your next streams until you turn it off.</span></label>
+        <label className="checkbox"><input type="checkbox" checked={!!form.paid_promotion} disabled={busy || !data.eligible} onChange={event => setForm({ ...form, paid_promotion: event.target.checked })} /> <span><strong>Paid promotion</strong>: this stream includes paid sponsorship, product placement or an endorsement. Viewers see a Paid promotion label, and this broadcast&apos;s recording, clips and Beacons keep it. It stays on for your next streams until you turn it off.</span></label>
+        {data.settings.paid_promotion_live && !form.paid_promotion && <p role="status">This broadcast stays labeled Paid promotion until it ends.</p>}
         {ratedMature && form.mature && <p role="status">This game has a mature age rating (ESRB M or AO, or PEGI 18), so Mature is switched on. You can turn it off.</p>}
         {form.edited_by && <p className="muted small">Edited by @{form.edited_by}</p>}
         {form.mature_locked && <p role="status">Staff labeled this broadcast mature, so the label stays on until it ends.</p>}

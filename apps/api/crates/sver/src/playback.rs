@@ -133,6 +133,8 @@ struct Live {
     title: String,
     category: Option<String>,
     viewers: i64,
+    /// Labeled paid promotion at any point in this broadcast (docs/CHANNEL_ADDITIONS.md).
+    paid_promotion: bool,
 }
 
 /// One broadcast's delivery state for the switch.
@@ -265,7 +267,7 @@ pub async fn live(
     axum::extract::Query(query): axum::extract::Query<LiveQuery>,
 ) -> Res<Response> {
     let owner = owner_id(&app, &name).await?;
-    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
+    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers,b.paid_promotion FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
         .bind(&owner).fetch_optional(&app.db).await?;
     let Some(b) = current else {
         // An offline channel may host a live one; its page shows that stream.
@@ -353,6 +355,7 @@ pub async fn live(
         "category": b.category, "started_at": b.started_at, "viewers": b.viewers,
         "is_owner": viewer.as_ref().is_some_and(|v| v.id == owner), "mature": mature,
         "mature_warn": mature && !skip_warning,
+        "paid_promotion": b.paid_promotion,
         "playback": {"webrtc": webrtc, "hls": hls, "preferred": preferred},
         // Browsers drop caption data from WebRTC, so the player shows captions over HLS.
         "captions": b.captions && hls.is_some(),

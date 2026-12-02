@@ -43,6 +43,8 @@ pub struct Video {
     pub visibility: String,
     pub recording: bool,
     pub mature: bool,
+    /// From its broadcast (migration 0187, docs/CHANNEL_ADDITIONS.md "Paid promotion").
+    pub paid_promotion: bool,
     pub title: String,
     pub category_id: Option<String>,
     pub category: Option<String>,

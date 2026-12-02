@@ -10,7 +10,7 @@ function card(username: string, viewers: number): StreamCard {
   return {
     broadcast_id: username, username, display_name: username, avatar: null, faction: null,
     title: username, category: null, category_id: null, genre: null, started_at: "2026-10-21T00:00:00Z",
-    viewers, thumbnail: "/api/discovery/thumbnails/x", label: null, charity: null, fresh: false, mature: false, language: null,
+    viewers, thumbnail: "/api/discovery/thumbnails/x", label: null, charity: null, fresh: false, mature: false, paid_promotion: false, language: null,
   };
 }
 

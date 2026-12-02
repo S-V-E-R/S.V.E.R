@@ -149,6 +149,7 @@ function Node({ stream, last, minute }: { stream: StreamCard; last: boolean; min
               <View style={styles.tags}>
                 <Tag label="Live" tone="live" />
                 {stream.mature ? <Tag label="Mature" /> : null}
+                {stream.paid_promotion ? <Tag label="Paid promotion" /> : null}
                 {side ? <Tag label={side} tone="accent" /> : null}
                 {stream.label ? <Tag label={stream.label} /> : null}
               </View>

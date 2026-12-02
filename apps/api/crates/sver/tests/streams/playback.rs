@@ -169,6 +169,14 @@ pub async fn exercise(e: &Env) {
     );
     e.sql("UPDATE broadcasts SET delivery='webrtc' WHERE public_id='pub-play'")
         .await;
+    // Paid promotion: the player reads the broadcast's own label.
+    assert_eq!(scaled["paid_promotion"], false);
+    e.sql("UPDATE broadcasts SET paid_promotion=true WHERE public_id='pub-play'")
+        .await;
+    let (_, promoted) = guest(e, "GET", "/api/channels/streamer/live", Value::Null).await;
+    assert_eq!(promoted["paid_promotion"], true, "{promoted}");
+    e.sql("UPDATE broadcasts SET paid_promotion=false WHERE public_id='pub-play'")
+        .await;
     // Mature label: guests and adults get playback behind a warning; an under-18 account gets
     // neither playback nor chat.
     e.sql("INSERT INTO stream_settings(owner_id,title,mature) VALUES('stream-owner','Streamer''s stream',true) ON CONFLICT(owner_id) DO UPDATE SET mature=true")

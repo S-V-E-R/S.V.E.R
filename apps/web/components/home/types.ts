@@ -8,6 +8,8 @@ export type LiveCard = {
   label?: string | null; fresh?: boolean;
   /** Labeled mature (docs/CHANNEL_ADDITIONS.md). */
   mature?: boolean;
+  /** Labeled paid promotion at any point in this broadcast (docs/CHANNEL_ADDITIONS.md). */
+  paid_promotion?: boolean;
   /** ISO 639-1 code or "other" (docs/CHANNEL_ADDITIONS.md "Stream language"). */
   language?: string | null;
 };

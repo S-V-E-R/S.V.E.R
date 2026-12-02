@@ -98,6 +98,7 @@ export default function WatchScreen() {
             <View style={styles.tags}>
               <Tag label={live.state === "RECONNECTING" ? "Reconnecting" : "Live"} tone="live" />
               {live.mature ? <Tag label="Mature" /> : null}
+              {live.paid_promotion ? <Tag label="Paid promotion" /> : null}
               {live.category ? <Tag label={live.category} /> : null}
             </View>
             <Text style={[styles.title, { color: colors.accentLight }]}>{live.title}</Text>

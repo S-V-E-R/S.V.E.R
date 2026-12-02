@@ -259,6 +259,60 @@ pub async fn exercise(e: &Env) {
             .unwrap();
     assert_eq!(unlabeled, 0);
 
+    // Paid promotion: staff label a broadcast after a report; its clips and Beacons, earlier and
+    // later, carry it (migration 0187).
+    sqlx::query(clip)
+        .bind("so-clip-pp-before")
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    e.sql("INSERT INTO beacons(id,owner_id,clip_id,broadcast_id,source,status,title,seed,request_key) VALUES('so-beacon','so-owner','so-clip-pp-before','so-b','CLIP','PUBLISHED','B',1,'so-beacon')").await;
+    let label = |token: &str, id: &str, reason: &str| {
+        let (token, path, body) = (
+            token.to_string(),
+            format!("/api/admin/streams/{id}/paid-promotion"),
+            json!({ "reason": reason }),
+        );
+        async move { call(e, "POST", &path, Some(&token), body).await.0 }
+    };
+    assert_eq!(label(&owner, "so-b", "no").await, StatusCode::NOT_FOUND);
+    assert_eq!(label(&admin, "so-b", " ").await, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        label(&admin, "so-missing", "Sponsor read").await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        label(&admin, "so-b", "Undisclosed sponsor read").await,
+        StatusCode::OK
+    );
+    let (_, list) = call(e, "GET", "/api/admin/streams", Some(&admin), Value::Null).await;
+    assert_eq!(list["items"][0]["paid_promotion"], true, "{list}");
+    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM moderation_actions WHERE action='label_paid_promotion' AND target_id='so-b'")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(audited, 1);
+    sqlx::query(clip)
+        .bind("so-clip-pp-after")
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    let unlabeled: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM videos WHERE broadcast_id='so-b' AND NOT paid_promotion),(SELECT count(*) FROM beacons WHERE broadcast_id='so-b' AND NOT paid_promotion)")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(unlabeled, (0, 0));
+    let (status, page) = call(
+        e,
+        "GET",
+        "/api/videos/so-clip-pp-before?age_ack=true",
+        Some(&owner),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["video"]["paid_promotion"], true);
+
     // Stop: a reason is required; the broadcast ends as revoked and the action is audited.
     assert_eq!(
         call(
@@ -318,6 +372,11 @@ pub async fn exercise(e: &Env) {
         .await
         .0,
         StatusCode::CONFLICT
+    );
+    // Reports often come after the stream: an ended broadcast can still be labeled.
+    assert_eq!(
+        label(&admin, "so-b", "Reported after it ended").await,
+        StatusCode::OK
     );
 
     // Categories: add (genre fixed), duplicates and bad genres refused, rename, hide.

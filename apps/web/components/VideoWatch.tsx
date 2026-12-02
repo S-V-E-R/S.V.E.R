@@ -64,6 +64,7 @@ export function VideoWatch({ id, initial = null, embed = false, credit = null }:
   if (embed) return <section className="video-embed">{player}<footer><a href={`/${data.channel.username}/live`} target="_blank" rel="noopener noreferrer">{data.channel.display_name} on S.V.E.R</a></footer></section>;
   return <div className="video-watch"><section>
     {player}<h1>{v.title}</h1>
+    {v.paid_promotion && <p><span className="chip">Paid promotion</span></p>}
     <p><Link href={`/${data.channel.username}`}>{data.channel.display_name}</Link> · {v.category} {v.faction && <>· <Link href={`/factions/${v.faction}`}>{v.faction}</Link></>}</p>
     <p className="muted" suppressHydrationWarning>{duration(v.duration_ms)} · {v.views.toLocaleString()} views · {new Date(v.started_at).toLocaleDateString()} {v.expires_at && <>· Available until {new Date(v.expires_at).toLocaleString()}</>}</p>
     {v.approval === "PENDING" && <p className="notice">This clip is waiting for approval.</p>}
