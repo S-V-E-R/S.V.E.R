@@ -35,6 +35,8 @@ struct Guild {
     banner_key: Option<String>,
     emblem_visible: bool,
     revision: i64,
+    designated_successor_id: Option<String>,
+    designated_successor_accepted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 async fn lock(db: &mut PgConnection) -> Res<()> {
     // ponytail: rare team mutations share one lock; partition if measured contention warrants it.
@@ -86,6 +88,77 @@ async fn eligible(db: &mut PgConnection, user: &str) -> Res<()> {
             "A verified account in good standing is required.",
         ));
     }
+    Ok(())
+}
+/// Who may become leader by any path (docs/GUILDS.md): good standing, verified email, not banned,
+/// and 18 or older. A missing birth date fails. Returns the refusal, or None when they qualify.
+async fn leader_ok(db: &mut PgConnection, user: &str) -> Res<Option<&'static str>> {
+    if profiles::channel_user_by_id(db, user)
+        .await?
+        .is_none_or(|u| !u.eligible || !u.email_verified)
+        || crate::bans::active(db, user).await?
+    {
+        return Ok(Some("A verified account in good standing is required."));
+    }
+    if !crate::support::age(db, user)
+        .await?
+        .is_some_and(|a| a >= 18)
+    {
+        return Ok(Some("Leading a guild is for adults (18 or older)."));
+    }
+    Ok(None)
+}
+/// The stricter check for a handover by transfer: leader_ok plus 2FA, an account and a membership
+/// at least 30 days old, and not leading another active guild.
+#[allow(dead_code)] // ponytail: the transfer flow (next PR) calls this; drop the allow then.
+async fn transfer_ok(db: &mut PgConnection, guild: &str, user: &str) -> Res<Option<&'static str>> {
+    if let Some(why) = leader_ok(db, user).await? {
+        return Ok(Some(why));
+    }
+    let (mfa, aged, tenured, leads): (bool, bool, bool, bool) = sqlx::query_as("SELECT u.mfa_enabled,u.created_at<=now()-interval '30 days',EXISTS(SELECT 1 FROM guild_members WHERE guild_id=$1 AND user_id=$2 AND joined_at<=now()-interval '30 days'),EXISTS(SELECT 1 FROM guilds WHERE leader_id=$2 AND status='ACTIVE' AND id<>$1) FROM users u WHERE u.id=$2")
+        .bind(guild).bind(user).fetch_one(db).await?;
+    Ok(if !mfa {
+        Some("The new leader needs authenticator 2FA turned on.")
+    } else if !aged {
+        Some("The new leader's account must be at least 30 days old.")
+    } else if !tenured {
+        Some("The new leader must have been a member for at least 30 days.")
+    } else if leads {
+        Some("That member already leads a guild.")
+    } else {
+        None
+    })
+}
+/// The only writer of leader_id after create: bumps the revision, archives when nobody qualifies,
+/// drops a designated successor who just became leader, and records the change of owner.
+async fn set_leader(
+    db: &mut PgConnection,
+    guild: &str,
+    new: Option<&str>,
+    reason: &str,
+) -> Res<()> {
+    sqlx::query("UPDATE guilds SET leader_id=$2,status=CASE WHEN $2::text IS NULL THEN 'ARCHIVED' ELSE 'ACTIVE' END,revision=revision+1,designated_successor_accepted_at=CASE WHEN designated_successor_id=$2 THEN NULL ELSE designated_successor_accepted_at END,designated_successor_id=CASE WHEN designated_successor_id=$2 THEN NULL ELSE designated_successor_id END WHERE id=$1")
+        .bind(guild).bind(new).execute(&mut *db).await?;
+    owner_history(db, guild, new, reason).await
+}
+async fn owner_history(
+    db: &mut PgConnection,
+    guild: &str,
+    owner: Option<&str>,
+    reason: &str,
+) -> Res<()> {
+    sqlx::query("UPDATE entity_owner_history SET to_at=now() WHERE entity_kind='guild' AND entity_id=$1 AND to_at IS NULL")
+        .bind(guild).execute(&mut *db).await?;
+    if owner.is_some() {
+        sqlx::query("INSERT INTO entity_owner_history(entity_kind,entity_id,owner_id,reason) VALUES('guild',$1,$2,$3)")
+            .bind(guild).bind(owner).bind(reason).execute(db).await?;
+    }
+    Ok(())
+}
+/// Clears the designated successor when it is `user` (they left or stopped being an officer).
+async fn drop_successor(db: &mut PgConnection, guild: &str, user: &str) -> Res<()> {
+    sqlx::query("UPDATE guilds SET designated_successor_id=NULL,designated_successor_accepted_at=NULL WHERE id=$1 AND designated_successor_id=$2")
+        .bind(guild).bind(user).execute(db).await?;
     Ok(())
 }
 async fn streamer(db: &mut PgConnection, user: &str) -> Res<()> {
@@ -225,6 +298,9 @@ async fn create(
             "Creating a guild requires verified email and authenticator 2FA.",
         ));
     }
+    if let Some(why) = leader_ok(&mut tx, &user.id).await? {
+        return Err(Fail::denied(why));
+    }
     streamer(&mut tx, &user.id).await?;
     capacity(&mut tx, &user.id).await?;
     unique(&mut tx, &b, None).await?;
@@ -246,6 +322,7 @@ async fn create(
         .execute(&mut *tx)
         .await?;
     event(&mut tx, &id, Some(&user.id), Some(&user.id), "created").await?;
+    owner_history(&mut tx, &id, Some(&user.id), "created").await?;
     tx.commit().await?;
     Ok(Json(json!({"slug":b.slug,"id":id})))
 }
@@ -394,6 +471,78 @@ async fn act(
             )
             .await?;
         }
+        "successor" => {
+            // The leader names one officer, who must accept, to take over first (docs/GUILDS.md).
+            manager(&mut tx, &g, &user.id, true).await?;
+            let named = if input.enabled {
+                let target = profiles::account_by_name(
+                    &mut tx,
+                    input.username.trim().trim_start_matches('@'),
+                )
+                .await?
+                .ok_or_else(Fail::channel_missing)?;
+                if role(&mut tx, &g, &target.id).await? != Some("officer") {
+                    return Err(Fail::bad("Choose one of your officers."));
+                }
+                if let Some(why) = leader_ok(&mut tx, &target.id).await? {
+                    return Err(Fail::denied(why));
+                }
+                Some(target.id)
+            } else {
+                None
+            };
+            sqlx::query("UPDATE guilds SET designated_successor_id=$2,designated_successor_accepted_at=NULL WHERE id=$1")
+                .bind(&g.id).bind(&named).execute(&mut *tx).await?;
+            event(
+                &mut tx,
+                &g.id,
+                Some(&user.id),
+                named.as_deref(),
+                if named.is_some() {
+                    "successor_named"
+                } else {
+                    "successor_cleared"
+                },
+            )
+            .await?;
+            if let Some(named) = &named {
+                notice(
+                    &app,
+                    &mut tx,
+                    named,
+                    &format!("successor:{}", profiles::new_id()),
+                    "You were named designated successor",
+                    &format!(
+                        "{} would pass to you if its leader leaves. Accept or decline on the guild page.",
+                        g.name
+                    ),
+                    &format!("/g/{}", g.slug),
+                )
+                .await?;
+            }
+        }
+        "successor_accept" | "successor_decline" => {
+            if g.designated_successor_id.as_deref() != Some(user.id.as_str()) {
+                return Err(Fail::conflict(
+                    "You aren't this guild's designated successor.",
+                ));
+            }
+            if input.action == "successor_accept" {
+                if g.status != "ACTIVE" || me != Some("officer") {
+                    return Err(Fail::conflict(
+                        "Only an officer of an active guild can accept.",
+                    ));
+                }
+                sqlx::query("UPDATE guilds SET designated_successor_accepted_at=now() WHERE id=$1")
+                    .bind(&g.id)
+                    .execute(&mut *tx)
+                    .await?;
+                event(&mut tx, &g.id, Some(&user.id), None, "successor_accepted").await?;
+            } else {
+                drop_successor(&mut tx, &g.id, &user.id).await?;
+                event(&mut tx, &g.id, Some(&user.id), None, "successor_declined").await?;
+            }
+        }
         "clear_avatar" | "clear_banner" => {
             manager(&mut tx, &g, &user.id, true).await?;
             if input.action == "clear_avatar" {
@@ -533,6 +682,9 @@ async fn act(
                         .bind(input.enabled)
                         .execute(&mut *tx)
                         .await?;
+                        if !input.enabled {
+                            drop_successor(&mut tx, &g.id, &target.id).await?;
+                        }
                     } else {
                         let title = text::plain(&input.message, "message", 0, 40, 0, true)?;
                         sqlx::query(
@@ -546,7 +698,9 @@ async fn act(
                     }
                 }
                 "transfer" => {
-                    eligible(&mut tx, &target.id).await?;
+                    if let Some(why) = leader_ok(&mut tx, &target.id).await? {
+                        return Err(Fail::denied(why));
+                    }
                     if target_role.is_none() {
                         return Err(Fail::bad("Choose a guild member."));
                     }
@@ -561,11 +715,7 @@ async fn act(
                     .bind(&user.id)
                     .execute(&mut *tx)
                     .await?;
-                    sqlx::query("UPDATE guilds SET leader_id=$2,revision=revision+1 WHERE id=$1")
-                        .bind(&g.id)
-                        .bind(&target.id)
-                        .execute(&mut *tx)
-                        .await?;
+                    set_leader(&mut tx, &g.id, Some(&target.id), "transfer").await?;
                 }
                 _ => unreachable!(),
             }
@@ -606,6 +756,30 @@ async fn notify(
     }
     Ok(())
 }
+/// A required ownership notice (docs/NOTIFICATIONS.md): in-site with no setting a guild mute can
+/// hide, plus email to a verified address.
+async fn notice(
+    app: &App,
+    db: &mut PgConnection,
+    user: &str,
+    key: &str,
+    title: &str,
+    body: &str,
+    url: &str,
+) -> Res<()> {
+    sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) VALUES(gen_random_uuid()::text,$1,'guild_transfer',$1,'guild_transfer:'||$2,jsonb_build_object('title',$3::text,'body',$4::text,'url',$5::text)) ON CONFLICT DO NOTHING")
+        .bind(user).bind(key).bind(title).bind(body).bind(url).execute(&mut *db).await?;
+    let email: Option<String> =
+        sqlx::query_scalar("SELECT email FROM users WHERE id=$1 AND email_verified")
+            .bind(user)
+            .fetch_optional(&mut *db)
+            .await?;
+    if let Some(email) = email {
+        let text = format!("{title}.\n\n{body}\n\n{}{url}", app.config.origin);
+        crate::jobs::queue_address(app, db, Some(user), &email, title, &text).await?;
+    }
+    Ok(())
+}
 async fn depart(db: &mut PgConnection, g: &Guild, user: &str, actor: Option<&str>) -> Res<()> {
     sqlx::query("DELETE FROM guild_members WHERE guild_id=$1 AND user_id=$2")
         .bind(&g.id)
@@ -619,26 +793,24 @@ async fn depart(db: &mut PgConnection, g: &Guild, user: &str, actor: Option<&str
         .execute(&mut *db)
         .await?;
     event(db, &g.id, actor, Some(user), "left").await?;
+    drop_successor(db, &g.id, user).await?;
     if g.leader_id.as_deref() == Some(user) {
         succession(db, g).await?;
     }
     Ok(())
 }
 async fn succession(db: &mut PgConnection, g: &Guild) -> Res<()> {
-    let candidates:Vec<String>=sqlx::query_scalar("SELECT m.user_id FROM guild_members m WHERE m.guild_id=$1 AND m.officer AND m.user_id IS DISTINCT FROM $2 AND NOT EXISTS(SELECT 1 FROM guilds other WHERE other.leader_id=m.user_id AND other.status='ACTIVE' AND other.id<>$1) ORDER BY m.joined_at,m.user_id")
+    // The designated successor goes first once they accepted; then officers by seniority.
+    let candidates:Vec<String>=sqlx::query_scalar("SELECT m.user_id FROM guild_members m JOIN guilds g ON g.id=m.guild_id WHERE m.guild_id=$1 AND m.officer AND m.user_id IS DISTINCT FROM $2 AND NOT EXISTS(SELECT 1 FROM guilds other WHERE other.leader_id=m.user_id AND other.status='ACTIVE' AND other.id<>$1) ORDER BY coalesce(m.user_id=g.designated_successor_id AND g.designated_successor_accepted_at IS NOT NULL,false) DESC,m.joined_at,m.user_id")
         .bind(&g.id).bind(&g.leader_id).fetch_all(&mut *db).await?;
     let mut next = None;
     for id in candidates {
-        if profiles::channel_user_by_id(db, &id)
-            .await?
-            .is_some_and(|u| u.eligible && u.email_verified)
-        {
+        if leader_ok(db, &id).await?.is_none() {
             next = Some(id);
             break;
         }
     }
-    sqlx::query("UPDATE guilds SET leader_id=$2,status=CASE WHEN $2::text IS NULL THEN 'ARCHIVED' ELSE 'ACTIVE' END,revision=revision+1 WHERE id=$1")
-        .bind(&g.id).bind(&next).execute(&mut *db).await?;
+    set_leader(db, &g.id, next.as_deref(), "succession").await?;
     event(
         db,
         &g.id,

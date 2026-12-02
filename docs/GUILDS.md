@@ -8,12 +8,20 @@ Brand sponsorships and deals are a separate, later feature (Phase 4, with ads), 
 
 Implemented October 5, 2026. Joe explicitly included co-streaming in this step: the squad-view and shared-chat behavior in [Support](SUPPORT.md) moves forward with Guilds. Payment collection and revenue settlement remain with Support; there are no payment controls before that module exists.
 
+Leadership rules changed December 1, 2026 by Joe: a guild leader must be 18 or older, on every path that makes someone leader (creating a guild, transferring leadership, succession, and staff reassignment once it ships). Leaders who are under 18 or have no birth date on file today keep their guild; nothing removes them automatically, and staff can reassign the guild. Defaults recorded December 1, 2026, from the orgs spec's recommendations:
+
+- Succession uses the leader check (good standing, verified email, not banned, 18 or older). The stricter transfer checks (2FA, account and membership at least 30 days old) apply only to transfers, so a forced succession doesn't archive a guild that has willing adult officers.
+- A missing birth date fails the age check, so a candidate without one is skipped.
+- The designated successor is set through the guild actions (`successor`, `successor_accept`, `successor_decline`) instead of a separate `PUT /api/guilds/{slug}/successor` route. The successor needs no extra sign-in confirmation.
+- Naming a successor sends them a required notice, in-site and by email to a verified address, with no notification setting and not hidden by a guild mute.
+
 ## Who can do what
 
-- **Create a guild:** a verified account with 2FA that has streamed on S.V.E.R at least once. A person can lead (own) one guild.
+- **Create a guild:** a verified account with 2FA, 18 or older, that has streamed on S.V.E.R at least once. A person can lead (own) one guild.
 - **Members:** streamers, from any faction. A streamer can be in up to **3 guilds** and picks one to show as their chat badge.
 - **Viewers:** follow a guild. Following a guild shows its live members in the viewer's Following list and sidebar.
-- **Roles inside a guild:** Leader (one; can transfer leadership), Officers (chosen by the leader), Members.
+- **Roles inside a guild:** Leader (one, 18 or older; can transfer leadership), Officers (chosen by the leader), Members.
+- **Designated successor:** the leader can name one adult officer to take over first if the leader's account is deleted or banned. The officer must accept on the guild page and can decline or step back at any time. Demoting them, or their leaving the guild, clears the choice.
 
 ## Joining is by application
 
@@ -37,7 +45,7 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 
 - Guild names (3 to 40 characters), URL names and tags are unique, follow the username and banned-word rules, and can't impersonate staff, factions or verified orgs.
 - Guild pages and text can be reported like profiles; staff can rename, reset or disband a guild that breaks the Community Guidelines.
-- If a leader's account is deleted or banned, leadership passes to the longest-serving officer, or the guild is archived if there is none.
+- If a leader's account is deleted or banned, leadership passes to the designated successor if they accepted, otherwise to the longest-serving officer. The new leader must be 18 or older, in good standing and not banned; if no officer qualifies, the guild is archived.
 
 ## What guilds don't do
 
@@ -57,9 +65,10 @@ A streamer creates a guild; others apply and are accepted or declined by the lea
 
 - Directory `/guilds`, public pages `/g/{name}`, management `/g/{name}/settings`, Creator Studio `/studio/guilds` (co-streams on the same page; `/studio/squads` redirects there), squad management `/squads/{id}`, staff review `/admin/guilds`.
 - Co-stream viewing (changed October 6, 2026 by Joe): every member's watch page `/{username}/live` shows the co-stream: all streams by default, that streamer full width with the others in a row below, or only one of them, audio from one stream at a time, and one merged chat. New co-streams always use merged chat; `GET /api/channels/{username}/squad` finds a channel's live co-stream.
-- Guild admission and leadership changes serialize in Postgres. Deleting or banning a leader promotes the oldest eligible officer who does not already lead another guild. Orphaned archives without a remaining content owner are retained for staff only.
+- Guild admission and leadership changes serialize in Postgres. Deleting or banning a leader promotes the accepted designated successor, then the oldest eligible officer, who does not already lead another guild. Every change of leader is recorded in `entity_owner_history` (migration 0189, which also adds the ownership transfer tables the transfer flow uses). Orphaned archives without a remaining content owner are retained for staff only.
 - Emblems use the existing image processor, storage, review queue and Take It Down quarantine. Guild application, decision and invitation alerts and co-stream invitations reuse the notification/push queue with separate preferences and guild muting.
 - Co-stream reads take no lock (review fix, October 17, 2026). The co-stream page, members' watch pages, shared-chat reads and sends, and open sockets all read the roster with ended streams and ineligible accounts left out; a co-stream whose host's stream ended reads as ended at once. Membership changes serialize on one lock, then the co-stream's own roster lock, which a shared-chat send or moderation action holds shared until it commits. The worker, and a create, invite or answer (for the co-streams those people are in), repair the stored roster. An open shared-chat socket re-checks the viewer's access at most once a second.
 - Shared rooms have separate history and moderation restrictions. They inherit every participant's channel bans and sending rules. They do not contribute to faction influence or MAGNet chat signals. Each player keeps its normal media transport and playback lease.
 - `scripts/dev.ps1 test` includes the Postgres Guilds/co-stream acceptance scenario: admission caps, applications, badges, follows, schedules, notifications, succession, media review/removal, staff actions, room isolation and live WebSocket revocation.
+- The `guild_transfer` test in `tests/streams.rs` covers the leader age rule (create, the guild list's create button, and transfer) and the designated successor: naming, accepting, declining, demotion, priority over senior officers, and skipping an unaccepted or under-age successor.
 - After building the web app, `node scripts/check-teams.cjs [path-to-playwright]` checks populated pages at 1440, 390 and 320 px, four advancing HLS videos, exclusive audio and both chat modes. Requires FFmpeg and Edge. Set `SVER_SCREENSHOTS=1` to write desktop/phone captures under ignored `tmp/`.

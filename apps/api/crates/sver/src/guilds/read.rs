@@ -140,15 +140,41 @@ pub(super) async fn page(
         let events:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'action',e.action,'actor',(SELECT username FROM channel_users WHERE id=e.actor_id AND deleted_at IS NULL),'subject',(SELECT username FROM channel_users WHERE id=e.subject_id AND deleted_at IS NULL),'created_at',e.created_at) FROM guild_events e WHERE e.guild_id=$1 ORDER BY e.id DESC LIMIT 100").bind(&g.id).fetch_all(&mut *db).await?;
         let blocks:Vec<String>=sqlx::query_scalar("SELECT c.username FROM guild_blocks b JOIN channel_users c ON c.id=b.user_id WHERE b.guild_id=$1 AND c.deleted_at IS NULL ORDER BY lower(c.username)").bind(&g.id).fetch_all(&mut *db).await?;
         let verification:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('status',status,'note',note) FROM guild_verification WHERE guild_id=$1").bind(&g.id).fetch_optional(&mut *db).await?;
-        let mut value = json!({"applications":applications,"events":events,"blocks":blocks,"verification":verification});
+        let successor:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('username',c.username,'accepted',g.designated_successor_accepted_at IS NOT NULL) FROM guilds g JOIN channel_users c ON c.id=g.designated_successor_id WHERE g.id=$1").bind(&g.id).fetch_optional(&mut *db).await?;
+        let mut value = json!({
+            "applications":applications,
+            "blocks":blocks,
+            "events":events,
+            "successor":successor,
+            "verification":verification
+        });
         profiles::hydrate(&app, &mut value);
         value
     } else {
         Value::Null
     };
-    Ok(Json(
-        json!({"guild":card(&app,&mut db,&g).await?,"members":members,"schedule":schedule,"viewer":{"signed_in":viewer.is_some(),"role":me,"can_manage":manage,"following":follow,"muted":muted,"application":application,"badge":badge,"invited":invite},"management":management}),
-    ))
+    // The named successor sees Accept and Decline until they answer.
+    let successor_pending = g.designated_successor_accepted_at.is_none()
+        && viewer
+            .as_ref()
+            .is_some_and(|u| g.designated_successor_id.as_deref() == Some(u.id.as_str()));
+    Ok(Json(json!({
+        "guild":card(&app,&mut db,&g).await?,
+        "management":management,
+        "members":members,
+        "schedule":schedule,
+        "viewer":{
+            "application":application,
+            "badge":badge,
+            "can_manage":manage,
+            "following":follow,
+            "invited":invite,
+            "muted":muted,
+            "role":me,
+            "signed_in":viewer.is_some(),
+            "successor_pending":successor_pending
+        }
+    })))
 }
 pub(super) async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
@@ -162,6 +188,7 @@ pub(super) async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Val
         items.push(c);
     }
     let can_create = streams::eligible(&mut db, &user).await?
+        && leader_ok(&mut db, &user.id).await?.is_none()
         && streams::has_streamed(&mut db, &user.id).await?
         && !items
             .iter()

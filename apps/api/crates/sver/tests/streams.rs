@@ -70,6 +70,8 @@ mod game_detection;
 mod gateway;
 #[path = "streams/gifs.rs"]
 mod gifs;
+#[path = "streams/guild_transfer.rs"]
+mod guild_transfer;
 #[path = "streams/health.rs"]
 mod health;
 #[path = "streams/integrity.rs"]
@@ -735,6 +737,22 @@ async fn guilds_and_squads() {
         .unwrap();
     admin.close().await;
     std::fs::remove_dir_all(media_dir).unwrap();
+    result.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn guild_transfer() {
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { guild_transfer::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
     result.unwrap();
 }
 async fn exercise(e: &Env) {
