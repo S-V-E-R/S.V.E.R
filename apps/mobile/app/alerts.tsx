@@ -16,6 +16,7 @@ const KINDS: [string, string][] = [
   ["squad_invite", "Co-stream invitations"],
   ["dm", "Direct messages"],
   ["light", "Lights"],
+  ["guild_live", "Guild members going live"],
 ];
 
 function phoneLine(phone: PushState | null, registered: boolean): string {

@@ -9,11 +9,13 @@ import { Section } from "./Form";
 import { BellIcon, MutedIcon } from "./shell/Icons";
 import { Ago } from "./Text";
 
-type CommunityKind = "guild_application" | "guild_decision" | "guild_invite" | "squad_invite" | "dm" | "light";
+type CommunityKind = "guild_application" | "guild_decision" | "guild_invite" | "squad_invite" | "dm" | "light" | "guild_live";
 /** In-site only (no settings row): "Your subscription ends in 3 days" (docs/CHANNEL_ADDITIONS.md), "A webhook was turned off". */
 type NoticeKind = CommunityKind | "sub_ending" | "hook_disabled" | "mod_review" | "good_works" | "achievement" | "tier";
-const names: Record<CommunityKind, string> = { guild_application: "New guild applications", guild_decision: "Guild application decisions", guild_invite: "Invitations to apply to guilds", squad_invite: "Co-stream invitations", dm: "Direct messages", light: "Lights" };
-type Item = { id: string; created_at: string; read: boolean } & ({ kind: "live"; live: boolean; channel: { username: string; display_name: string; avatar: Sizes } } | { kind: NoticeKind; payload: { title: string; body: string; url: string } });
+const names: Record<CommunityKind, string> = { guild_application: "New guild applications", guild_decision: "Guild application decisions", guild_invite: "Invitations to apply to guilds", squad_invite: "Co-stream invitations", dm: "Direct messages", light: "Lights", guild_live: "Guild members going live" };
+/** A go-live from a channel you follow ("live") or from a member of a guild you follow ("guild_live", with that guild). */
+type GoLive = { live: boolean; channel: { username: string; display_name: string; avatar: Sizes }; guild: { slug: string; name: string } | null };
+type Item = { id: string; created_at: string; read: boolean } & ({ kind: "live" } & GoLive | { kind: "guild_live" } & GoLive | { kind: Exclude<NoticeKind, "guild_live">; payload: { title: string; body: string; url: string } });
 type Settings = { site: boolean; push: boolean; email: boolean; push_devices: number; push_key: string; community: { kind: CommunityKind; site: boolean; push: boolean }[] };
 
 /** The notifications list (last 30 days), with one go-live row per channel. Opening it marks everything read. */
@@ -34,8 +36,8 @@ export function NotificationList({ reports, strikes }: { reports: number; strike
     {!items ? <p className="loading">Loading…</p> : items.length === 0
       ? <p className="muted">No notifications yet.</p>
       : <ul className="list notifications">{collapseLive(items).map(item => <li key={item.id} className={item.read ? "row" : "row unread"}>
-        {item.kind === "live" && <Avatar sizes={item.channel.avatar} name={item.channel.display_name} size={40} />}
-        <span>{item.kind === "live" ? <>{item.live && <><span className="live badge">Live</span> </>}<Link href={`/${item.channel.username}${item.live ? "/live" : ""}`}><strong>{item.channel.display_name}</strong> {item.live ? "is live" : "went live"}</Link></> : <Link href={item.payload.url}><strong>{item.payload.title}</strong> · {item.payload.body}</Link>}
+        {(item.kind === "live" || item.kind === "guild_live") && <Avatar sizes={item.channel.avatar} name={item.channel.display_name} size={40} />}
+        <span>{item.kind === "live" || item.kind === "guild_live" ? <>{item.live && <><span className="live badge">Live</span> </>}<Link href={`/${item.channel.username}${item.live ? "/live" : ""}`}><strong>{item.channel.display_name}</strong> {item.live ? "is live" : "went live"}</Link>{item.guild && <> · <Link href={`/g/${item.guild.slug}`}>{item.guild.name}</Link></>}</> : <Link href={item.payload.url}><strong>{item.payload.title}</strong> · {item.payload.body}</Link>}
           <br /><Ago iso={item.created_at} className="muted" />{item.times > 1 && <span className="muted"> · {item.times} times in the last 30 days</span>}</span>
         {!item.read && <span className="sr-only">New</span>}
       </li>)}</ul>}

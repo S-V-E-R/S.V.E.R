@@ -755,3 +755,234 @@ async fn expo_delivery(e: &Env, live_token: &str) {
     );
     server.abort();
 }
+
+async fn guild_broadcast(e: &Env, id: &'static str) {
+    sqlx::query("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES($1,'gl-owner',$1,1,'LIVE','s','v','c',now(),now(),now())")
+        .bind(id).execute(&e.app.db).await.unwrap();
+}
+
+/// Guild go-live alerts (docs/GUILDS.md): followers of the broadcaster's active guilds who don't
+/// follow the channel, once per broadcast, minus guild mutes, blocks, bans and the mature-age rule.
+pub async fn guild_live(e: &Env) {
+    person(e, "gl-owner", "GuildLiveOwner", true).await;
+    let mut tokens = std::collections::HashMap::new();
+    for id in [
+        "gl-a", "gl-b", "gl-c", "gl-d", "gl-e", "gl-f", "gl-g", "gl-h", "gl-i", "gl-j", "gl-k",
+    ] {
+        tokens.insert(
+            id,
+            person(e, id, &format!("GuildLive{}", &id[3..]), true).await,
+        );
+    }
+    e.sql("INSERT INTO guilds(id,slug,name,tag) VALUES('gl-g1','Live_One','Live One','LIV1'),('gl-g2','Live_Two','Live Two','LIV2')").await;
+    e.sql("INSERT INTO guilds(id,slug,name,tag,status) VALUES('gl-g3','Live_Gone','Live Gone','LIV3','ARCHIVED')").await;
+    e.sql("INSERT INTO guild_members(guild_id,user_id) VALUES('gl-g1','gl-owner'),('gl-g2','gl-owner'),('gl-g3','gl-owner')").await;
+    // gl-b follows through the guild page; the rest are set up directly.
+    let (status, _) = call(
+        e,
+        "POST",
+        "/api/guilds/Live_One/actions",
+        Some(&tokens["gl-b"]),
+        json!({"action":"follow"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    e.sql("INSERT INTO guild_follows(guild_id,user_id) VALUES('gl-g1','gl-owner'),('gl-g1','gl-a'),('gl-g1','gl-c'),('gl-g1','gl-d'),('gl-g1','gl-e'),('gl-g2','gl-e'),('gl-g1','gl-f'),('gl-g1','gl-g'),('gl-g3','gl-h'),('gl-g1','gl-i'),('gl-g1','gl-j'),('gl-g2','gl-k')").await;
+    // gl-a follows the channel; gl-f follows it with the bell off.
+    e.sql("INSERT INTO follows(follower_id,following_id) VALUES('gl-a','gl-owner')")
+        .await;
+    e.sql("INSERT INTO follows(follower_id,following_id,alerts) VALUES('gl-f','gl-owner',false)")
+        .await;
+    e.sql("INSERT INTO guild_mutes(guild_id,user_id) VALUES('gl-g1','gl-c')")
+        .await;
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('gl-d','gl-owner')")
+        .await;
+    e.sql("INSERT INTO guild_blocks(guild_id,user_id) VALUES('gl-g2','gl-k')")
+        .await;
+    e.sql(
+        "INSERT INTO channel_restrictions(channel_id,user_id,kind) VALUES('gl-owner','gl-j','ban')",
+    )
+    .await;
+    e.sql("UPDATE users SET date_of_birth=current_date-interval '15 years' WHERE id='gl-i'")
+        .await;
+    e.sql(
+        "INSERT INTO stream_settings(owner_id,title,mature) VALUES('gl-owner','Guild live',true)",
+    )
+    .await;
+    // The guild_live switch is listed with defaults on; a repeated or unknown kind is refused.
+    let (status, settings) = call(
+        e,
+        "GET",
+        "/api/me/notifications/settings",
+        Some(&tokens["gl-g"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        settings["community"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"kind":"guild_live","site":true,"push":true}))
+    );
+    for community in [
+        json!([{"kind":"guild_live","site":false,"push":true},{"kind":"guild_live","site":true,"push":true}]),
+        json!([{"kind":"guild_lives","site":false,"push":true}]),
+    ] {
+        let body = json!({"site":true,"push":true,"email":false,"community":community});
+        let (status, _) = call(
+            e,
+            "PUT",
+            "/api/me/notifications/settings",
+            Some(&tokens["gl-g"]),
+            body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) = call(
+        e,
+        "PUT",
+        "/api/me/notifications/settings",
+        Some(&tokens["gl-g"]),
+        json!({"site":true,"push":true,"email":false,"community":[{"kind":"guild_live","site":false,"push":true}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for (n, id) in ["gl-b", "gl-g"].into_iter().enumerate() {
+        let (status, _) = call(
+            e,
+            "POST",
+            "/api/me/push/expo",
+            Some(&tokens[id]),
+            json!({"token": format!("ExponentPushToken[guildlive{n:02}00000000001]")}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    guild_broadcast(e, "gl-1").await;
+    fan_out(e).await;
+    fan_out(e).await;
+    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT user_id,kind,guild_id FROM notifications WHERE broadcast_id='gl-1' ORDER BY user_id",
+    )
+    .fetch_all(&e.app.db)
+    .await
+    .unwrap();
+    let rows: Vec<(&str, &str, Option<&str>)> = rows
+        .iter()
+        .map(|(u, k, g)| (u.as_str(), k.as_str(), g.as_deref()))
+        .collect();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(
+        rows[0],
+        ("gl-a", "live", None),
+        "a channel follower gets one notice"
+    );
+    assert_eq!(rows[1], ("gl-b", "guild_live", Some("gl-g1")));
+    assert_eq!(
+        (rows[2].0, rows[2].1),
+        ("gl-e", "guild_live"),
+        "one notice across two guilds"
+    );
+    let phones: Vec<String> = sqlx::query_scalar("SELECT d.user_id FROM expo_push_jobs j JOIN expo_devices d ON d.id=j.device_id WHERE j.broadcast_id='gl-1' ORDER BY d.user_id")
+        .fetch_all(&e.app.db).await.unwrap();
+    assert_eq!(phones, ["gl-b", "gl-g"], "in-site off still pushes");
+    assert_eq!(
+        count(
+            e,
+            "SELECT count(*) FROM mail_jobs WHERE user_id LIKE 'gl-%'"
+        )
+        .await,
+        0,
+        "guild go-live sends no email"
+    );
+
+    // A second broadcast within 6 hours is throttled for guild followers too.
+    end(e, "gl-1").await;
+    guild_broadcast(e, "gl-2").await;
+    fan_out(e).await;
+    assert_eq!(
+        count(
+            e,
+            "SELECT count(*) FROM broadcasts WHERE id='gl-2' AND alert_state='throttled'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(
+            e,
+            "SELECT count(*) FROM notifications WHERE broadcast_id='gl-2'"
+        )
+        .await,
+        0
+    );
+
+    // The list shows it once, with its guild; muting the guild hides it and clears the bell.
+    let (status, list) = call(
+        e,
+        "GET",
+        "/api/me/notifications",
+        Some(&tokens["gl-b"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["items"][0]["kind"], "guild_live");
+    assert_eq!(
+        list["items"][0]["guild"],
+        json!({"slug":"Live_One","name":"Live One"})
+    );
+    assert_eq!(list["items"][0]["channel"]["username"], "GuildLiveOwner");
+    let (_, list) = call(
+        e,
+        "GET",
+        "/api/me/notifications",
+        Some(&tokens["gl-a"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (&list["items"][0]["kind"], &list["items"][0]["guild"]),
+        (&json!("live"), &Value::Null)
+    );
+    let (_, alerts) = call(
+        e,
+        "GET",
+        "/api/me/alerts",
+        Some(&tokens["gl-b"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(alerts["notifications"], 1);
+    let (status, _) = call(
+        e,
+        "POST",
+        "/api/guilds/Live_One/actions",
+        Some(&tokens["gl-b"]),
+        json!({"action":"mute"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = call(
+        e,
+        "GET",
+        "/api/me/notifications",
+        Some(&tokens["gl-b"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list["items"], json!([]));
+    let (_, alerts) = call(
+        e,
+        "GET",
+        "/api/me/alerts",
+        Some(&tokens["gl-b"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(alerts["notifications"], 0);
+}

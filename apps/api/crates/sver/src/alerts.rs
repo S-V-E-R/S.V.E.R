@@ -17,13 +17,15 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub const COMMUNITY_TYPES: [&str; 6] = [
+/// Kinds with a per-type In-site/Push switch. guild_live is sent by fan_out, never by community().
+pub const COMMUNITY_TYPES: &[&str] = &[
     "guild_application",
     "guild_decision",
     "guild_invite",
     "squad_invite",
     "dm",
     "light",
+    "guild_live",
 ];
 /// A durable community event. Its stable key also deduplicates push work on retries. A direct
 /// message's key is its conversation: a notice the recipient already read comes back as new (and
@@ -204,10 +206,27 @@ pub async fn fan_out(app: &App) -> Res<()> {
         };
         sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,broadcast_id) SELECT gen_random_uuid()::text,u,'live',$2,$3 FROM unnest($1::text[]) u ON CONFLICT DO NOTHING")
             .bind(pick(0)).bind(&owner).bind(&broadcast).execute(&mut *tx).await?;
+        // Followers of the owner's active guilds (docs/GUILDS.md), one guild each. Anyone who follows
+        // the channel is left out: they got 'live' above, or turned this channel's bell off. Same
+        // exclusions as above, plus guild mutes and blocks, and user blocks both ways (a block
+        // leaves guild follows in place). The global switches and the guild_live switch both apply.
+        let guild: Vec<(String, String, bool, bool)> = sqlx::query_as("SELECT DISTINCT ON (f.user_id) f.user_id,f.guild_id,coalesce(s.site,true) AND coalesce(t.site,true),coalesce(s.push,true) AND coalesce(t.push,true) FROM guild_members m JOIN guilds g ON g.id=m.guild_id AND g.status='ACTIVE' JOIN guild_follows f ON f.guild_id=g.id AND f.user_id<>$1 JOIN channel_users c ON c.id=f.user_id AND c.eligible AND c.email_verified JOIN users u ON u.id=f.user_id LEFT JOIN notification_settings s ON s.user_id=f.user_id LEFT JOIN notification_type_settings t ON t.user_id=f.user_id AND t.kind='guild_live' WHERE m.user_id=$1 AND NOT EXISTS(SELECT 1 FROM follows x WHERE x.follower_id=f.user_id AND x.following_id=$1) AND NOT EXISTS(SELECT 1 FROM guild_mutes gm WHERE gm.guild_id=g.id AND gm.user_id=f.user_id) AND NOT EXISTS(SELECT 1 FROM guild_blocks gb WHERE gb.guild_id=g.id AND gb.user_id=f.user_id) AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=f.user_id) OR (k.blocker_id=f.user_id AND k.blocked_id=$1)) AND NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id=$1 AND r.user_id=f.user_id AND r.kind='ban') AND NOT (coalesce((SELECT mature FROM stream_settings WHERE owner_id=$1),false) AND coalesce(u.date_of_birth>current_date-interval '18 years',true)) ORDER BY f.user_id,f.created_at")
+            .bind(&owner)
+            .fetch_all(&mut *tx)
+            .await?;
+        let (users, guilds): (Vec<String>, Vec<String>) = guild
+            .iter()
+            .filter(|r| r.2)
+            .map(|r| (r.0.clone(), r.1.clone()))
+            .unzip();
+        sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,broadcast_id,guild_id) SELECT gen_random_uuid()::text,x.u,'guild_live',$3,$4,x.g FROM unnest($1::text[],$2::text[]) x(u,g) ON CONFLICT DO NOTHING")
+            .bind(users).bind(guilds).bind(&owner).bind(&broadcast).execute(&mut *tx).await?;
+        let mut push = pick(1);
+        push.extend(guild.iter().filter(|r| r.3).map(|r| r.0.clone()));
         sqlx::query("INSERT INTO push_jobs(id,subscription_id,broadcast_id) SELECT gen_random_uuid()::text,s.id,$2 FROM push_subscriptions s WHERE s.user_id=ANY($1) ON CONFLICT DO NOTHING")
-            .bind(pick(1)).bind(&broadcast).execute(&mut *tx).await?;
+            .bind(&push).bind(&broadcast).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO expo_push_jobs(id,device_id,broadcast_id) SELECT gen_random_uuid()::text,d.id,$2 FROM expo_devices d WHERE d.user_id=ANY($1) ON CONFLICT DO NOTHING")
-            .bind(pick(1)).bind(&broadcast).execute(&mut *tx).await?;
+            .bind(&push).bind(&broadcast).execute(&mut *tx).await?;
         for (id, _, _, _, email) in recipients.iter().filter(|r| r.3) {
             // The header is the RFC 8058 one-click POST; the visible link opens a confirm page.
             let token = encode(&sec::seal(app, "unsubscribe", id)?);
@@ -302,7 +321,8 @@ pub async fn deliver(app: &App) -> Res<()> {
     Ok(())
 }
 
-/// id, kind, created_at, read, still live, channel username, display name, avatar key.
+/// id, kind, created_at, read, still live, channel username, display name, avatar key, guild id,
+/// guild slug, guild name.
 type Row = (
     String,
     String,
@@ -312,18 +332,31 @@ type Row = (
     String,
     String,
     Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
 );
-/// GET /api/me/notifications: the last 30 days, newest first.
+/// GET /api/me/notifications: the last 30 days, newest first. Rows from a guild the viewer has
+/// since muted, or that is no longer active, are left out.
 async fn list(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = signed_in(&app, &jar).await?;
-    let rows: Vec<Row> = sqlx::query_as("SELECT n.id,n.kind,n.created_at,n.read_at IS NOT NULL,b.state<>'ENDED',c.username,c.display_name,c.avatar_key FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible JOIN broadcasts b ON b.id=n.broadcast_id WHERE n.user_id=$1 AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")
-        .bind(&user.id)
-        .fetch_all(&app.db)
-        .await?;
-    let mut items: Vec<Value> = rows.into_iter().map(|(id,kind,at,read,live,username,display_name,avatar)| json!({"id":id,"kind":kind,"created_at":at,"read":read,"live":live,
-        "channel":{"username":username,"display_name":display_name,"avatar":profiles::avatar_json(&app,avatar.as_deref())}})).collect();
     let mut db = app.db.acquire().await?;
-    let other:Vec<(Option<String>,Value)>=sqlx::query_as("SELECT n.guild_id,jsonb_build_object('id',n.id,'kind',n.kind,'created_at',n.created_at,'read',n.read_at IS NOT NULL,'payload',n.payload) FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible WHERE n.user_id=$1 AND n.site_visible AND n.kind<>'live' AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")
+    let rows: Vec<Row> = sqlx::query_as("SELECT n.id,n.kind,n.created_at,n.read_at IS NOT NULL,b.state<>'ENDED',c.username,c.display_name,c.avatar_key,n.guild_id,g.slug,g.name FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible JOIN broadcasts b ON b.id=n.broadcast_id LEFT JOIN guilds g ON g.id=n.guild_id WHERE n.user_id=$1 AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")
+        .bind(&user.id)
+        .fetch_all(&mut *db)
+        .await?;
+    let mut items: Vec<Value> = Vec::new();
+    for (id, kind, at, read, live, username, display_name, avatar, guild, slug, name) in rows {
+        if let Some(g) = guild
+            && !crate::guilds::notify_allowed(&mut db, &g, &user.id).await?
+        {
+            continue;
+        }
+        items.push(json!({"id":id,"kind":kind,"created_at":at,"read":read,"live":live,
+            "channel":{"username":username,"display_name":display_name,"avatar":profiles::avatar_json(&app,avatar.as_deref())},
+            "guild":slug.zip(name).map(|(slug,name)| json!({"slug":slug,"name":name}))}));
+    }
+    let other:Vec<(Option<String>,Value)>=sqlx::query_as("SELECT n.guild_id,jsonb_build_object('id',n.id,'kind',n.kind,'created_at',n.created_at,'read',n.read_at IS NOT NULL,'payload',n.payload) FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible WHERE n.user_id=$1 AND n.site_visible AND n.broadcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")
         .bind(&user.id).fetch_all(&mut *db).await?;
     for (guild, item) in other {
         if let Some(g) = guild
