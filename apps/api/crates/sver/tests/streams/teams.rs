@@ -201,8 +201,12 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
         told("team-5", "Leadership transfer cancelled").await,
         "the leader can remove them; the member is told"
     );
-    assert!(
-        !told("team-0", "Leadership transfer cancelled").await,
+    let leader_cancelled: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id='team-0' AND payload->>'title' LIKE 'Leadership transfer cancelled%'")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        leader_cancelled, 0,
         "the leader who removed them isn't told about their own action"
     );
     e.sql(join5).await;
@@ -350,6 +354,23 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
     .await
     .unwrap();
     assert!(audited, "the audit records who was replaced");
+    // With no other admin, staff can take a guild they're a member of: audited as a self-review,
+    // and they get no notice about their own action. Then they hand it back.
+    e.sql("INSERT INTO guild_members(guild_id,user_id) SELECT id,'team-staff' FROM guilds WHERE slug='test_team_0'")
+        .await;
+    assert_eq!(reassign("TeamStaff").await, StatusCode::OK);
+    let (self_review, told_staff): (bool, bool) = sqlx::query_as("SELECT (SELECT self_review FROM moderation_actions WHERE action='reassign_owner' AND target_id=$1 AND detail->>'subject'='team-staff'),EXISTS(SELECT 1 FROM notifications WHERE user_id='team-staff' AND payload->>'title'='Staff made you the guild leader')")
+        .bind(guild)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert!(
+        self_review && !told_staff,
+        "a self-review, with no notice to the staff member"
+    );
+    assert_eq!(reassign("TeamPerson0").await, StatusCode::OK);
+    e.sql("DELETE FROM guild_members WHERE user_id='team-staff'")
+        .await;
     action(e, d, slug, json!({"action":"leave"})).await;
 }
 /// Staff bring back a guild archived for lack of a leader by naming a member, then it's archived
@@ -466,13 +487,9 @@ pub async fn exercise(e: &Env) {
     );
     e.sql("UPDATE users SET date_of_birth=(now()-interval '17 years')::date WHERE id='team-5'")
         .await;
-    assert_eq!(
-        call(e, "POST", "/api/guilds", Some(&tokens[5]), branding(5))
-            .await
-            .0,
-        StatusCode::FORBIDDEN,
-        "guild leaders are 18 or older"
-    );
+    let (s, v) = call(e, "POST", "/api/guilds", Some(&tokens[5]), branding(5)).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "guild leaders are 18 or older");
+    assert!(v.to_string().contains("18 or older"), "{v}");
     e.sql("UPDATE users SET date_of_birth='1990-01-01' WHERE id='team-5'")
         .await;
     // Invitation is consent to apply, never membership.

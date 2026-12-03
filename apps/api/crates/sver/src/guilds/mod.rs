@@ -479,11 +479,13 @@ async fn act(
                 "transfer_accepted",
             )
             .await?;
+            // A system notice: it's the leader's cue to cancel during the cooling-off, so a block
+            // or a later restriction on the member mustn't drop or hide it.
             notify(
                 &mut tx,
                 &g,
                 &by,
-                Some(&user.id),
+                None,
                 "guild_decision",
                 &format!("transfer:{}", profiles::new_id()),
                 "Leadership offer accepted: it completes in 7 days unless cancelled",
