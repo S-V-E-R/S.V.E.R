@@ -10,10 +10,17 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 
 ## Who can do what
 
-- **Create a guild:** a verified account with 2FA that has streamed on S.V.E.R at least once. A person can lead (own) one guild.
+- **Create a guild:** a verified account with authenticator 2FA, 18 or older, that has streamed on S.V.E.R at least once. A person can lead (own) one guild. (18+ decided by Joe, December 2, 2026; leaders already under 18 keep their guild but can't receive leadership again until they turn 18.)
 - **Members:** streamers, from any faction. A streamer can be in up to **3 guilds** and picks one to show as their chat badge.
 - **Viewers:** follow a guild. Following a guild shows its live members in the viewer's Following list and sidebar.
-- **Roles inside a guild:** Leader (one; can transfer leadership), Officers (chosen by the leader), Members.
+- **Roles inside a guild:** Leader (one; can offer leadership to a member), Officers (chosen by the leader, who must have signed in within the last 5 minutes), Members.
+
+## Leadership transfer
+
+- The leader offers leadership to a member from the members list, confirming with a recent sign-in and an authenticator or recovery code. The member must have been in the guild for 30 days, have an account at least 30 days old, not lead another guild, and be able to lead (verified, in good standing, authenticator 2FA, 18 or older).
+- The member accepts the same way. The transfer then completes 7 days later if the leader hasn't changed and the member still qualifies; the old leader becomes an officer. An offer nobody accepts lapses after 7 days. Either side can cancel until it completes. One transfer per guild at a time.
+- Both sides get a notice at each step, and the guild log records it.
+- Staff can reassign the leader to a member who can lead (for example when the leader is missing or the guild is disputed). It is audited with a required note.
 
 ## Joining is by application
 
@@ -22,7 +29,7 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 - A guild can close applications for a while ("Not recruiting").
 - One open application per streamer per guild; a declined streamer can apply again after 7 days.
 - Applications from a streamer the guild has blocked, or from an account that is banned or restricted, are refused.
-- Members can leave at any time. Leaders and officers can remove members (officers can't remove other officers or the leader). Every membership change is logged for the guild.
+- Members can leave at any time. A leader with officers transfers leadership first; a leader with no officers can leave, and the guild is then archived. Leaders and officers can remove members (officers can't remove other officers or the leader). Every membership change is logged for the guild.
 
 ## What a guild has at launch
 
@@ -36,8 +43,8 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 ## Names and safety
 
 - Guild names (3 to 40 characters), URL names and tags are unique, follow the username and banned-word rules, and can't impersonate staff, factions or verified orgs.
-- Guild pages and text can be reported like profiles; staff can rename, reset or disband a guild that breaks the Community Guidelines.
-- If a leader's account is deleted or banned, leadership passes to the longest-serving officer, or the guild is archived if there is none.
+- Guild pages and text can be reported like profiles; staff can rename, reset or disband a guild that breaks the Community Guidelines, and can reassign its leader.
+- If a leader is banned, or their account is deleted (once its 14-day restore window has passed), leadership passes to the longest-serving officer who can lead and meets the transfer bar (30 days in the guild, a 30-day-old account), or the guild is archived if there is none.
 
 ## What guilds don't do
 
@@ -57,9 +64,9 @@ A streamer creates a guild; others apply and are accepted or declined by the lea
 
 - Directory `/guilds`, public pages `/g/{name}`, management `/g/{name}/settings`, Creator Studio `/studio/guilds` (co-streams on the same page; `/studio/squads` redirects there), squad management `/squads/{id}`, staff review `/admin/guilds`.
 - Co-stream viewing (changed October 6, 2026 by Joe): every member's watch page `/{username}/live` shows the co-stream: all streams by default, that streamer full width with the others in a row below, or only one of them, audio from one stream at a time, and one merged chat. New co-streams always use merged chat; `GET /api/channels/{username}/squad` finds a channel's live co-stream.
-- Guild admission and leadership changes serialize in Postgres. Deleting or banning a leader promotes the oldest eligible officer who does not already lead another guild. Orphaned archives without a remaining content owner are retained for staff only.
+- Guild admission and leadership changes serialize in Postgres. Deleting (after the 14-day restore window) or banning a leader promotes the oldest officer who can lead, meets the transfer bar and does not already lead another guild. The worker also completes accepted transfers after the cooling-off and lapses unanswered offers (`guild_transfers`, migration 0185). Orphaned archives without a remaining content owner are retained for staff only.
 - Emblems use the existing image processor, storage, review queue and Take It Down quarantine. Guild application, decision and invitation alerts and co-stream invitations reuse the notification/push queue with separate preferences and guild muting.
 - Co-stream reads take no lock (review fix, October 17, 2026). The co-stream page, members' watch pages, shared-chat reads and sends, and open sockets all read the roster with ended streams and ineligible accounts left out; a co-stream whose host's stream ended reads as ended at once. Membership changes serialize on one lock, then the co-stream's own roster lock, which a shared-chat send or moderation action holds shared until it commits. The worker, and a create, invite or answer (for the co-streams those people are in), repair the stored roster. An open shared-chat socket re-checks the viewer's access at most once a second.
 - Shared rooms have separate history and moderation restrictions. They inherit every participant's channel bans and sending rules. They do not contribute to faction influence or MAGNet chat signals. Each player keeps its normal media transport and playback lease.
-- `scripts/dev.ps1 test` includes the Postgres Guilds/co-stream acceptance scenario: admission caps, applications, badges, follows, schedules, notifications, succession, media review/removal, staff actions, room isolation and live WebSocket revocation.
+- `scripts/dev.ps1 test` includes the Postgres Guilds/co-stream acceptance scenario: admission caps, applications, badges, follows, schedules, notifications, leadership transfer (offer, decline, accept, cooling-off, 18+ and tenure checks), staff reassignment, succession, media review/removal, staff actions, room isolation and live WebSocket revocation.
 - After building the web app, `node scripts/check-teams.cjs [path-to-playwright]` checks populated pages at 1440, 390 and 320 px, four advancing HLS videos, exclusive audio and both chat modes. Requires FFmpeg and Edge. Set `SVER_SCREENSHOTS=1` to write desktop/phone captures under ignored `tmp/`.

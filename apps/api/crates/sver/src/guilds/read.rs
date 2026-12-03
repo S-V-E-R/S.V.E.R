@@ -134,6 +134,12 @@ pub(super) async fn page(
     } else {
         (false, false, None, false, false)
     };
+    // A pending leadership transfer, shown to the leader and the member it was offered to.
+    let transfer: Option<Value> = match &viewer {
+        Some(u) => sqlx::query_scalar("SELECT jsonb_build_object('to',c.username,'mine',t.to_user_id=$2,'proposed_at',t.proposed_at,'expires_at',t.proposed_at+interval '7 days','accepted_at',t.accepted_at,'completes_at',t.completes_at) FROM guild_transfers t JOIN channel_users c ON c.id=t.to_user_id WHERE t.guild_id=$1 AND (t.to_user_id=$2 OR t.proposed_by=$2)")
+            .bind(&g.id).bind(&u.id).fetch_optional(&mut *db).await?,
+        None => None,
+    };
     let management = if manage {
         let applications:Vec<Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('id',a.id,'user',{},'message',a.message,'created_at',a.created_at) FROM guild_applications a JOIN channel_users c ON c.id=a.user_id WHERE a.guild_id=$1 AND a.status='OPEN' ORDER BY a.created_at,a.id",profiles::chip_sql("c"))))
             .bind(&g.id).fetch_all(&mut *db).await?;
@@ -147,7 +153,7 @@ pub(super) async fn page(
         Value::Null
     };
     Ok(Json(
-        json!({"guild":card(&app,&mut db,&g).await?,"members":members,"schedule":schedule,"viewer":{"signed_in":viewer.is_some(),"role":me,"can_manage":manage,"following":follow,"muted":muted,"application":application,"badge":badge,"invited":invite},"management":management}),
+        json!({"guild":card(&app,&mut db,&g).await?,"members":members,"schedule":schedule,"viewer":{"signed_in":viewer.is_some(),"role":me,"can_manage":manage,"following":follow,"muted":muted,"application":application,"badge":badge,"invited":invite,"transfer":transfer},"management":management}),
     ))
 }
 pub(super) async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
