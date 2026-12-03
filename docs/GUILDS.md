@@ -17,10 +17,13 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 
 ## Leadership transfer
 
-- The leader offers leadership to a member from the members list, confirming with a recent sign-in and an authenticator or recovery code. The member must have been in the guild for 30 days, have an account at least 30 days old, not lead another guild, and be able to lead (verified, in good standing, authenticator 2FA, 18 or older).
-- The member accepts the same way. The transfer then completes 7 days later if the leader hasn't changed and the member still qualifies; the old leader becomes an officer. An offer nobody accepts lapses after 7 days. Either side can cancel until it completes. One transfer per guild at a time.
-- Both sides get a notice at each step, and the guild log records it.
-- Staff can reassign the leader to a member who can lead (for example when the leader is missing or the guild is disputed). It is audited with a required note.
+- The leader offers leadership to a member from the members list, confirming with a recent sign-in and an authenticator or recovery code. The member must have been in the guild for 30 days, have an account at least 30 days old and not lead another guild; only these reasons refuse an offer.
+- The member accepts the same way, and must then be able to lead (verified, in good standing, authenticator 2FA, 18 or older). If they can't, only they see why, so an offer never tells the leader a member's age. The transfer then completes 7 days later if the leader hasn't changed and the member still qualifies; the old leader becomes an officer. If the member doesn't qualify at that moment (even briefly, for example during a temporary restriction), the transfer stops and the leader has to offer again. An offer nobody accepts lapses after 7 days. One transfer per guild at a time.
+- Either side can cancel until it completes, with one click and no re-confirmation, so a leader whose account was misused can stop it quickly. While a member has a pending offer, only the leader can remove them from the guild. If either side leaves or is removed, the transfer is cancelled and the other side is told.
+- Notices go in-site and by push and follow guild mutes and the guild decisions setting; there are no emails for transfers yet. Offers are accepted on the website (tapping the notice in the phone app opens the guild page there).
+- Each step (offered, accepted, cancelled, lapsed, completed or stopped) is logged for the guild, and the other side is notified (the person who acted isn't). Hard-deleting an account removes its transfers without a notice.
+- Staff can reassign the leader to a member who can lead (for example when the leader is missing or the guild is disputed). This also brings back any archived guild, whether no officer could take over or the last leader left, as long as no member would end up in more than three active guilds; it keeps its name, tag and verified mark. The new leader, the previous leader (if any) and a member with a cancelled offer are notified, and the action is audited with a required note and the previous leader.
+- A guild's verified mark stays when leadership changes, as it did before transfers needed acceptance.
 
 ## Joining is by application
 
@@ -29,7 +32,7 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 - A guild can close applications for a while ("Not recruiting").
 - One open application per streamer per guild; a declined streamer can apply again after 7 days.
 - Applications from a streamer the guild has blocked, or from an account that is banned or restricted, are refused.
-- Members can leave at any time. A leader with officers transfers leadership first; a leader with no officers can leave, and the guild is then archived. Leaders and officers can remove members (officers can't remove other officers or the leader). Every membership change is logged for the guild.
+- Members can leave at any time. A leader with officers transfers leadership first; a leader with no officers can leave, and the guild is then archived. Leaders and officers can remove members (officers can't remove other officers, the leader, or a member with a pending leadership offer). Every membership change is logged for the guild.
 
 ## What a guild has at launch
 
@@ -44,7 +47,7 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 
 - Guild names (3 to 40 characters), URL names and tags are unique, follow the username and banned-word rules, and can't impersonate staff, factions or verified orgs.
 - Guild pages and text can be reported like profiles; staff can rename, reset or disband a guild that breaks the Community Guidelines, and can reassign its leader.
-- If a leader is banned, or their account is deleted (once its 14-day restore window has passed), leadership passes to the longest-serving officer who can lead and meets the transfer bar (30 days in the guild, a 30-day-old account), or the guild is archived if there is none.
+- If a leader is banned (any ban, including a timed one; the membership isn't restored when the ban ends), or their account is deleted (once its 14-day restore window has passed), leadership passes to the longest-serving officer who can lead and meets the transfer bar (30 days in the guild, a 30-day-old account), or the guild is archived if there is none. Staff can bring an archived guild back by reassigning its leader.
 
 ## What guilds don't do
 
@@ -68,5 +71,5 @@ A streamer creates a guild; others apply and are accepted or declined by the lea
 - Emblems use the existing image processor, storage, review queue and Take It Down quarantine. Guild application, decision and invitation alerts and co-stream invitations reuse the notification/push queue with separate preferences and guild muting.
 - Co-stream reads take no lock (review fix, October 17, 2026). The co-stream page, members' watch pages, shared-chat reads and sends, and open sockets all read the roster with ended streams and ineligible accounts left out; a co-stream whose host's stream ended reads as ended at once. Membership changes serialize on one lock, then the co-stream's own roster lock, which a shared-chat send or moderation action holds shared until it commits. The worker, and a create, invite or answer (for the co-streams those people are in), repair the stored roster. An open shared-chat socket re-checks the viewer's access at most once a second.
 - Shared rooms have separate history and moderation restrictions. They inherit every participant's channel bans and sending rules. They do not contribute to faction influence or MAGNet chat signals. Each player keeps its normal media transport and playback lease.
-- `scripts/dev.ps1 test` includes the Postgres Guilds/co-stream acceptance scenario: admission caps, applications, badges, follows, schedules, notifications, leadership transfer (offer, decline, accept, cooling-off, 18+ and tenure checks), staff reassignment, succession, media review/removal, staff actions, room isolation and live WebSocket revocation.
+- `scripts/dev.ps1 test` includes the Postgres Guilds/co-stream acceptance scenario: admission caps, applications, badges, follows, schedules, notifications, leadership transfer (offer, decline, accept, cooling-off, tenure and account-age checks, an under-18 member refused only at acceptance, an officer unable to remove the member offered, cancellation when one side leaves), staff reassignment (including bringing back an archived guild), succession (skipping an officer who can't lead), media review/removal, staff actions, room isolation and live WebSocket revocation.
 - After building the web app, `node scripts/check-teams.cjs [path-to-playwright]` checks populated pages at 1440, 390 and 320 px, four advancing HLS videos, exclusive audio and both chat modes. Requires FFmpeg and Edge. Set `SVER_SCREENSHOTS=1` to write desktop/phone captures under ignored `tmp/`.

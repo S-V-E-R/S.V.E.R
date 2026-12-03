@@ -66,12 +66,17 @@ async fn code(e: &Env, user: &str) -> String {
 }
 /// Leadership of test_team_0 (leader team-0, officer team-4) moves only by a two-sided transfer,
 /// then by staff; a leader with officers can't leave, and the last leader's leave archives it.
-async fn transfer(e: &Env, a: &str, d: &str, staff: &str, guild: &str) {
+/// `f` is team-5, briefly added as a plain member to be offered leadership.
+async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) {
     let slug = "test_team_0";
     let path = format!("/api/guilds/{slug}/actions");
-    let status = |token: &str, body: Value| {
+    let post = |token: &str, body: Value| {
         let (token, path) = (token.to_owned(), path.clone());
-        async move { call(e, "POST", &path, Some(&token), body).await.0 }
+        async move { call(e, "POST", &path, Some(&token), body).await }
+    };
+    let status = |token: &str, body: Value| {
+        let fut = post(token, body);
+        async move { fut.await.0 }
     };
     let offer = |code: String| json!({"action":"transfer","username":"TeamPerson4","code":code});
     assert_eq!(
@@ -79,30 +84,99 @@ async fn transfer(e: &Env, a: &str, d: &str, staff: &str, guild: &str) {
         StatusCode::CONFLICT,
         "a leader with officers transfers before leaving"
     );
-    assert_ne!(
-        status(a, offer("000000".into())).await,
-        StatusCode::OK,
-        "offering needs a valid authenticator code"
-    );
-    assert_eq!(
-        status(a, offer(code(e, "team-0").await)).await,
-        StatusCode::CONFLICT,
-        "30 days in the guild"
-    );
+    // Tenure and account age refuse an offer, each with its own reason.
+    let (s, v) = post(a, offer(code(e, "team-0").await)).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(v.to_string().contains("in the guild for 30 days"), "{v}");
     e.sql("UPDATE guild_members SET joined_at=now()-interval '31 days' WHERE user_id='team-4'")
         .await;
+    let (s, v) = post(a, offer(code(e, "team-0").await)).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(v.to_string().contains("at least 30 days old"), "{v}");
     e.sql("UPDATE users SET created_at=now()-interval '31 days' WHERE id='team-4'")
         .await;
+    // With the member otherwise eligible, only the step-up refuses a wrong code.
+    let (s, v) = post(a, offer("000000".into())).await;
+    assert_eq!(
+        s,
+        StatusCode::BAD_REQUEST,
+        "offering needs a valid code: {v}"
+    );
+    assert!(v.to_string().contains("authenticator/recovery code"), "{v}");
+    // An offer never reveals age to the leader: it goes through, and only the member is told
+    // why they can't accept. The leader then cancels it.
     e.sql("UPDATE users SET date_of_birth=(now()-interval '16 years')::date WHERE id='team-4'")
         .await;
-    let (s, v) = call(e, "POST", &path, Some(a), offer(code(e, "team-0").await)).await;
+    action(e, a, slug, offer(code(e, "team-0").await)).await;
+    let (s, v) = post(
+        d,
+        json!({"action":"accept_transfer","code":code(e, "team-4").await}),
+    )
+    .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "leaders are 18 or older");
-    assert!(
-        !v.to_string().contains("Guild leaders must be"),
-        "the refusal doesn't single out age: {v}"
-    );
+    assert!(v.to_string().contains("18 or older"), "{v}");
+    action(e, a, slug, json!({"action":"cancel_transfer"})).await;
     e.sql("UPDATE users SET date_of_birth='1990-01-01' WHERE id='team-4'")
         .await;
+    // A plain member with a pending offer: an officer can't remove them, the leader can, and
+    // when they leave the transfer is cancelled and the leader told.
+    let join5 = "INSERT INTO guild_members(guild_id,user_id,joined_at) SELECT id,'team-5',now()-interval '31 days' FROM guilds WHERE slug='test_team_0'";
+    let offer5 = || async {
+        action(
+            e,
+            a,
+            slug,
+            json!({"action":"transfer","username":"TeamPerson5","code":code(e, "team-0").await}),
+        )
+        .await;
+    };
+    let told = |user: &'static str, title: &'static str| async move {
+        let (pending, told): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS(SELECT 1 FROM guild_transfers t JOIN guilds g ON g.id=t.guild_id WHERE g.slug='test_team_0'),EXISTS(SELECT 1 FROM notifications WHERE user_id=$1 AND payload->>'title' LIKE $2)",
+        )
+        .bind(user)
+        .bind(format!("{title}%"))
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+        !pending && told
+    };
+    e.sql(join5).await;
+    e.sql("UPDATE users SET created_at=now()-interval '31 days' WHERE id='team-5'")
+        .await;
+    offer5().await;
+    assert_eq!(
+        status(d, json!({"action":"remove","username":"TeamPerson5"})).await,
+        StatusCode::FORBIDDEN,
+        "an officer can't cancel a transfer by removing its recipient"
+    );
+    action(
+        e,
+        a,
+        slug,
+        json!({"action":"remove","username":"TeamPerson5"}),
+    )
+    .await;
+    assert!(
+        told("team-5", "Leadership transfer cancelled").await,
+        "the leader can remove them; the member is told"
+    );
+    e.sql(join5).await;
+    offer5().await;
+    action(e, f, slug, json!({"action":"leave"})).await;
+    assert!(
+        told("team-0", "Leadership transfer cancelled").await,
+        "leaving cancels the transfer and tells the leader"
+    );
+    // An offer nobody accepts lapses after 7 days, and both sides hear.
+    action(e, a, slug, offer(code(e, "team-0").await)).await;
+    e.sql("UPDATE guild_transfers SET proposed_at=now()-interval '8 days'")
+        .await;
+    sver::guilds::tick(&e.app).await.unwrap();
+    assert!(
+        told("team-4", "Leadership offer lapsed").await,
+        "a lapsed offer is removed and the member told"
+    );
     // An offer the member declines, then one they accept.
     action(e, a, slug, offer(code(e, "team-0").await)).await;
     assert_eq!(
@@ -175,14 +249,52 @@ async fn transfer(e: &Env, a: &str, d: &str, staff: &str, guild: &str) {
     .await;
     assert_eq!(role(a).await, "leader");
     let audited: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM moderation_actions WHERE action='reassign_owner' AND target_id=$1)",
+        "SELECT EXISTS(SELECT 1 FROM moderation_actions WHERE action='reassign_owner' AND target_id=$1 AND detail->>'previous'='team-4')",
     )
     .bind(guild)
     .fetch_one(&e.app.db)
     .await
     .unwrap();
-    assert!(audited);
+    assert!(audited, "the audit records who was replaced");
     action(e, d, slug, json!({"action":"leave"})).await;
+}
+/// Staff bring back a guild archived for lack of a leader by naming a member, then it's archived
+/// again so the rest of the scenario sees the state it expects.
+async fn revive(e: &Env, staff: &str, guild: &str) {
+    let run = |sql: &'static str| async move {
+        sqlx::query(sql)
+            .bind(guild)
+            .execute(&e.app.db)
+            .await
+            .unwrap();
+    };
+    run("INSERT INTO guild_members(guild_id,user_id) VALUES($1,'team-5')").await;
+    ok(
+        e,
+        staff,
+        "POST",
+        &format!("/api/admin/guilds/{guild}"),
+        json!({"action":"reassign_owner","username":"TeamPerson5","note":"Synthetic rescue"}),
+    )
+    .await;
+    let (status, leader): (String, Option<String>) =
+        sqlx::query_as("SELECT status,leader_id FROM guilds WHERE id=$1")
+            .bind(guild)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        (status.as_str(), leader.as_deref()),
+        ("ACTIVE", Some("team-5"))
+    );
+    let told: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM notifications WHERE user_id='team-5' AND guild_id=$1 AND payload->>'title'='Staff made you the guild leader')")
+        .bind(guild)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert!(told, "the new leader is told");
+    run("UPDATE guilds SET status='ARCHIVED',leader_id=NULL WHERE id=$1").await;
+    run("DELETE FROM guild_members WHERE guild_id=$1 AND user_id='team-5'").await;
 }
 async fn live(e: &Env, id: &str) {
     sqlx::query("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,alert_state,confirmed_live_at) VALUES($1,$1,$1,1,'LIVE','s','v','c',now(),now(),now(),'skipped',now())")
@@ -575,12 +687,14 @@ pub async fn exercise(e: &Env) {
             .to_string()
             .contains("guild_decision")
     );
-    transfer(e, a, &tokens[4], &staff, guilds[0]["id"].as_str().unwrap()).await;
+    let guild0 = guilds[0]["id"].as_str().unwrap();
+    transfer(e, a, &tokens[4], &tokens[5], &staff, guild0).await;
     action(e, a, "test_team_0", json!({"action":"leave"})).await;
     assert_eq!(
         ok(e, a, "GET", "/api/guilds/test_team_0", Value::Null).await["guild"]["status"],
         "ARCHIVED"
     );
+    revive(e, &staff, guild0).await;
 
     // Four streams, accepted invitations, private-to-squad shared messages.
     let squad = ok(e, a, "POST", "/api/me/squads", json!({"mode":"MERGED"})).await["id"]
@@ -1531,6 +1645,9 @@ pub async fn exercise(e: &Env) {
         .0,
         StatusCode::NOT_FOUND
     );
+    // Officer changes need a sign-in from the last 5 minutes, however long the scenario has run.
+    e.sql("UPDATE sessions SET authenticated_at=now() WHERE user_id='team-2'")
+        .await;
     action(
         e,
         c,
@@ -1552,12 +1669,21 @@ pub async fn exercise(e: &Env) {
     e.sql("UPDATE guild_members SET joined_at=now()-interval '31 days' WHERE user_id='team-0' AND guild_id=(SELECT id FROM guilds WHERE slug='test_team_2')").await;
     e.sql("UPDATE users SET created_at=now()-interval '31 days' WHERE id='team-0'")
         .await;
+    // An older officer who can't lead (here, under 18) is skipped, not promoted.
+    e.sql("UPDATE users SET date_of_birth=(now()-interval '16 years')::date,created_at=now()-interval '60 days' WHERE id='team-5'").await;
+    e.sql("INSERT INTO guild_members(guild_id,user_id,officer,joined_at) SELECT id,'team-5',true,now()-interval '60 days' FROM guilds WHERE slug='test_team_2' ON CONFLICT(guild_id,user_id) DO UPDATE SET officer=true,joined_at=EXCLUDED.joined_at").await;
+    // So is one who can lead but fails the transfer bar (here, an account under 30 days old).
+    e.sql("UPDATE users SET created_at=now() WHERE id='team-4'")
+        .await;
+    e.sql("INSERT INTO guild_members(guild_id,user_id,officer,joined_at) SELECT id,'team-4',true,now()-interval '59 days' FROM guilds WHERE slug='test_team_2' ON CONFLICT(guild_id,user_id) DO UPDATE SET officer=true,joined_at=EXCLUDED.joined_at").await;
     e.sql("DELETE FROM users WHERE id='team-2'").await;
     sver::guilds::tick(&e.app).await.unwrap();
     assert_eq!(
         ok(e, a, "GET", "/api/guilds/test_team_2", Value::Null).await["viewer"]["role"],
         "leader"
     );
+    e.sql("UPDATE users SET date_of_birth='1990-01-01' WHERE id='team-5'")
+        .await;
     e.sql("DELETE FROM users WHERE id='team-1'").await;
     sver::guilds::tick(&e.app).await.unwrap();
     assert_eq!(

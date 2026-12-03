@@ -92,7 +92,9 @@ async fn eligible(db: &mut PgConnection, user: &str) -> Res<()> {
 /// keep their guild; they can't receive leadership again until they turn 18.
 const LEADER_MIN_AGE: i32 = 18;
 /// Why `user` can't lead a guild, or None: a verified account in good standing, authenticator
-/// 2FA, and 18 or older. Checked at creation, transfer and succession.
+/// 2FA, and 18 or older. Checked at creation, when a member accepts a transfer and when it
+/// completes, at succession, and on staff reassignment. Never when an offer is made: the
+/// refusal would tell the leader a member's age.
 async fn can_lead(db: &mut PgConnection, user: &str) -> Res<Option<&'static str>> {
     if eligible(db, user).await.is_err() {
         return Ok(Some("A verified account in good standing is required."));
@@ -630,6 +632,17 @@ async fn act(
                             "The leader must transfer leadership or leave.",
                         ));
                     }
+                    // Only the two sides call off a transfer, so an officer can't cancel one by
+                    // removing the member it's offered to.
+                    if me == Some("officer") {
+                        let offered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM guild_transfers WHERE guild_id=$1 AND to_user_id=$2)")
+                            .bind(&g.id).bind(&target.id).fetch_one(&mut *tx).await?;
+                        if offered {
+                            return Err(Fail::denied(
+                                "This member has a pending leadership offer. Only the leader can remove them.",
+                            ));
+                        }
+                    }
                     if target_role.is_some() {
                         depart(&mut tx, &g, &target.id, Some(&user.id)).await?;
                     }
@@ -682,15 +695,11 @@ async fn act(
                     if target_role.is_none() {
                         return Err(Fail::bad("Choose a guild member."));
                     }
-                    // Tenure first, then one message for every personal reason, so a leader
-                    // can't probe a member's age without making a real offer.
+                    // Only reasons the leader can already see (tenure, account age, another
+                    // guild) refuse here. Age, 2FA and standing are checked when the member
+                    // accepts, and the reason goes to them alone, so an offer can't probe age.
                     if let Some(why) = successor(&mut tx, &g, &target.id).await? {
                         return Err(Fail::conflict(why));
-                    }
-                    if can_lead(&mut tx, &target.id).await?.is_some() {
-                        return Err(Fail::denied(
-                            "That member can't lead a guild. Leaders need a verified account in good standing, authenticator 2FA, and to be 18 or older.",
-                        ));
                     }
                     let placed = sqlx::query("INSERT INTO guild_transfers(guild_id,proposed_by,to_user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
                         .bind(&g.id).bind(&user.id).bind(&target.id).execute(&mut *tx).await?.rows_affected();
@@ -766,13 +775,27 @@ async fn depart(db: &mut PgConnection, g: &Guild, user: &str, actor: Option<&str
         .execute(&mut *db)
         .await?;
     event(db, &g.id, actor, Some(user), "left").await?;
-    sqlx::query(
-        "DELETE FROM guild_transfers WHERE guild_id=$1 AND (proposed_by=$2 OR to_user_id=$2)",
-    )
-    .bind(&g.id)
-    .bind(user)
-    .execute(&mut *db)
-    .await?;
+    let dropped: Option<(String, String)> = sqlx::query_as("DELETE FROM guild_transfers WHERE guild_id=$1 AND (proposed_by=$2 OR to_user_id=$2) RETURNING proposed_by,to_user_id")
+        .bind(&g.id).bind(user).fetch_optional(&mut *db).await?;
+    if let Some((by, to)) = dropped {
+        event(db, &g.id, actor, Some(&to), "transfer_cancelled").await?;
+        // Both sides hear about it, except whoever did it.
+        for (recipient, other) in [(&by, &to), (&to, &by)] {
+            if actor == Some(recipient.as_str()) {
+                continue;
+            }
+            notify(
+                db,
+                g,
+                recipient,
+                actor.unwrap_or(other),
+                "guild_decision",
+                &format!("transfer:{}", profiles::new_id()),
+                "Leadership transfer cancelled: a member left or was removed from the guild",
+            )
+            .await?;
+        }
+    }
     if g.leader_id.as_deref() == Some(user) {
         succession(db, g).await?;
     }
@@ -842,10 +865,26 @@ pub async fn tick(app: &App) -> Res<()> {
 /// Offers lapse after 7 days unanswered; accepted ones complete after the 7-day cooling-off
 /// only if the leader is unchanged and the new leader still passes every check.
 async fn transfers(db: &mut PgConnection) -> Res<()> {
-    let lapsed:Vec<(String,String)>=sqlx::query_as("DELETE FROM guild_transfers WHERE accepted_at IS NULL AND proposed_at<=now()-interval '7 days' RETURNING guild_id,to_user_id")
+    let lapsed:Vec<(String,String,String)>=sqlx::query_as("DELETE FROM guild_transfers WHERE accepted_at IS NULL AND proposed_at<=now()-interval '7 days' RETURNING guild_id,proposed_by,to_user_id")
         .fetch_all(&mut *db).await?;
-    for (guild, to) in lapsed {
+    for (guild, by, to) in lapsed {
         event(db, &guild, None, Some(&to), "transfer_expired").await?;
+        let g: Guild = sqlx::query_as("SELECT * FROM guilds WHERE id=$1")
+            .bind(&guild)
+            .fetch_one(&mut *db)
+            .await?;
+        for (recipient, actor) in [(&by, &to), (&to, &by)] {
+            notify(
+                db,
+                &g,
+                recipient,
+                actor,
+                "guild_decision",
+                &format!("transfer:{}", profiles::new_id()),
+                "Leadership offer lapsed: it wasn't accepted within 7 days",
+            )
+            .await?;
+        }
     }
     let due: Vec<(String, String, String)> = sqlx::query_as(
         "DELETE FROM guild_transfers WHERE completes_at<=now() RETURNING guild_id,proposed_by,to_user_id",

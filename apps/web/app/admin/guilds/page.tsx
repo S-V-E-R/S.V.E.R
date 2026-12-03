@@ -15,6 +15,11 @@ export default function GuildReview() {
   async function act(event: FormEvent<HTMLFormElement>, guild: Item) {
     event.preventDefault(); const data = new FormData(event.currentTarget), action = data.get("action");
     if ((action === "disband" || action === "reset") && !window.confirm(`${action === "disband" ? "Disband" : "Reset branding for"} ${guild.name}?`)) return;
+    if (action === "reassign_owner") {
+      const name = String(data.get("username") ?? "").trim();
+      if (!name) { setNotice("Enter the member who should lead the guild."); return; }
+      if (!window.confirm(`Make ${name} the leader of ${guild.name}?${guild.status === "ARCHIVED" ? " This makes the guild active again." : ""} Any pending leadership transfer is cancelled.`)) return;
+    }
     setBusy(true); const r = await send("POST", `/api/admin/guilds/${guild.id}`, { action, note: data.get("note"), ...(action === "rename" ? { branding: { name: data.get("name"), slug: data.get("slug"), tag: data.get("tag") } } : {}), ...(action === "reassign_owner" ? { username: data.get("username") } : {}) });
     setNotice(r.ok ? "Action recorded." : r.error); if (r.ok) await load(); setBusy(false);
   }

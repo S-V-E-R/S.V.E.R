@@ -61,7 +61,7 @@ Defaults: **S** in-site, **P** push, **E** email. **Required** means always on f
 | Factions | War council vote is open; switching window is open | Members | S |
 | Guilds | New application | Guild leaders and officers | S + P |
 | Guilds | Your application was accepted or declined; you were invited | Applicant or invitee | S + P |
-| Guilds | Leadership offered, accepted, cancelled, completed or stopped (same preference as guild decisions) | Leader and the member offered it | S + P |
+| Guilds | Leadership offered, accepted, cancelled (including when one side leaves or is removed), lapsed, completed or stopped, or reassigned by staff (same preference as guild decisions) | Leader and the member offered it, except whoever acted; for staff reassignment, the old and new leader and any member whose offer it cancels | S + P |
 | Direct messages | New message (grouped per conversation) | Recipient | S + P |
 | MAGNet | You're up next, or you're in the spotlight now | Streamer | S + P, plus a Studio toast |
 | Support | New subscriber, gift sub, tribute (grouped) | Streamer | S |
