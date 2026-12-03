@@ -228,6 +228,7 @@ async fn own_topic(app: &App, topic: &str, user: Option<&Person>) -> Res<Option<
 }
 type Notice = (Value, chrono::DateTime<chrono::Utc>);
 /// New in-site notifications for a person since a time, as the notifications list shows them.
+/// The guild clause is `guilds::notify_allowed` in SQL; keep the two in step.
 async fn notifications_since(
     app: &App,
     user: &str,
@@ -237,6 +238,7 @@ async fn notifications_since(
         FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible
         WHERE n.user_id=$1 AND n.site_visible AND n.created_at>$2
         AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1))
+        AND (n.guild_id IS NULL OR (EXISTS(SELECT 1 FROM guilds g WHERE g.id=n.guild_id AND g.status='ACTIVE') AND NOT EXISTS(SELECT 1 FROM guild_mutes m WHERE m.guild_id=n.guild_id AND m.user_id=$1)))
         ORDER BY n.created_at LIMIT 50")
         .bind(user).bind(since).fetch_all(&app.db).await?)
 }

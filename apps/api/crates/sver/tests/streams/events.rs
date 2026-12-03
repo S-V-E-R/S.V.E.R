@@ -307,6 +307,9 @@ pub async fn exercise(e: &Env) {
         ),
         (Some("user:streamer:whispers"), Some("psst"))
     );
+    // A notice from a guild that's no longer active is skipped, as in the notifications list.
+    e.sql("INSERT INTO guilds(id,slug,name,tag,status) VALUES('ev-guild','ev_guild','Ev Guild','EVG','ARCHIVED')").await;
+    e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload,guild_id) VALUES('ev-guild-note','stream-owner','guild_decision','stream-owner','ev-guild-note',jsonb_build_object('title','Archived','body','Ev Guild','url','/g/ev_guild'),'ev-guild')").await;
     e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) VALUES('ev-note','stream-owner','sub_ending','stream-owner','ev-note',jsonb_build_object('title','Hi','body','There','url','/'))").await;
     // Notifications are polled every 5 seconds; next_json waits 5 more.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -318,7 +321,9 @@ pub async fn exercise(e: &Env) {
         ),
         (Some("user:streamer:notifications"), Some("Hi"))
     );
-    e.sql("DELETE FROM notifications WHERE id='ev-note'").await;
+    e.sql("DELETE FROM notifications WHERE id IN ('ev-note','ev-guild-note')")
+        .await;
+    e.sql("DELETE FROM guilds WHERE id='ev-guild'").await;
 
     // Stream details are a public update event.
     let settings = e.mine().await["settings"].clone();

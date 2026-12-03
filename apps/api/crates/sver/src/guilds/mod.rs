@@ -96,8 +96,12 @@ const LEADER_MIN_AGE: i32 = 18;
 /// completes, at succession, and on staff reassignment. Never when an offer is made: the
 /// refusal would tell the leader a member's age.
 async fn can_lead(db: &mut PgConnection, user: &str) -> Res<Option<&'static str>> {
-    if eligible(db, user).await.is_err() {
-        return Ok(Some("A verified account in good standing is required."));
+    // Only the refusal is an answer; a database error stays an error.
+    match eligible(db, user).await {
+        Err(e) if e.status == axum::http::StatusCode::FORBIDDEN => {
+            return Ok(Some("A verified account in good standing is required."));
+        }
+        other => other?,
     }
     let (mfa, age): (bool, Option<i32>) = sqlx::query_as(
         "SELECT mfa_enabled,date_part('year',age(date_of_birth))::int FROM users WHERE id=$1",

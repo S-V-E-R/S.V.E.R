@@ -282,6 +282,16 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
         "{notices}"
     );
     action(e, a, slug, offer(code(e, "team-0").await)).await;
+    // A block between them doesn't keep the accept from the leader: it's their cue to cancel.
+    let accepted = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications WHERE user_id='team-0' AND payload->>'title' LIKE 'Leadership offer accepted%'")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    let before = accepted().await;
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('team-4','team-0')")
+        .await;
     action(
         e,
         d,
@@ -289,6 +299,13 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
         json!({"action":"accept_transfer","code":code(e, "team-4").await}),
     )
     .await;
+    e.sql("DELETE FROM user_blocks WHERE blocker_id='team-4' AND blocked_id='team-0'")
+        .await;
+    assert_eq!(
+        accepted().await,
+        before + 1,
+        "the leader hears despite a block"
+    );
     sver::guilds::tick(&e.app).await.unwrap();
     assert_eq!(
         role(a).await,
