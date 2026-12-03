@@ -64,6 +64,17 @@ pub async fn remove(db: &mut PgConnection, id: &str, emblem: bool) -> Res<Value>
             .fetch_optional(&mut *db)
             .await?
             .ok_or_else(Fail::missing)?;
+        // A pending transfer ends with the guild, so it can't resume if staff restore it. No
+        // notice: notices from a guild that isn't active are hidden anyway.
+        let offered: Option<String> = sqlx::query_scalar(
+            "DELETE FROM guild_transfers WHERE guild_id=$1 RETURNING to_user_id",
+        )
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?;
+        if let Some(to) = &offered {
+            event(db, id, None, Some(to), "transfer_cancelled").await?;
+        }
         sqlx::query(
             "UPDATE guilds SET status='REMOVED',verified=false,revision=revision+1 WHERE id=$1",
         )
@@ -180,6 +191,7 @@ pub(super) async fn action(
     }
     let mut subject: Option<String> = None;
     let mut previous: Option<String> = None;
+    let mut self_review = false;
     match input.action.as_str() {
         "verify" | "decline_verification" => {
             let changed=sqlx::query("UPDATE guild_verification SET status=$2,note=$3 WHERE guild_id=$1 AND status='OPEN'").bind(&id).bind(if input.action=="verify"{"APPROVED"}else{"DECLINED"}).bind(&note).execute(&mut *tx).await?.rows_affected();
@@ -266,6 +278,17 @@ pub(super) async fn action(
             if g.leader_id.as_deref() == Some(target.id.as_str()) {
                 return Err(Fail::bad("That account already leads this guild."));
             }
+            // Two-person rule, as for other staff actions on yourself: another admin hands you a
+            // guild if one exists; otherwise the audit records it as a self-review.
+            if target.id == staff.id {
+                let other: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM staff_roles r JOIN users u ON u.id=r.user_id WHERE r.role='admin' AND u.mfa_enabled AND u.deleted_at IS NULL AND u.id<>$1)").bind(&staff.id).fetch_one(&mut *tx).await?;
+                if other {
+                    return Err(Fail::denied(
+                        "Another admin must make you a guild's leader.",
+                    ));
+                }
+                self_review = true;
+            }
             if role(&mut tx, &g, &target.id).await?.is_none() {
                 return Err(Fail::bad("Choose a member of this guild."));
             }
@@ -322,12 +345,13 @@ pub(super) async fn action(
                     "Leadership transfer cancelled: staff reassigned the guild",
                 ),
             ] {
-                if let Some(who) = who {
+                // Not the staff member who did it (system notices skip the actor check).
+                if let Some(who) = who.filter(|w| *w != staff.id) {
                     notify(
                         &mut tx,
                         &g,
                         who,
-                        &staff.id,
+                        None,
                         "guild_decision",
                         &format!("transfer:{}", profiles::new_id()),
                         title,
@@ -349,7 +373,7 @@ pub(super) async fn action(
         &[],
         &note,
         json!({"subject": subject, "previous": previous}),
-        false,
+        self_review,
     )
     .await?;
     event(

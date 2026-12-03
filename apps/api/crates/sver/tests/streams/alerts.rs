@@ -562,7 +562,7 @@ async fn expo_delivery(e: &Env, live_token: &str) {
     sver::alerts::community(
         &mut db,
         "al-i",
-        "al-h",
+        Some("al-h"),
         "dm",
         "expo-off",
         None,
@@ -590,7 +590,7 @@ async fn expo_delivery(e: &Env, live_token: &str) {
     sver::alerts::community(
         &mut db,
         "al-i",
-        "al-h",
+        Some("al-h"),
         "dm",
         "expo-on",
         None,
@@ -726,7 +726,7 @@ async fn expo_delivery(e: &Env, live_token: &str) {
         sver::alerts::community(
             &mut db,
             "al-i",
-            "al-h",
+            Some("al-h"),
             "dm",
             key,
             None,

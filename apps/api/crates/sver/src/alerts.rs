@@ -27,12 +27,14 @@ pub const COMMUNITY_TYPES: [&str; 6] = [
 ];
 /// A durable community event. Its stable key also deduplicates push work on retries. A direct
 /// message's key is its conversation: a notice the recipient already read comes back as new (and
-/// pushes again); an unread one stays a single notice.
+/// pushes again); an unread one stays a single notice. No actor means a system notice (nobody
+/// did it just now): it's filed under the recipient, so the read-time check that hides notices
+/// from banned, deleted or internal accounts can't hide it.
 #[allow(clippy::too_many_arguments)]
 pub async fn community(
     db: &mut sqlx::PgConnection,
     recipient: &str,
-    actor: &str,
+    actor: Option<&str>,
     kind: &str,
     key: &str,
     guild: Option<&str>,
@@ -41,9 +43,12 @@ pub async fn community(
     if !COMMUNITY_TYPES.contains(&kind) {
         return Err(Fail::internal());
     }
-    if recipient == actor || profiles::blocked_between(db, recipient, actor).await? {
+    if let Some(actor) = actor
+        && (recipient == actor || profiles::blocked_between(db, recipient, actor).await?)
+    {
         return Ok(());
     }
+    let actor = actor.unwrap_or(recipient);
     if profiles::channel_user_by_id(db, recipient)
         .await?
         .is_none_or(|u| !u.eligible)

@@ -27,7 +27,7 @@ The goal is fewer, better notifications. Each one should be something the person
 
 ## Rules every notification follows
 
-- **No notification from someone you've blocked**, or from a channel or guild you've muted.
+- **No notification from someone you've blocked**, or from a channel or guild you've muted. System notices that nobody caused just then (a guild leadership transfer lapsing, completing or stopping) still arrive; see [GUILDS.md](GUILDS.md).
 - **Grouping:** related notifications merge into one ("Ana and 11 others followed you", "6 clips are waiting for approval") instead of stacking up. A group updates in place and becomes unread again when something new joins it.
 - **Limits:** a cap on push messages per person per hour and per day. Above the cap, they wait for the next summary. Exact caps live in the private tuning config.
   - Go-live alerts keep their existing limit: one per channel every 6 hours.

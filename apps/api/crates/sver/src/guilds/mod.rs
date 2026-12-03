@@ -107,7 +107,9 @@ async fn can_lead(db: &mut PgConnection, user: &str) -> Res<Option<&'static str>
     .await?;
     Ok(if !mfa {
         Some("Leading a guild requires authenticator 2FA.")
-    } else if age.is_none_or(|a| a < LEADER_MIN_AGE) {
+    } else if age.is_none() {
+        Some("Guild leaders must be 18 or older, and this account has no date of birth on file.")
+    } else if age.is_some_and(|a| a < LEADER_MIN_AGE) {
         Some("Guild leaders must be 18 or older.")
     } else {
         None
@@ -398,7 +400,7 @@ async fn act(
                     &mut tx,
                     &g,
                     &recipient,
-                    &user.id,
+                    Some(&user.id),
                     "guild_application",
                     &id,
                     "New guild application",
@@ -481,7 +483,7 @@ async fn act(
                 &mut tx,
                 &g,
                 &by,
-                &user.id,
+                Some(&user.id),
                 "guild_decision",
                 &format!("transfer:{}", profiles::new_id()),
                 "Leadership offer accepted: it completes in 7 days unless cancelled",
@@ -507,7 +509,7 @@ async fn act(
                 &mut tx,
                 &g,
                 &other,
-                &user.id,
+                Some(&user.id),
                 "guild_decision",
                 &format!("transfer:{}", profiles::new_id()),
                 "Leadership transfer cancelled",
@@ -579,7 +581,7 @@ async fn act(
                         &mut tx,
                         &g,
                         &target.id,
-                        &user.id,
+                        Some(&user.id),
                         "guild_invite",
                         &profiles::new_id(),
                         "Invitation to apply",
@@ -615,7 +617,7 @@ async fn act(
                         &mut tx,
                         &g,
                         &target.id,
-                        &user.id,
+                        Some(&user.id),
                         "guild_decision",
                         &id,
                         if input.action == "accept" {
@@ -712,7 +714,7 @@ async fn act(
                         &mut tx,
                         &g,
                         &target.id,
-                        &user.id,
+                        Some(&user.id),
                         "guild_decision",
                         &format!("transfer:{}", profiles::new_id()),
                         "You've been offered guild leadership",
@@ -739,11 +741,13 @@ async fn act(
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }
+/// `actor` None: a system notice (the tick, or staff), shown even if the other side has since
+/// been banned or deleted.
 async fn notify(
     db: &mut PgConnection,
     g: &Guild,
     recipient: &str,
-    actor: &str,
+    actor: Option<&str>,
     kind: &str,
     key: &str,
     title: &str,
@@ -780,15 +784,12 @@ async fn depart(db: &mut PgConnection, g: &Guild, user: &str, actor: Option<&str
     if let Some((by, to)) = dropped {
         event(db, &g.id, actor, Some(&to), "transfer_cancelled").await?;
         // Both sides hear about it, except whoever did it.
-        for (recipient, other) in [(&by, &to), (&to, &by)] {
-            if actor == Some(recipient.as_str()) {
-                continue;
-            }
+        for recipient in [&by, &to] {
             notify(
                 db,
                 g,
                 recipient,
-                actor.unwrap_or(other),
+                actor,
                 "guild_decision",
                 &format!("transfer:{}", profiles::new_id()),
                 "Leadership transfer cancelled: a member left or was removed from the guild",
@@ -873,12 +874,12 @@ async fn transfers(db: &mut PgConnection) -> Res<()> {
             .bind(&guild)
             .fetch_one(&mut *db)
             .await?;
-        for (recipient, actor) in [(&by, &to), (&to, &by)] {
+        for recipient in [&by, &to] {
             notify(
                 db,
                 &g,
                 recipient,
-                actor,
+                None,
                 "guild_decision",
                 &format!("transfer:{}", profiles::new_id()),
                 "Leadership offer lapsed: it wasn't accepted within 7 days",
@@ -929,12 +930,12 @@ async fn transfers(db: &mut PgConnection) -> Res<()> {
         } else {
             "Guild leadership transfer stopped: a check no longer passed"
         };
-        for (recipient, actor) in [(&by, &to), (&to, &by)] {
+        for recipient in [&by, &to] {
             notify(
                 db,
                 &g,
                 recipient,
-                actor,
+                None,
                 "guild_decision",
                 &format!("transfer:{}", profiles::new_id()),
                 title,
