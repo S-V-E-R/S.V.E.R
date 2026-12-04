@@ -870,7 +870,8 @@ pub async fn tick(app: &App) -> Res<()> {
                         u.deleted_at
                             .is_some_and(|at| at + chrono::Duration::days(14) <= chrono::Utc::now())
                     })
-                    || crate::bans::active(&mut tx, id).await?
+                    // A shorter ban leaves them leader; the guild waits it out.
+                    || crate::bans::long(&mut tx, id).await?
             }
         };
         if absent {
