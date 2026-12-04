@@ -8,7 +8,10 @@
 .site-document{line-height:1.5;overflow-wrap:anywhere}
 .info-page .site-document{max-width:84ch}
 .site-updated{font:600 13px/1.5 var(--font-label),sans-serif;color:var(--ink-dim);margin:24px 0;letter-spacing:.05em}
-.site-document section{margin-top:48px;scroll-margin-top:24px}
+.site-document section{margin-top:48px}
+/* ponytail: fixed clearance for the sticky topbar (88px, wraps to ~175px under 960px); measure it in JS if the topbar grows. */
+.site-document [id]{scroll-margin-top:112px}
+@media(max-width:959px){.site-document [id]{scroll-margin-top:200px}}
 .site-document h2{display:flex;align-items:baseline;gap:16px;font:800 23px/1.4 var(--font-heading),serif;color:var(--accent-light);margin:0 0 16px}
 .site-document h2::before{content:"";order:1;align-self:center;width:8px;height:8px;flex:none;background:var(--accent);transform:rotate(45deg)}
 .site-document h2::after{content:"";order:2;align-self:center;min-width:16px;flex:1;border-top:1px solid var(--line)}

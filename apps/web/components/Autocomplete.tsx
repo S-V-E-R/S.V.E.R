@@ -34,6 +34,7 @@ export function Autocomplete({ label, value, options, onChange, onPick, disabled
         onChange={event => { onChange(event.target.value); setOpen(true); setActive(null); }} onFocus={() => setOpen(true)} onBlur={() => setOpen(false)} onKeyDown={key} />
     </label>
     {expanded && <ul id={`${id}-list`} role="listbox" aria-label={`${label} suggestions`} className="part-options">
+      {/* eslint-disable-next-line jsx-a11y/click-events-have-key-events -- the combobox input handles the keys (aria-activedescendant); options never take focus */}
       {options.map((option, i) => <li id={`${id}-${i}`} key={option.value} role="option" aria-selected={i === index}
         onMouseDown={event => event.preventDefault()} onClick={() => choose(option)} onMouseEnter={() => setActive(option.value)}>{option.label}</li>)}
     </ul>}

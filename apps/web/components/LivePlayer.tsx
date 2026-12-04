@@ -338,6 +338,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   // The frame (the video and what is drawn over it) is separate from the details under it, so
   // the phone watch page can pin the frame while the rest scrolls (styles/discovery.css).
   return <div className="live-shell"><div className={`live-player${focused ? " focused" : ""}${adOn ? " ad-on" : ""}`}>
+    {/* eslint-disable-next-line jsx-a11y/media-has-caption -- captions ride in the stream (CEA-608) and show through CaptionOverlay; there is no caption file to attach */}
     {rewind ? <RecordedPlayer id={rewind} autoPlay /> : <video ref={video} controls playsInline muted={muted} onVolumeChange={event => { if (!event.currentTarget.muted) { setAutoMuted(false); onUnmute?.(); } }} onPause={() => setPaused(true)} onPlay={() => setPaused(false)} aria-label={`${live.title}, live`} />}
     {!rewind && <PlayerEffects username={username} video={video} transport={transport} />}
     {!rewind && status && <p className="player-status" role="status">{status}</p>}

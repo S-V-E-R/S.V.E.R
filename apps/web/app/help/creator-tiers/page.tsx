@@ -13,6 +13,7 @@ export const metadata: Metadata = {
 export default function CreatorTiersPage() {
   return <SitePage path="/help/creator-tiers" title="Creator tiers and payouts" intro="Scout, Trailblazer, Pioneer and Pathfinder: what each tier pays, what it takes to reach it, and how the money reaches you." wide>
     <CreatorTierTable />
+    <p>Save what you want to keep as Highlights (permanent) or download the MP4 from <Link href="/studio/videos">Creator Studio → Videos &amp; clips</Link> before the VOD expires.</p>
     <section>
       <h2>How tiers work</h2>
       <ul>
