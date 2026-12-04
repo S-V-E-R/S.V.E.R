@@ -239,6 +239,16 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
     let page = ok(e, d, "GET", &format!("/api/guilds/{slug}"), Value::Null).await;
     assert_eq!(page["viewer"]["transfer"]["mine"], true);
     action(e, d, slug, json!({"action":"cancel_transfer"})).await;
+    // A decline holds off a re-offer to that member for 7 days.
+    let (s, v) = post(a, offer(code(e, "team-0").await)).await;
+    assert_eq!(
+        s,
+        StatusCode::CONFLICT,
+        "no re-offer within 7 days of a decline"
+    );
+    assert!(v.to_string().contains("declined leadership"), "{v}");
+    e.sql("UPDATE guild_members SET offer_declined_at=now()-interval '7 days 1 minute' WHERE user_id='team-4'")
+        .await;
     action(e, a, slug, offer(code(e, "team-0").await)).await;
     assert_ne!(
         status(d, json!({"action":"accept_transfer"})).await,
@@ -266,20 +276,71 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
                 .clone()
         }
     };
-    // A check that fails during the cooling-off stops the handover. The leader still sees the
-    // notice although the member is now restricted: it's a system notice, not filed under them.
-    e.sql("INSERT INTO profiles(user_id,display_name,restricted_until) VALUES('team-4','TeamPerson4',now()+interval '1 day') ON CONFLICT (user_id) DO UPDATE SET restricted_until=EXCLUDED.restricted_until")
-        .await;
+    // A check the member fails only for now (a restriction) is retried on later passes, for up to
+    // 7 days after the cooling-off; then the handover stops. The leader still sees the notice
+    // although the member is restricted: it's a system notice, not filed under them.
+    let restrict = |on: bool| {
+        sqlx::query("INSERT INTO profiles(user_id,display_name,restricted_until) VALUES('team-4','TeamPerson4',CASE WHEN $1 THEN now()+interval '1 day' END) ON CONFLICT (user_id) DO UPDATE SET restricted_until=EXCLUDED.restricted_until")
+            .bind(on)
+            .execute(&e.app.db)
+    };
+    let stopped = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications WHERE user_id='team-0' AND payload->>'title' LIKE '%transfer stopped%'")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    let pending = || async {
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM guild_transfers t JOIN guilds g ON g.id=t.guild_id WHERE g.slug='test_team_0')")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    restrict(true).await.unwrap();
     e.sql("UPDATE guild_transfers SET completes_at=now()-interval '1 second'")
         .await;
     sver::guilds::tick(&e.app).await.unwrap();
-    assert_eq!(role(a).await, "leader", "a failed check stops the handover");
-    let notices = ok(e, a, "GET", "/api/me/notifications", Value::Null).await;
-    e.sql("UPDATE profiles SET restricted_until=NULL WHERE user_id='team-4'")
+    assert_eq!(role(a).await, "leader", "a failed check holds the handover");
+    assert!(
+        pending().await && stopped().await == 0,
+        "a temporary failure is retried, with no notice yet"
+    );
+    e.sql("UPDATE guild_transfers SET completes_at=now()-interval '7 days 1 second'")
         .await;
+    sver::guilds::tick(&e.app).await.unwrap();
+    assert_eq!(role(a).await, "leader");
+    assert!(
+        !pending().await,
+        "the retries stop 7 days after the cooling-off"
+    );
+    let notices = ok(e, a, "GET", "/api/me/notifications", Value::Null).await;
     assert!(
         notices.to_string().contains("transfer stopped"),
         "{notices}"
+    );
+    // A permanent failure (here an inactive guild) stops it on the first pass, even with a
+    // temporary one alongside.
+    restrict(false).await.unwrap();
+    action(e, a, slug, offer(code(e, "team-0").await)).await;
+    action(
+        e,
+        d,
+        slug,
+        json!({"action":"accept_transfer","code":code(e, "team-4").await}),
+    )
+    .await;
+    restrict(true).await.unwrap();
+    e.sql("UPDATE guild_transfers SET completes_at=now()-interval '1 second'")
+        .await;
+    e.sql("UPDATE guilds SET status='ARCHIVED' WHERE slug='test_team_0'")
+        .await;
+    sver::guilds::tick(&e.app).await.unwrap();
+    e.sql("UPDATE guilds SET status='ACTIVE' WHERE slug='test_team_0'")
+        .await;
+    restrict(false).await.unwrap();
+    assert!(
+        !pending().await && stopped().await == 2,
+        "a permanent failure isn't retried"
     );
     action(e, a, slug, offer(code(e, "team-0").await)).await;
     // A block between them doesn't keep the accept from the leader: it's their cue to cancel.
@@ -332,6 +393,15 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
         .await;
     e.sql("UPDATE guild_transfers SET completes_at=now()-interval '1 second'")
         .await;
+    // Restricted when it falls due, then not: a later pass completes it.
+    restrict(true).await.unwrap();
+    sver::guilds::tick(&e.app).await.unwrap();
+    assert_eq!(
+        role(a).await,
+        "leader",
+        "held while the member is restricted"
+    );
+    restrict(false).await.unwrap();
     sver::guilds::tick(&e.app).await.unwrap();
     assert_eq!(role(d).await, "leader", "completes after the cooling-off");
     assert_eq!(role(a).await, "officer");
@@ -384,7 +454,10 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
     assert_eq!(reassign("TeamStaff").await, StatusCode::FORBIDDEN);
     e.sql("DELETE FROM staff_roles WHERE user_id='team-staff2'")
         .await;
-    // Staff can hand the guild back; the action is audited.
+    // Staff can hand the guild back; the action is audited. The offer it cancels and the
+    // reassignment show as "Staff" in the guild log, never the staff member's name.
+    e.sql("INSERT INTO guild_transfers(guild_id,proposed_by,to_user_id) SELECT id,'team-4','team-5' FROM guilds WHERE slug='test_team_0'")
+        .await;
     ok(
         e,
         staff,
@@ -394,6 +467,24 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
     )
     .await;
     assert_eq!(role(a).await, "leader");
+    let log =
+        ok(e, a, "GET", &format!("/api/guilds/{slug}"), Value::Null).await["management"]["events"]
+            .clone();
+    let actor = |action: &str| {
+        log.as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["action"] == action)
+            .map(|e| e["actor"].clone())
+    };
+    assert_eq!(actor("reassign_owner"), Some(json!("Staff")), "{log}");
+    assert_eq!(actor("transfer_cancelled"), Some(json!("Staff")), "{log}");
+    assert!(!log.to_string().contains("TeamStaff"), "{log}");
+    assert_eq!(
+        actor("transfer_completed"),
+        Some(Value::Null),
+        "the worker's own events stay unattributed"
+    );
     let audited: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM moderation_actions WHERE action='reassign_owner' AND target_id=$1 AND detail->>'previous'='team-4')",
     )

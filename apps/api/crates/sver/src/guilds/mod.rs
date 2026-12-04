@@ -502,10 +502,15 @@ async fn act(
         }
         "cancel_transfer" => {
             // Either side may call it off until it completes.
-            let row: Option<(String, String)> = sqlx::query_as("DELETE FROM guild_transfers WHERE guild_id=$1 AND (proposed_by=$2 OR to_user_id=$2) RETURNING proposed_by,to_user_id")
+            let row: Option<(String, String, bool)> = sqlx::query_as("DELETE FROM guild_transfers WHERE guild_id=$1 AND (proposed_by=$2 OR to_user_id=$2) RETURNING proposed_by,to_user_id,accepted_at IS NULL")
                 .bind(&g.id).bind(&user.id).fetch_optional(&mut *tx).await?;
-            let (by, to) =
+            let (by, to, offered) =
                 row.ok_or_else(|| Fail::conflict("No leadership transfer is pending."))?;
+            // A decline (the member, before accepting) holds off a re-offer for 7 days.
+            if offered && user.id == to {
+                sqlx::query("UPDATE guild_members SET offer_declined_at=now() WHERE guild_id=$1 AND user_id=$2")
+                    .bind(&g.id).bind(&to).execute(&mut *tx).await?;
+            }
             event(
                 &mut tx,
                 &g.id,
@@ -711,6 +716,13 @@ async fn act(
                     if let Some(why) = successor(&mut tx, &g, &target.id).await? {
                         return Err(Fail::conflict(why));
                     }
+                    let declined: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM guild_members WHERE guild_id=$1 AND user_id=$2 AND offer_declined_at>now()-interval '7 days')")
+                        .bind(&g.id).bind(&target.id).fetch_one(&mut *tx).await?;
+                    if declined {
+                        return Err(Fail::conflict(
+                            "This member declined leadership in the last 7 days. You can offer it again a week after they declined.",
+                        ));
+                    }
                     let placed = sqlx::query("INSERT INTO guild_transfers(guild_id,proposed_by,to_user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
                         .bind(&g.id).bind(&user.id).bind(&target.id).execute(&mut *tx).await?.rows_affected();
                     if placed == 0 {
@@ -889,7 +901,10 @@ pub async fn tick(app: &App) -> Res<()> {
     Ok(())
 }
 /// Offers lapse after 7 days unanswered; accepted ones complete after the 7-day cooling-off
-/// only if the leader is unchanged and the new leader still passes every check.
+/// only if the leader is unchanged and the new leader still passes every check. A check the
+/// member can pass again (a restriction, a 2FA or email reset, a pending deletion) is retried on
+/// later passes for up to 7 more days; a changed leader, an inactive guild or a member who left
+/// stops it at once.
 async fn transfers(db: &mut PgConnection) -> Res<()> {
     let lapsed:Vec<(String,String,String)>=sqlx::query_as("DELETE FROM guild_transfers WHERE accepted_at IS NULL AND proposed_at<=now()-interval '7 days' RETURNING guild_id,proposed_by,to_user_id")
         .fetch_all(&mut *db).await?;
@@ -910,20 +925,28 @@ async fn transfers(db: &mut PgConnection) -> Res<()> {
             .await?;
         }
     }
-    let due: Vec<(String, String, String)> = sqlx::query_as(
-        "DELETE FROM guild_transfers WHERE completes_at<=now() RETURNING guild_id,proposed_by,to_user_id",
+    let due: Vec<(String, String, String, bool)> = sqlx::query_as(
+        "SELECT guild_id,proposed_by,to_user_id,completes_at<=now()-interval '7 days' FROM guild_transfers WHERE completes_at<=now() ORDER BY completes_at,guild_id",
     )
     .fetch_all(&mut *db)
     .await?;
-    for (guild, by, to) in due {
+    for (guild, by, to, last) in due {
         let g: Guild = sqlx::query_as("SELECT * FROM guilds WHERE id=$1")
             .bind(&guild)
             .fetch_one(&mut *db)
             .await?;
-        let ok = g.status == "ACTIVE"
-            && g.leader_id.as_deref() == Some(by.as_str())
-            && can_lead(db, &to).await?.is_none()
-            && successor(db, &g, &to).await?.is_none();
+        let gone = g.status != "ACTIVE"
+            || g.leader_id.as_deref() != Some(by.as_str())
+            || role(db, &g, &to).await?.is_none();
+        let ok =
+            !gone && can_lead(db, &to).await?.is_none() && successor(db, &g, &to).await?.is_none();
+        if !ok && !gone && !last {
+            continue;
+        }
+        sqlx::query("DELETE FROM guild_transfers WHERE guild_id=$1")
+            .bind(&guild)
+            .execute(&mut *db)
+            .await?;
         if ok {
             sqlx::query("UPDATE guild_members SET officer=true WHERE guild_id=$1 AND user_id=$2")
                 .bind(&guild)
