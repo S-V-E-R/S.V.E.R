@@ -312,11 +312,42 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
         "leader",
         "nothing changes during the cooling-off"
     );
+    // Even with no officers, the leader can't leave (archiving the guild) during the cooling-off.
+    let team4_officer = |on: bool| {
+        sqlx::query("UPDATE guild_members m SET officer=$1 FROM guilds g WHERE g.id=m.guild_id AND g.slug='test_team_0' AND m.user_id='team-4'")
+            .bind(on)
+            .execute(&e.app.db)
+    };
+    team4_officer(false).await.unwrap();
+    let (s, v) = post(a, json!({"action":"leave"})).await;
+    team4_officer(true).await.unwrap();
+    assert_eq!(s, StatusCode::CONFLICT);
+    assert!(v.to_string().contains("transfer is completing"), "{v}");
+    // A guild mute and the notice preference don't hide the handover, and the verified mark
+    // doesn't pass to a leader staff never vetted.
+    action(e, a, slug, json!({"action":"mute"})).await;
+    e.sql("INSERT INTO notification_type_settings(user_id,kind,site,push) VALUES('team-0','guild_decision',false,false)")
+        .await;
+    e.sql("UPDATE guilds SET verified=true WHERE slug='test_team_0'")
+        .await;
     e.sql("UPDATE guild_transfers SET completes_at=now()-interval '1 second'")
         .await;
     sver::guilds::tick(&e.app).await.unwrap();
     assert_eq!(role(d).await, "leader", "completes after the cooling-off");
     assert_eq!(role(a).await, "officer");
+    let notices = ok(e, a, "GET", "/api/me/notifications", Value::Null).await;
+    action(e, a, slug, json!({"action":"unmute"})).await;
+    e.sql("DELETE FROM notification_type_settings WHERE user_id='team-0'")
+        .await;
+    assert!(
+        notices.to_string().contains("Guild leadership transferred"),
+        "{notices}"
+    );
+    let verified: bool = sqlx::query_scalar("SELECT verified FROM guilds WHERE slug='test_team_0'")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert!(!verified, "a new leader clears the verified mark");
     // Appointing officers (possible successors) needs a fresh sign-in.
     e.sql("UPDATE sessions SET authenticated_at=now()-interval '1 hour' WHERE user_id='team-4'")
         .await;
@@ -425,6 +456,7 @@ async fn revive(e: &Env, staff: &str, guild: &str) {
         .execute(&e.app.db)
         .await
         .unwrap();
+    run("UPDATE guilds SET verified=true WHERE id=$1").await;
     ok(
         e,
         staff,
@@ -433,17 +465,19 @@ async fn revive(e: &Env, staff: &str, guild: &str) {
         json!({"action":"reassign_owner","username":"TeamPerson5","note":"Synthetic rescue"}),
     )
     .await;
-    let (status, leader): (String, Option<String>) =
-        sqlx::query_as("SELECT status,leader_id FROM guilds WHERE id=$1")
+    let (status, leader, verified): (String, Option<String>, bool) =
+        sqlx::query_as("SELECT status,leader_id,verified FROM guilds WHERE id=$1")
             .bind(guild)
             .fetch_one(&e.app.db)
             .await
             .unwrap();
     assert_eq!(
-        (status.as_str(), leader.as_deref()),
-        ("ACTIVE", Some("team-5"))
+        (status.as_str(), leader.as_deref(), verified),
+        ("ACTIVE", Some("team-5"), false),
+        "revived under the new leader, without the verified mark"
     );
-    let told: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM notifications WHERE user_id='team-5' AND guild_id=$1 AND payload->>'title'='Staff made you the guild leader')")
+    // Filed with no guild, so a guild mute can't hide it.
+    let told: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM notifications WHERE user_id='team-5' AND guild_id IS NULL AND payload->>'body'=(SELECT name FROM guilds WHERE id=$1) AND payload->>'title'='Staff made you the guild leader')")
         .bind(guild)
         .fetch_one(&e.app.db)
         .await
@@ -841,8 +875,8 @@ pub async fn exercise(e: &Env) {
     );
     let guild0 = guilds[0]["id"].as_str().unwrap();
     transfer(e, a, &tokens[4], &tokens[5], &staff, guild0).await;
-    // The last leader leaves with an offer pending: the offer goes, and the member's notice is
-    // written before the guild archives (then hidden with the guild's other notices).
+    // The last leader leaves with an offer pending: the offer goes, and the member still sees the
+    // notice after the guild archives (leadership notices are filed without the guild).
     e.sql("INSERT INTO guild_members(guild_id,user_id,joined_at) SELECT id,'team-5',now()-interval '31 days' FROM guilds WHERE slug='test_team_0'")
         .await;
     e.sql("UPDATE sessions SET authenticated_at=now() WHERE user_id='team-0'")
@@ -864,11 +898,11 @@ pub async fn exercise(e: &Env) {
     action(e, a, "test_team_0", json!({"action":"leave"})).await;
     assert_eq!(cancelled().await, before + 1);
     assert!(
-        !ok(e, &tokens[5], "GET", "/api/me/notifications", Value::Null)
+        ok(e, &tokens[5], "GET", "/api/me/notifications", Value::Null)
             .await
             .to_string()
             .contains("Leadership transfer cancelled"),
-        "an archived guild's notices are hidden"
+        "a leadership notice survives the guild archiving"
     );
     let pending: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM guild_transfers WHERE guild_id=$1)")

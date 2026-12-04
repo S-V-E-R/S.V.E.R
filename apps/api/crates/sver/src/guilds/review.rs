@@ -310,7 +310,7 @@ pub(super) async fn action(
                 .execute(&mut *tx)
                 .await?;
             sqlx::query(
-                "UPDATE guilds SET leader_id=$2,status='ACTIVE',revision=revision+1 WHERE id=$1",
+                "UPDATE guilds SET leader_id=$2,status='ACTIVE',verified=false,revision=revision+1 WHERE id=$1",
             )
             .bind(&id)
             .bind(&target.id)
@@ -347,16 +347,7 @@ pub(super) async fn action(
             ] {
                 // Not the staff member who did it (system notices skip the actor check).
                 if let Some(who) = who.filter(|w| *w != staff.id) {
-                    notify(
-                        &mut tx,
-                        &g,
-                        who,
-                        None,
-                        "guild_decision",
-                        &format!("transfer:{}", profiles::new_id()),
-                        title,
-                    )
-                    .await?;
+                    notify_leadership(&mut tx, &g, who, None, title).await?;
                 }
             }
             previous = g.leader_id.clone();
