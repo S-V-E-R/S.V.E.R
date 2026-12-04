@@ -254,7 +254,32 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
     );
     let page = ok(e, d, "GET", &format!("/api/guilds/{slug}"), Value::Null).await;
     assert_eq!(page["viewer"]["transfer"]["mine"], true);
+    // Email goes only to a verified address: the leader's isn't, so the cancel notice is
+    // in-site and push only.
+    let cancelled = || mails(e, "team-0", "Leadership transfer cancelled");
+    let before = cancelled().await.len();
+    let notices = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications WHERE user_id='team-0' AND payload->>'title'='Leadership transfer cancelled'")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    let filed = notices().await;
+    e.sql("UPDATE users SET email_verified=false WHERE id='team-0'")
+        .await;
     action(e, d, slug, json!({"action":"cancel_transfer"})).await;
+    e.sql("UPDATE users SET email_verified=true WHERE id='team-0'")
+        .await;
+    assert_eq!(
+        cancelled().await.len(),
+        before,
+        "no email to an unverified address"
+    );
+    assert_eq!(
+        notices().await,
+        filed + 1,
+        "the notice itself still arrives"
+    );
     // Each offer is its own email, so a re-offer after a cancel isn't folded into the first.
     let offered = mails(e, "team-4", "You've been offered guild leadership")
         .await
@@ -360,12 +385,7 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
         .await;
     e.sql("UPDATE guild_transfers SET completes_at=now()-interval '1 second'")
         .await;
-    // Email goes only to a verified address.
-    e.sql("UPDATE users SET email_verified=false WHERE id='team-4'")
-        .await;
     sver::guilds::tick(&e.app).await.unwrap();
-    e.sql("UPDATE users SET email_verified=true WHERE id='team-4'")
-        .await;
     assert_eq!(role(d).await, "leader", "completes after the cooling-off");
     let handover = mails(e, "team-0", "Guild leadership transferred").await;
     assert_eq!(
@@ -379,12 +399,6 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
             .as_str()
             .unwrap()
             .contains("/g/test_team_0")
-    );
-    assert!(
-        mails(e, "team-4", "Guild leadership transferred")
-            .await
-            .is_empty(),
-        "no email to an unverified address"
     );
     assert_eq!(role(a).await, "officer");
     let notices = ok(e, a, "GET", "/api/me/notifications", Value::Null).await;
