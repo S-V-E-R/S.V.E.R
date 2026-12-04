@@ -1,6 +1,6 @@
 # Load test plan
 
-Specified October 4, 2026. This plan sets the capacity numbers the specs left open. It runs in Live streams phase 5, "Staged deployment and live acceptance" ([LIVE_STREAMS.md](LIVE_STREAMS.md)). Automatic switching between delivery paths stays off until it passes, and Multistream doesn't ship until the restream budget is set.
+Specified October 4, 2026. This plan sets the capacity numbers the specs left open. It runs in Live streams phase 5, "Staged deployment and live acceptance" ([LIVE_STREAMS.md](LIVE_STREAMS.md)). The WebRTC runs on October 8 and 16, 2026 set the direct viewer budgets, so automatic switching between delivery paths is live ([receipt](webrtc-capacity.json)). Multistream shipped with the `RESTREAM_MAX` guardrail ([LINKED_CHAT.md](LINKED_CHAT.md)). Scenario 1 ran without latency under load, and scenario 8 ran. Scenarios 2 to 7 have not run yet, so the restream budget is calculated rather than measured.
 
 The repo is public, so this doc describes the method only. Measured numbers, server details and the resulting limits go into the private tuning config and the private operations notes. Only sanitized aggregate receipts (no hostnames or addresses) are committed, like the existing media proof receipt.
 

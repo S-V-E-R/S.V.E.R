@@ -66,6 +66,7 @@ export function AdFrame({ ad, className = "", muted = true, onEnd }: { ad: Serve
   return <aside ref={box} className={`ad ${className}`} aria-label={`Ad from ${ad.advertiser ?? "an advertiser"}`}>
     <span className="ad-label">Ad{ad.advertiser ? ` · ${ad.advertiser}` : ""}</span>
     {ad.kind === "video"
+      // eslint-disable-next-line jsx-a11y/media-has-caption -- video ads have no caption files yet
       ? <video ref={media} src={ad.src} poster={ad.poster} autoPlay playsInline muted={muted} onEnded={onEnd} aria-label={ad.title} />
       : <img src={ad.src} alt={ad.title} />}
     <a className="button small ad-link" href={ad.click} target="_blank" rel="sponsored noopener">{ad.title}</a>

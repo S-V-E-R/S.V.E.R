@@ -3,7 +3,8 @@ import type { Metadata } from "next";
 export const ORIGIN = "https://sver.tv";
 export const SITE_NAME = "S.V.E.R";
 export const SITE_DESCRIPTION = "A live streaming platform built on community. Choose your faction, grow with your people, and get discovered: every live stream gets a fair turn.";
-export const DEFAULT_IMAGE = `${ORIGIN}/icons/icon-512.png`;
+// 1200x630, rendered once from the no-channel branch of app/[username]/opengraph-image/route.tsx.
+export const DEFAULT_IMAGE = `${ORIGIN}/icons/og-default.png`;
 
 /** Paths crawlers should not index. A trailing slash is a prefix. A trailing $ is exact. */
 export const ROBOTS_DISALLOW = [
@@ -48,12 +49,13 @@ export const PRIVATE: Metadata = { robots: { index: false, follow: false } };
 export function publicMeta(title: string, description: string, path: string, image?: string): Metadata {
   const url = path === "/" ? ORIGIN : `${ORIGIN}${path}`;
   const picture = image ?? DEFAULT_IMAGE;
+  const ogImage = image ? { url: image, alt: title } : { url: DEFAULT_IMAGE, width: 1200, height: 630, alt: "S.V.E.R: Find your people. Forge your legacy." };
   return {
     title,
     description,
     alternates: { canonical: url },
-    openGraph: { title, description, url, siteName: SITE_NAME, type: "website", images: [{ url: picture, alt: title }] },
-    twitter: { card: image ? "summary_large_image" : "summary", title, description, images: [picture] },
+    openGraph: { title, description, url, siteName: SITE_NAME, type: "website", images: [ogImage] },
+    twitter: { card: "summary_large_image", title, description, images: [picture] },
   };
 }
 

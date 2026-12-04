@@ -8,7 +8,7 @@ export default function manifest(): MetadataRoute.Manifest {
     short_name: "S.V.E.R",
     description: "Join the warfront. Choose your faction. Stream with purpose.",
     start_url: "/",
-    display: "browser",
+    display: "standalone",
     background_color: "#07080B",
     theme_color: "#07080B",
     icons: [

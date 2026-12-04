@@ -35,6 +35,7 @@ export function PlaysControls({ username }: { username: string }) {
   return <section className={`${styles.panel} frame`} aria-labelledby="plays-title">
     <div className={styles.heading}><div><span className="eyebrow">24/7 · SVER Plays</span><h2 id="plays-title">Play together</h2><p>{state?.game ?? "Loading the game…"}</p></div><span className="badge">{!state?.connected ? "Reconnecting" : state.input_mode === "rl" ? "Autonomous play" : "Viewer control"}</span></div>
     <p>Pick one button every five seconds. The most votes wins; ties are drawn fairly. You can also type a button’s name in chat.</p>
+    {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- catches arrow keys bubbling up from the vote buttons; the div itself is never focused */}
     <div className={styles.controls} onKeyDown={e => {
       const arrow: Record<string, Command> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
       if (arrow[e.key] && !e.repeat) { e.preventDefault(); void vote(arrow[e.key]); }

@@ -37,8 +37,8 @@ export const metadata: Metadata = {
   title: "S.V.E.R — Find Your People. Forge Your Legacy.",
   description: SITE_DESCRIPTION,
   applicationName: "S.V.E.R",
-  openGraph: { siteName: "S.V.E.R", title: "S.V.E.R — Find Your People. Forge Your Legacy.", description: SITE_DESCRIPTION, url: "https://sver.tv", type: "website", images: [{ url: DEFAULT_IMAGE, width: 512, height: 512, alt: "S.V.E.R" }] },
-  twitter: { card: "summary", title: "S.V.E.R — Find Your People. Forge Your Legacy.", description: SITE_DESCRIPTION, images: [DEFAULT_IMAGE] },
+  openGraph: { siteName: "S.V.E.R", title: "S.V.E.R — Find Your People. Forge Your Legacy.", description: SITE_DESCRIPTION, url: "https://sver.tv", type: "website", images: [{ url: DEFAULT_IMAGE, width: 1200, height: 630, alt: "S.V.E.R" }] },
+  twitter: { card: "summary_large_image", title: "S.V.E.R — Find Your People. Forge Your Legacy.", description: SITE_DESCRIPTION, images: [DEFAULT_IMAGE] },
   robots: { index: true, follow: true },
 };
 
