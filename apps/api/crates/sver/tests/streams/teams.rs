@@ -42,6 +42,22 @@ async fn ok(e: &Env, token: &str, method: &str, path: &str, body: Value) -> Valu
     assert_eq!(s, StatusCode::OK, "{method} {path}: {v}");
     v
 }
+/// The emails queued for a user with this subject, opened.
+async fn mails(e: &Env, user: &str, subject: &str) -> Vec<Value> {
+    let sealed: Vec<String> = sqlx::query_scalar("SELECT payload FROM mail_jobs WHERE user_id=$1")
+        .bind(user)
+        .fetch_all(&e.app.db)
+        .await
+        .unwrap();
+    sealed
+        .iter()
+        .map(|p| {
+            serde_json::from_str::<Value>(&sver::security::unseal(&e.app, "mail", p).unwrap())
+                .unwrap()
+        })
+        .filter(|m| m["subject"] == subject)
+        .collect()
+}
 async fn action(e: &Env, token: &str, slug: &str, body: Value) -> Value {
     ok(
         e,
@@ -239,7 +255,19 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
     let page = ok(e, d, "GET", &format!("/api/guilds/{slug}"), Value::Null).await;
     assert_eq!(page["viewer"]["transfer"]["mine"], true);
     action(e, d, slug, json!({"action":"cancel_transfer"})).await;
+    // Each offer is its own email, so a re-offer after a cancel isn't folded into the first.
+    let offered = mails(e, "team-4", "You've been offered guild leadership")
+        .await
+        .len();
+    assert!(offered > 0, "an offer is emailed");
     action(e, a, slug, offer(code(e, "team-0").await)).await;
+    assert_eq!(
+        mails(e, "team-4", "You've been offered guild leadership")
+            .await
+            .len(),
+        offered + 1,
+        "a re-offer is emailed again"
+    );
     assert_ne!(
         status(d, json!({"action":"accept_transfer"})).await,
         StatusCode::OK,
@@ -332,8 +360,32 @@ async fn transfer(e: &Env, a: &str, d: &str, f: &str, staff: &str, guild: &str) 
         .await;
     e.sql("UPDATE guild_transfers SET completes_at=now()-interval '1 second'")
         .await;
+    // Email goes only to a verified address.
+    e.sql("UPDATE users SET email_verified=false WHERE id='team-4'")
+        .await;
     sver::guilds::tick(&e.app).await.unwrap();
+    e.sql("UPDATE users SET email_verified=true WHERE id='team-4'")
+        .await;
     assert_eq!(role(d).await, "leader", "completes after the cooling-off");
+    let handover = mails(e, "team-0", "Guild leadership transferred").await;
+    assert_eq!(
+        handover.len(),
+        1,
+        "the mute and the preference don't stop the email"
+    );
+    assert_eq!(handover[0]["to"], json!(["team-0@example.test"]));
+    assert!(
+        handover[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("/g/test_team_0")
+    );
+    assert!(
+        mails(e, "team-4", "Guild leadership transferred")
+            .await
+            .is_empty(),
+        "no email to an unverified address"
+    );
     assert_eq!(role(a).await, "officer");
     let notices = ok(e, a, "GET", "/api/me/notifications", Value::Null).await;
     action(e, a, slug, json!({"action":"unmute"})).await;
