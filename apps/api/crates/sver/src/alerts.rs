@@ -27,38 +27,79 @@ pub const COMMUNITY_TYPES: [&str; 6] = [
 ];
 /// A durable community event. Its stable key also deduplicates push work on retries. A direct
 /// message's key is its conversation: a notice the recipient already read comes back as new (and
-/// pushes again); an unread one stays a single notice.
+/// pushes again); an unread one stays a single notice. No actor means a system notice (nobody
+/// did it just now): it's filed under the recipient, so the read-time check that hides notices
+/// from banned, deleted or internal accounts can't hide it.
 #[allow(clippy::too_many_arguments)]
 pub async fn community(
     db: &mut sqlx::PgConnection,
     recipient: &str,
-    actor: &str,
+    actor: Option<&str>,
     kind: &str,
     key: &str,
     guild: Option<&str>,
     payload: &Value,
 ) -> Res<()> {
+    file(db, recipient, actor, kind, key, guild, payload, true).await
+}
+/// A notice the recipient's per-type preferences can't turn off, filed with no guild so a guild
+/// mute can't hide it either: guild leadership changes, where silence would help a hijacker. Its
+/// key is marked (`{kind}:unmutable:…`) so the push workers skip the preference too
+/// ([`PUSH_OFF`]).
+pub async fn unmutable(
+    db: &mut sqlx::PgConnection,
+    recipient: &str,
+    actor: Option<&str>,
+    kind: &str,
+    key: &str,
+    payload: &Value,
+) -> Res<()> {
+    file(db, recipient, actor, kind, key, None, payload, false).await
+}
+#[allow(clippy::too_many_arguments)]
+async fn file(
+    db: &mut sqlx::PgConnection,
+    recipient: &str,
+    actor: Option<&str>,
+    kind: &str,
+    key: &str,
+    guild: Option<&str>,
+    payload: &Value,
+    preferences: bool,
+) -> Res<()> {
     if !COMMUNITY_TYPES.contains(&kind) {
         return Err(Fail::internal());
     }
-    if recipient == actor || profiles::blocked_between(db, recipient, actor).await? {
+    if let Some(actor) = actor
+        && (recipient == actor || profiles::blocked_between(db, recipient, actor).await?)
+    {
         return Ok(());
     }
+    let actor = actor.unwrap_or(recipient);
     if profiles::channel_user_by_id(db, recipient)
         .await?
         .is_none_or(|u| !u.eligible)
     {
         return Ok(());
     }
-    let (site,push):(bool,bool)=sqlx::query_as("SELECT coalesce(t.site,true),coalesce(t.push,true) FROM (SELECT 1) one LEFT JOIN notification_type_settings t ON t.user_id=$1 AND t.kind=$2")
-        .bind(recipient).bind(kind).fetch_one(&mut *db).await?;
+    let (site, push): (bool, bool) = if preferences {
+        sqlx::query_as("SELECT coalesce(t.site,true),coalesce(t.push,true) FROM (SELECT 1) one LEFT JOIN notification_type_settings t ON t.user_id=$1 AND t.kind=$2")
+            .bind(recipient).bind(kind).fetch_one(&mut *db).await?
+    } else {
+        (true, true)
+    };
+    let key = if preferences {
+        format!("{kind}:{key}")
+    } else {
+        format!("{kind}:unmutable:{key}")
+    };
     if !site && !push {
         return Ok(());
     }
     let id: Option<String> = sqlx::query_scalar("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload,guild_id,site_visible) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
         ON CONFLICT(user_id,event_key) DO UPDATE SET created_at=now(),read_at=NULL,payload=EXCLUDED.payload,site_visible=EXCLUDED.site_visible
         WHERE notifications.kind='dm' AND notifications.read_at IS NOT NULL RETURNING id")
-        .bind(profiles::new_id()).bind(recipient).bind(kind).bind(actor).bind(format!("{kind}:{key}")).bind(payload).bind(guild).bind(site).fetch_optional(&mut *db).await?;
+        .bind(profiles::new_id()).bind(recipient).bind(kind).bind(actor).bind(key).bind(payload).bind(guild).bind(site).fetch_optional(&mut *db).await?;
     if let Some(id) = id.filter(|_| push) {
         sqlx::query("INSERT INTO push_jobs(id,subscription_id,notification_id) SELECT gen_random_uuid()::text,id,$2 FROM push_subscriptions WHERE user_id=$1 ON CONFLICT DO NOTHING")
             .bind(recipient).bind(&id).execute(&mut *db).await?;
@@ -71,6 +112,9 @@ pub async fn community(
 /// A direct-message notice the recipient has since read, or whose conversation they've read or
 /// cleared past the message (`payload.seq`): its push is dropped, not sent.
 const STALE_DM: &str = "coalesce(n.kind='dm' AND (n.read_at IS NOT NULL OR EXISTS(SELECT 1 FROM dm_state s WHERE s.conversation_id=split_part(n.event_key,':',2) AND s.user_id=n.user_id AND greatest(s.read_seq,s.cleared_seq)>=(n.payload->>'seq')::bigint)),false)";
+/// The recipient has since turned push off for this kind (unless the notice is unmutable): its
+/// push is dropped. False when there's no notification (a live alert).
+const PUSH_OFF: &str = "coalesce(split_part(n.event_key,':',2)<>'unmutable' AND EXISTS(SELECT 1 FROM notification_type_settings t WHERE t.user_id=n.user_id AND t.kind=n.kind AND NOT t.push),false)";
 
 async fn deliver_community(app: &App) -> Res<()> {
     type PushRow = (
@@ -90,7 +134,7 @@ async fn deliver_community(app: &App) -> Res<()> {
     };
     for _ in 0..50 {
         let mut tx = app.db.begin().await?;
-        let row:Option<PushRow>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,n.user_id,n.channel_id,n.kind,n.guild_id,n.payload,{STALE_DM} FROM push_jobs j JOIN notifications n ON n.id=j.notification_id JOIN push_subscriptions s ON s.id=j.subscription_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")))
+        let row:Option<PushRow>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,n.user_id,n.channel_id,n.kind,n.guild_id,n.payload,({STALE_DM} OR {PUSH_OFF}) FROM push_jobs j JOIN notifications n ON n.id=j.notification_id JOIN push_subscriptions s ON s.id=j.subscription_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")))
             .fetch_optional(&mut *tx).await?;
         let Some((
             job,
@@ -107,9 +151,7 @@ async fn deliver_community(app: &App) -> Res<()> {
         else {
             break;
         };
-        let enabled:bool=sqlx::query_scalar("SELECT coalesce((SELECT push FROM notification_type_settings WHERE user_id=$1 AND kind=$2),true)").bind(&user).bind(&kind).fetch_one(&mut *tx).await?;
-        let allowed = enabled
-            && !stale
+        let allowed = !stale
             && !profiles::blocked_between(&mut tx, &user, &actor).await?
             && profiles::channel_user_by_id(&mut tx, &user)
                 .await?
@@ -645,7 +687,7 @@ async fn post_expo(app: &App, message: &Value) -> Sent {
     }
 }
 
-/// job, device, sealed token, attempts, channel username, display name, kind, payload, recipient, actor, guild, stale DM.
+/// job, device, sealed token, attempts, channel username, display name, kind, payload, recipient, actor, guild, dropped (a stale DM, or push turned off for the kind).
 type ExpoRow = (
     String,
     String,
@@ -673,7 +715,7 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
     }
     for _ in 0..50 {
         let mut tx = app.db.begin().await?;
-        let row: Option<ExpoRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,d.id,d.token,j.attempts,c.username,c.display_name,n.kind,n.payload,n.user_id,n.channel_id,n.guild_id,{STALE_DM} FROM expo_push_jobs j JOIN expo_devices d ON d.id=j.device_id JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL LEFT JOIN broadcasts b ON b.id=j.broadcast_id LEFT JOIN channel_users c ON c.id=b.owner_id LEFT JOIN notifications n ON n.id=j.notification_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")))
+        let row: Option<ExpoRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,d.id,d.token,j.attempts,c.username,c.display_name,n.kind,n.payload,n.user_id,n.channel_id,n.guild_id,({STALE_DM} OR {PUSH_OFF}) FROM expo_push_jobs j JOIN expo_devices d ON d.id=j.device_id JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL LEFT JOIN broadcasts b ON b.id=j.broadcast_id LEFT JOIN channel_users c ON c.id=b.owner_id LEFT JOIN notifications n ON n.id=j.notification_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")))
             .fetch_optional(&mut *tx).await?;
         let Some((
             job,
@@ -705,12 +747,10 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
         };
         let allowed = match &kind {
             None => username.is_some(),
-            Some(kind) => {
+            Some(_) => {
                 let user = recipient.as_deref().unwrap_or("");
                 let actor = actor.as_deref().unwrap_or("");
-                let enabled: bool = sqlx::query_scalar("SELECT coalesce((SELECT push FROM notification_type_settings WHERE user_id=$1 AND kind=$2),true)").bind(user).bind(kind).fetch_one(&mut *tx).await?;
-                enabled
-                    && !stale
+                !stale
                     && !user.is_empty()
                     && !actor.is_empty()
                     && !profiles::blocked_between(&mut tx, user, actor).await?

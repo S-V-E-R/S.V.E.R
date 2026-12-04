@@ -562,7 +562,7 @@ async fn expo_delivery(e: &Env, live_token: &str) {
     sver::alerts::community(
         &mut db,
         "al-i",
-        "al-h",
+        Some("al-h"),
         "dm",
         "expo-off",
         None,
@@ -590,7 +590,7 @@ async fn expo_delivery(e: &Env, live_token: &str) {
     sver::alerts::community(
         &mut db,
         "al-i",
-        "al-h",
+        Some("al-h"),
         "dm",
         "expo-on",
         None,
@@ -607,14 +607,25 @@ async fn expo_delivery(e: &Env, live_token: &str) {
         1
     );
     // Turn it off again before the worker runs. The worker reads the switch, not the queued flag.
+    // A leadership notice is unmutable: queued and sent with its type's push off.
     call(
         e,
         "PUT",
         "/api/me/notifications/settings",
         Some(&reader),
-        json!({"site":true,"push":true,"email":false,"community":[{"kind":"dm","site":true,"push":false}]}),
+        json!({"site":true,"push":true,"email":false,"community":[{"kind":"dm","site":true,"push":false},{"kind":"guild_decision","site":false,"push":false}]}),
     )
     .await;
+    sver::alerts::unmutable(
+        &mut db,
+        "al-i",
+        None,
+        "guild_decision",
+        "transfer:expo-unmutable",
+        &json!({"title":"Guild leadership transferred","body":"Synthetic Guild","url":"/g/synthetic"}),
+    )
+    .await
+    .unwrap();
     drop(db);
 
     let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -651,7 +662,17 @@ async fn expo_delivery(e: &Env, live_token: &str) {
     let sender = sver::App::new(e.app.db.clone(), config).await.unwrap();
     sver::alerts::deliver_expo(&sender).await.unwrap();
     let messages = seen.lock().unwrap().clone();
-    assert_eq!(messages.len(), 1, "the muted direct message is not sent");
+    assert_eq!(
+        messages.len(),
+        2,
+        "the muted direct message is not sent; the leadership notice is"
+    );
+    assert!(
+        messages[1]
+            .to_string()
+            .contains("Guild leadership transferred"),
+        "{messages:?}"
+    );
     assert_eq!(messages[0]["to"], json!(live_token));
     assert_eq!(messages[0]["title"], "AlertOwner is live");
     assert_eq!(messages[0]["body"], "Watch now on S.V.E.R.");
@@ -726,7 +747,7 @@ async fn expo_delivery(e: &Env, live_token: &str) {
         sver::alerts::community(
             &mut db,
             "al-i",
-            "al-h",
+            Some("al-h"),
             "dm",
             key,
             None,

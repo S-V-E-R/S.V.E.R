@@ -1,6 +1,6 @@
 //! Cross-faction teams. Membership changes serialize across guilds to enforce the three-team cap.
 use crate::{
-    App, media,
+    App, auth, media,
     profiles::{self, Fail, Res},
     reserved, safety, streams, text,
 };
@@ -87,6 +87,50 @@ async fn eligible(db: &mut PgConnection, user: &str) -> Res<()> {
         ));
     }
     Ok(())
+}
+/// Guild leaders are 18 or older (Joe, December 2, 2026). Leaders who were already under 18
+/// keep their guild; they can't receive leadership again until they turn 18.
+const LEADER_MIN_AGE: i32 = 18;
+/// Why `user` can't lead a guild, or None: a verified account in good standing, authenticator
+/// 2FA, and 18 or older. Checked at creation, when a member accepts a transfer and when it
+/// completes, at succession, and on staff reassignment. Never when an offer is made: the
+/// refusal would tell the leader a member's age.
+async fn can_lead(db: &mut PgConnection, user: &str) -> Res<Option<&'static str>> {
+    // Only the refusal is an answer; a database error stays an error.
+    match eligible(db, user).await {
+        Err(e) if e.status == axum::http::StatusCode::FORBIDDEN => {
+            return Ok(Some("A verified account in good standing is required."));
+        }
+        other => other?,
+    }
+    let (mfa, age): (bool, Option<i32>) = sqlx::query_as(
+        "SELECT mfa_enabled,date_part('year',age(date_of_birth))::int FROM users WHERE id=$1",
+    )
+    .bind(user)
+    .fetch_one(db)
+    .await?;
+    Ok(if !mfa {
+        Some("Leading a guild requires authenticator 2FA.")
+    } else if age.is_none() {
+        Some("Guild leaders must be 18 or older, and this account has no date of birth on file.")
+    } else if age.is_some_and(|a| a < LEADER_MIN_AGE) {
+        Some("Guild leaders must be 18 or older.")
+    } else {
+        None
+    })
+}
+/// Why a member can't take over by transfer, or None: 30 days in the guild, an account at least
+/// 30 days old, and not leading another guild.
+async fn successor(db: &mut PgConnection, g: &Guild, user: &str) -> Res<Option<&'static str>> {
+    let row: Option<(bool, bool, bool)> = sqlx::query_as("SELECT m.joined_at<=now()-interval '30 days',u.created_at<=now()-interval '30 days',EXISTS(SELECT 1 FROM guilds o WHERE o.leader_id=$2 AND o.status='ACTIVE' AND o.id<>$1) FROM guild_members m JOIN users u ON u.id=m.user_id WHERE m.guild_id=$1 AND m.user_id=$2")
+        .bind(&g.id).bind(user).fetch_optional(db).await?;
+    Ok(match row {
+        None => Some("Choose a guild member."),
+        Some((false, _, _)) => Some("A new leader must have been in the guild for 30 days."),
+        Some((_, false, _)) => Some("A new leader's account must be at least 30 days old."),
+        Some((_, _, true)) => Some("That member already leads a guild."),
+        _ => None,
+    })
 }
 async fn streamer(db: &mut PgConnection, user: &str) -> Res<()> {
     eligible(db, user).await?;
@@ -225,6 +269,9 @@ async fn create(
             "Creating a guild requires verified email and authenticator 2FA.",
         ));
     }
+    if let Some(why) = can_lead(&mut tx, &user.id).await? {
+        return Err(Fail::denied(why));
+    }
     streamer(&mut tx, &user.id).await?;
     capacity(&mut tx, &user.id).await?;
     unique(&mut tx, &b, None).await?;
@@ -288,6 +335,9 @@ struct Action {
     note: String,
     #[serde(default)]
     enabled: bool,
+    /// Authenticator or recovery code, for proposing and accepting a leadership transfer.
+    #[serde(default)]
+    code: String,
 }
 async fn act(
     State(app): State<App>,
@@ -297,6 +347,25 @@ async fn act(
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     profiles::rate(&app, format!("guild-action:{}", user.id), 60, 60).await?;
+    // Handing over or accepting a guild needs a fresh sign-in plus an authenticator code;
+    // appointing officers (who may succeed the leader) needs a fresh sign-in. The step-up runs
+    // and commits on its own: it row-locks the caller, and holding that while waiting for the
+    // guild lock would invert the lock order every other guild writer uses.
+    match input.action.as_str() {
+        "transfer" | "accept_transfer" => {
+            let (step, me, _) = auth::sensitive(&app, &jar, &input.code).await?;
+            step.commit().await?;
+            if !me.mfa_enabled {
+                return Err(Fail::denied("Turn on authenticator 2FA first."));
+            }
+        }
+        "officer" => {
+            let (step, _, session) = auth::session(&app, &jar, false).await?;
+            step.commit().await?;
+            auth::recent(&session)?;
+        }
+        _ => {}
+    }
     let mut tx = app.db.begin().await?;
     lock(&mut tx).await?;
     let g = load(&mut tx, &slug).await?;
@@ -335,7 +404,7 @@ async fn act(
                     &mut tx,
                     &g,
                     &recipient,
-                    &user.id,
+                    Some(&user.id),
                     "guild_application",
                     &id,
                     "New guild application",
@@ -378,7 +447,82 @@ async fn act(
             if me.is_none() {
                 return Err(Fail::missing());
             }
+            // Leaving would hand the guild to an officer with no consent or step-up, so a leader
+            // transfers first. With no officers left, leaving archives the guild, but not while an
+            // accepted transfer is cooling off: that would silently undo the member's acceptance.
+            if me == Some("leader") {
+                let (officers, accepted): (bool, bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM guild_members WHERE guild_id=$1 AND officer AND user_id<>$2),EXISTS(SELECT 1 FROM guild_transfers WHERE guild_id=$1 AND accepted_at IS NOT NULL)")
+                    .bind(&g.id).bind(&user.id).fetch_one(&mut *tx).await?;
+                if officers {
+                    return Err(Fail::conflict(
+                        "Transfer leadership before leaving. A leader can leave only when the guild has no officers, and the guild is then archived.",
+                    ));
+                }
+                if accepted {
+                    return Err(Fail::conflict(
+                        "A leadership transfer is completing. Cancel it before leaving, or wait for it to complete.",
+                    ));
+                }
+            }
             depart(&mut tx, &g, &user.id, Some(&user.id)).await?;
+        }
+        "accept_transfer" => {
+            let by: Option<String> = sqlx::query_scalar("SELECT proposed_by FROM guild_transfers WHERE guild_id=$1 AND to_user_id=$2 AND accepted_at IS NULL AND proposed_at>now()-interval '7 days'")
+                .bind(&g.id).bind(&user.id).fetch_optional(&mut *tx).await?;
+            let by = by.ok_or_else(|| Fail::conflict("There's no leadership offer to accept."))?;
+            if g.status != "ACTIVE" || g.leader_id.as_deref() != Some(by.as_str()) {
+                return Err(Fail::conflict("This leadership offer is no longer valid."));
+            }
+            if let Some(why) = match can_lead(&mut tx, &user.id).await? {
+                None => successor(&mut tx, &g, &user.id).await?,
+                why => why,
+            } {
+                return Err(Fail::denied(why));
+            }
+            sqlx::query("UPDATE guild_transfers SET accepted_at=now(),completes_at=now()+interval '7 days' WHERE guild_id=$1")
+                .bind(&g.id).execute(&mut *tx).await?;
+            event(
+                &mut tx,
+                &g.id,
+                Some(&user.id),
+                Some(&user.id),
+                "transfer_accepted",
+            )
+            .await?;
+            // A system notice: it's the leader's cue to cancel during the cooling-off, so a block
+            // or a later restriction on the member mustn't drop or hide it.
+            notify_leadership(
+                &mut tx,
+                &g,
+                &by,
+                None,
+                "Leadership offer accepted: it completes in 7 days unless cancelled",
+            )
+            .await?;
+        }
+        "cancel_transfer" => {
+            // Either side may call it off until it completes.
+            let row: Option<(String, String)> = sqlx::query_as("DELETE FROM guild_transfers WHERE guild_id=$1 AND (proposed_by=$2 OR to_user_id=$2) RETURNING proposed_by,to_user_id")
+                .bind(&g.id).bind(&user.id).fetch_optional(&mut *tx).await?;
+            let (by, to) =
+                row.ok_or_else(|| Fail::conflict("No leadership transfer is pending."))?;
+            event(
+                &mut tx,
+                &g.id,
+                Some(&user.id),
+                Some(&to),
+                "transfer_cancelled",
+            )
+            .await?;
+            let other = if user.id == by { to } else { by };
+            notify_leadership(
+                &mut tx,
+                &g,
+                &other,
+                Some(&user.id),
+                "Leadership transfer cancelled",
+            )
+            .await?;
         }
         "verification" => {
             manager(&mut tx, &g, &user.id, true).await?;
@@ -445,7 +589,7 @@ async fn act(
                         &mut tx,
                         &g,
                         &target.id,
-                        &user.id,
+                        Some(&user.id),
                         "guild_invite",
                         &profiles::new_id(),
                         "Invitation to apply",
@@ -481,7 +625,7 @@ async fn act(
                         &mut tx,
                         &g,
                         &target.id,
-                        &user.id,
+                        Some(&user.id),
                         "guild_decision",
                         &id,
                         if input.action == "accept" {
@@ -497,6 +641,17 @@ async fn act(
                         return Err(Fail::denied(
                             "The leader must transfer leadership or leave.",
                         ));
+                    }
+                    // Only the two sides call off a transfer, so an officer can't cancel one by
+                    // removing the member it's offered to.
+                    if me == Some("officer") {
+                        let offered: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM guild_transfers WHERE guild_id=$1 AND to_user_id=$2)")
+                            .bind(&g.id).bind(&target.id).fetch_one(&mut *tx).await?;
+                        if offered {
+                            return Err(Fail::denied(
+                                "This member has a pending leadership offer. Only the leader can remove them.",
+                            ));
+                        }
                     }
                     if target_role.is_some() {
                         depart(&mut tx, &g, &target.id, Some(&user.id)).await?;
@@ -546,26 +701,31 @@ async fn act(
                     }
                 }
                 "transfer" => {
-                    eligible(&mut tx, &target.id).await?;
+                    // A proposal only: the member accepts, then it completes after 7 days.
                     if target_role.is_none() {
                         return Err(Fail::bad("Choose a guild member."));
                     }
-                    let occupied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM guilds WHERE leader_id=$1 AND status='ACTIVE')").bind(&target.id).fetch_one(&mut *tx).await?;
-                    if occupied {
-                        return Err(Fail::conflict("That member already leads a guild."));
+                    // Only reasons the leader can already see (tenure, account age, another
+                    // guild) refuse here. Age, 2FA and standing are checked when the member
+                    // accepts, and the reason goes to them alone, so an offer can't probe age.
+                    if let Some(why) = successor(&mut tx, &g, &target.id).await? {
+                        return Err(Fail::conflict(why));
                     }
-                    sqlx::query(
-                        "UPDATE guild_members SET officer=true WHERE guild_id=$1 AND user_id=$2",
+                    let placed = sqlx::query("INSERT INTO guild_transfers(guild_id,proposed_by,to_user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+                        .bind(&g.id).bind(&user.id).bind(&target.id).execute(&mut *tx).await?.rows_affected();
+                    if placed == 0 {
+                        return Err(Fail::conflict(
+                            "A leadership transfer is already pending. Cancel it first.",
+                        ));
+                    }
+                    notify_leadership(
+                        &mut tx,
+                        &g,
+                        &target.id,
+                        Some(&user.id),
+                        "You've been offered guild leadership",
                     )
-                    .bind(&g.id)
-                    .bind(&user.id)
-                    .execute(&mut *tx)
                     .await?;
-                    sqlx::query("UPDATE guilds SET leader_id=$2,revision=revision+1 WHERE id=$1")
-                        .bind(&g.id)
-                        .bind(&target.id)
-                        .execute(&mut *tx)
-                        .await?;
                 }
                 _ => unreachable!(),
             }
@@ -574,7 +734,11 @@ async fn act(
                 &g.id,
                 Some(&user.id),
                 Some(&target.id),
-                &input.action,
+                if input.action == "transfer" {
+                    "transfer_proposed"
+                } else {
+                    &input.action
+                },
             )
             .await?;
         }
@@ -583,11 +747,13 @@ async fn act(
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }
+/// A guild notice (application, invitation, decision), skipped while the guild is inactive or
+/// the recipient has muted it.
 async fn notify(
     db: &mut PgConnection,
     g: &Guild,
     recipient: &str,
-    actor: &str,
+    actor: Option<&str>,
     kind: &str,
     key: &str,
     title: &str,
@@ -606,6 +772,27 @@ async fn notify(
     }
     Ok(())
 }
+/// A leadership notice (transfer or staff reassignment). Guild mutes and notification
+/// preferences can't hide it, so someone holding the leader's session can't silence the
+/// cooling-off. Archived guilds still get it. `actor` None: a system notice (the tick, or staff),
+/// shown even if the other side has since been banned or deleted.
+async fn notify_leadership(
+    db: &mut PgConnection,
+    g: &Guild,
+    recipient: &str,
+    actor: Option<&str>,
+    title: &str,
+) -> Res<()> {
+    crate::alerts::unmutable(
+        db,
+        recipient,
+        actor,
+        "guild_decision",
+        &format!("transfer:{}", profiles::new_id()),
+        &json!({"title":title,"body":g.name,"url":format!("/g/{}",g.slug)}),
+    )
+    .await
+}
 async fn depart(db: &mut PgConnection, g: &Guild, user: &str, actor: Option<&str>) -> Res<()> {
     sqlx::query("DELETE FROM guild_members WHERE guild_id=$1 AND user_id=$2")
         .bind(&g.id)
@@ -619,6 +806,22 @@ async fn depart(db: &mut PgConnection, g: &Guild, user: &str, actor: Option<&str
         .execute(&mut *db)
         .await?;
     event(db, &g.id, actor, Some(user), "left").await?;
+    let dropped: Option<(String, String)> = sqlx::query_as("DELETE FROM guild_transfers WHERE guild_id=$1 AND (proposed_by=$2 OR to_user_id=$2) RETURNING proposed_by,to_user_id")
+        .bind(&g.id).bind(user).fetch_optional(&mut *db).await?;
+    if let Some((by, to)) = dropped {
+        event(db, &g.id, actor, Some(&to), "transfer_cancelled").await?;
+        // Both sides hear about it, except whoever did it.
+        for recipient in [&by, &to] {
+            notify_leadership(
+                db,
+                g,
+                recipient,
+                actor,
+                "Leadership transfer cancelled: a member left or was removed from the guild",
+            )
+            .await?;
+        }
+    }
     if g.leader_id.as_deref() == Some(user) {
         succession(db, g).await?;
     }
@@ -628,16 +831,14 @@ async fn succession(db: &mut PgConnection, g: &Guild) -> Res<()> {
     let candidates:Vec<String>=sqlx::query_scalar("SELECT m.user_id FROM guild_members m WHERE m.guild_id=$1 AND m.officer AND m.user_id IS DISTINCT FROM $2 AND NOT EXISTS(SELECT 1 FROM guilds other WHERE other.leader_id=m.user_id AND other.status='ACTIVE' AND other.id<>$1) ORDER BY m.joined_at,m.user_id")
         .bind(&g.id).bind(&g.leader_id).fetch_all(&mut *db).await?;
     let mut next = None;
+    // A successor meets the same bar as a transfer: can lead, 30 days in, 30-day-old account.
     for id in candidates {
-        if profiles::channel_user_by_id(db, &id)
-            .await?
-            .is_some_and(|u| u.eligible && u.email_verified)
-        {
+        if can_lead(db, &id).await?.is_none() && successor(db, g, &id).await?.is_none() {
             next = Some(id);
             break;
         }
     }
-    sqlx::query("UPDATE guilds SET leader_id=$2,status=CASE WHEN $2::text IS NULL THEN 'ARCHIVED' ELSE 'ACTIVE' END,revision=revision+1 WHERE id=$1")
+    sqlx::query("UPDATE guilds SET leader_id=$2,status=CASE WHEN $2::text IS NULL THEN 'ARCHIVED' ELSE 'ACTIVE' END,verified=false,revision=revision+1 WHERE id=$1")
         .bind(&g.id).bind(&next).execute(&mut *db).await?;
     event(
         db,
@@ -664,7 +865,11 @@ pub async fn tick(app: &App) -> Res<()> {
             Some(id) => {
                 profiles::channel_user_by_id(&mut tx, id)
                     .await?
-                    .is_none_or(|u| u.deleted_at.is_some())
+                    // A deletion can be undone for 14 days; only then is the leader gone.
+                    .is_none_or(|u| {
+                        u.deleted_at
+                            .is_some_and(|at| at + chrono::Duration::days(14) <= chrono::Utc::now())
+                    })
                     || crate::bans::active(&mut tx, id).await?
             }
         };
@@ -676,10 +881,84 @@ pub async fn tick(app: &App) -> Res<()> {
             }
         }
     }
+    transfers(&mut tx).await?;
     sqlx::query("DELETE FROM guild_invitations WHERE created_at<now()-interval '30 days'")
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    Ok(())
+}
+/// Offers lapse after 7 days unanswered; accepted ones complete after the 7-day cooling-off
+/// only if the leader is unchanged and the new leader still passes every check.
+async fn transfers(db: &mut PgConnection) -> Res<()> {
+    let lapsed:Vec<(String,String,String)>=sqlx::query_as("DELETE FROM guild_transfers WHERE accepted_at IS NULL AND proposed_at<=now()-interval '7 days' RETURNING guild_id,proposed_by,to_user_id")
+        .fetch_all(&mut *db).await?;
+    for (guild, by, to) in lapsed {
+        event(db, &guild, None, Some(&to), "transfer_expired").await?;
+        let g: Guild = sqlx::query_as("SELECT * FROM guilds WHERE id=$1")
+            .bind(&guild)
+            .fetch_one(&mut *db)
+            .await?;
+        for recipient in [&by, &to] {
+            notify_leadership(
+                db,
+                &g,
+                recipient,
+                None,
+                "Leadership offer lapsed: it wasn't accepted within 7 days",
+            )
+            .await?;
+        }
+    }
+    let due: Vec<(String, String, String)> = sqlx::query_as(
+        "DELETE FROM guild_transfers WHERE completes_at<=now() RETURNING guild_id,proposed_by,to_user_id",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for (guild, by, to) in due {
+        let g: Guild = sqlx::query_as("SELECT * FROM guilds WHERE id=$1")
+            .bind(&guild)
+            .fetch_one(&mut *db)
+            .await?;
+        let ok = g.status == "ACTIVE"
+            && g.leader_id.as_deref() == Some(by.as_str())
+            && can_lead(db, &to).await?.is_none()
+            && successor(db, &g, &to).await?.is_none();
+        if ok {
+            sqlx::query("UPDATE guild_members SET officer=true WHERE guild_id=$1 AND user_id=$2")
+                .bind(&guild)
+                .bind(&by)
+                .execute(&mut *db)
+                .await?;
+            sqlx::query(
+                "UPDATE guilds SET leader_id=$2,verified=false,revision=revision+1 WHERE id=$1",
+            )
+            .bind(&guild)
+            .bind(&to)
+            .execute(&mut *db)
+            .await?;
+        }
+        event(
+            db,
+            &guild,
+            None,
+            Some(&to),
+            if ok {
+                "transfer_completed"
+            } else {
+                "transfer_failed"
+            },
+        )
+        .await?;
+        let title = if ok {
+            "Guild leadership transferred"
+        } else {
+            "Guild leadership transfer stopped: a check no longer passed"
+        };
+        for recipient in [&by, &to] {
+            notify_leadership(db, &g, recipient, None, title).await?;
+        }
+    }
     Ok(())
 }
 #[derive(Deserialize)]

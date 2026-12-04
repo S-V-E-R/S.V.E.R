@@ -64,6 +64,17 @@ pub async fn remove(db: &mut PgConnection, id: &str, emblem: bool) -> Res<Value>
             .fetch_optional(&mut *db)
             .await?
             .ok_or_else(Fail::missing)?;
+        // A pending transfer ends with the guild, so it can't resume if staff restore it. Logged,
+        // with no notice (GUILDS.md): the guild itself is being disbanded or removed.
+        let offered: Option<String> = sqlx::query_scalar(
+            "DELETE FROM guild_transfers WHERE guild_id=$1 RETURNING to_user_id",
+        )
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?;
+        if let Some(to) = &offered {
+            event(db, id, None, Some(to), "transfer_cancelled").await?;
+        }
         sqlx::query(
             "UPDATE guilds SET status='REMOVED',verified=false,revision=revision+1 WHERE id=$1",
         )
@@ -158,6 +169,8 @@ pub(super) struct StaffAction {
     action: String,
     note: String,
     branding: Option<Branding>,
+    /// The member who takes over, for `reassign_owner`.
+    username: Option<String>,
 }
 pub(super) async fn action(
     State(app): State<App>,
@@ -176,6 +189,9 @@ pub(super) async fn action(
     if !exists {
         return Err(Fail::missing());
     }
+    let mut subject: Option<String> = None;
+    let mut previous: Option<String> = None;
+    let mut self_review = false;
     match input.action.as_str() {
         "verify" | "decline_verification" => {
             let changed=sqlx::query("UPDATE guild_verification SET status=$2,note=$3 WHERE guild_id=$1 AND status='OPEN'").bind(&id).bind(if input.action=="verify"{"APPROVED"}else{"DECLINED"}).bind(&note).execute(&mut *tx).await?.rows_affected();
@@ -229,6 +245,114 @@ pub(super) async fn action(
             unique(&mut tx, b, Some(&id)).await?;
             sqlx::query("UPDATE guilds SET name=$2,slug=$3,tag=$4,verified=false,revision=revision+1 WHERE id=$1").bind(&id).bind(&b.name).bind(&b.slug).bind(&b.tag).execute(&mut *tx).await?;
         }
+        "reassign_owner" => {
+            // Staff hand a guild to a member who can lead it (for example when the leader is
+            // missing or disputed). The old leader stays as an officer. Any archived guild (they
+            // all have no leader: no officer could take over, or the last leader left) comes
+            // back active under the new leader, at staff discretion.
+            let g: Guild = sqlx::query_as("SELECT * FROM guilds WHERE id=$1")
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await?;
+            let revive = g.status == "ARCHIVED" && g.leader_id.is_none();
+            if g.status != "ACTIVE" && !revive {
+                return Err(Fail::conflict(
+                    "Only an active guild, or an archived guild with no leader, can be reassigned.",
+                ));
+            }
+            if revive {
+                // The same membership cap restore() checks: reactivating mustn't put any member
+                // in more than three active guilds.
+                let crowded:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM guild_members m WHERE m.guild_id=$1 AND (SELECT count(*) FROM guild_members other JOIN guilds o ON o.id=other.guild_id AND o.status='ACTIVE' WHERE other.user_id=m.user_id AND other.guild_id<>$1)>=3)")
+                    .bind(&id).fetch_one(&mut *tx).await?;
+                if crowded {
+                    return Err(Fail::conflict(
+                        "A member of this guild is already in three active guilds. Resolve that before reassigning it.",
+                    ));
+                }
+            }
+            let name = input.username.as_deref().unwrap_or("").trim();
+            let target = profiles::account_by_name(&mut tx, name.trim_start_matches('@'))
+                .await?
+                .ok_or_else(Fail::channel_missing)?;
+            if g.leader_id.as_deref() == Some(target.id.as_str()) {
+                return Err(Fail::bad("That account already leads this guild."));
+            }
+            // Two-person rule, as for other staff actions on yourself: another admin hands you a
+            // guild if one exists; otherwise the audit records it as a self-review.
+            if target.id == staff.id {
+                let other: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM staff_roles r JOIN users u ON u.id=r.user_id WHERE r.role='admin' AND u.mfa_enabled AND u.deleted_at IS NULL AND u.id<>$1)").bind(&staff.id).fetch_one(&mut *tx).await?;
+                if other {
+                    return Err(Fail::denied(
+                        "Another admin must make you a guild's leader.",
+                    ));
+                }
+                self_review = true;
+            }
+            if role(&mut tx, &g, &target.id).await?.is_none() {
+                return Err(Fail::bad("Choose a member of this guild."));
+            }
+            if let Some(why) = can_lead(&mut tx, &target.id).await? {
+                return Err(Fail::denied(why));
+            }
+            let leads: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM guilds WHERE leader_id=$1 AND status='ACTIVE')",
+            )
+            .bind(&target.id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if leads {
+                return Err(Fail::conflict("That member already leads a guild."));
+            }
+            sqlx::query("UPDATE guild_members SET officer=true WHERE guild_id=$1 AND user_id=$2")
+                .bind(&id)
+                .bind(&g.leader_id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query(
+                "UPDATE guilds SET leader_id=$2,status='ACTIVE',verified=false,revision=revision+1 WHERE id=$1",
+            )
+            .bind(&id)
+            .bind(&target.id)
+            .execute(&mut *tx)
+            .await?;
+            let offered: Option<String> = sqlx::query_scalar(
+                "DELETE FROM guild_transfers WHERE guild_id=$1 RETURNING to_user_id",
+            )
+            .bind(&id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(to) = &offered {
+                event(
+                    &mut tx,
+                    &id,
+                    Some(&staff.id),
+                    Some(to),
+                    "transfer_cancelled",
+                )
+                .await?;
+            }
+            // The member offered it (unless they're the new leader) hears the transfer is off.
+            let offered = offered.filter(|to| *to != target.id);
+            for (who, title) in [
+                (Some(target.id.as_str()), "Staff made you the guild leader"),
+                (
+                    g.leader_id.as_deref(),
+                    "Staff reassigned your guild's leadership",
+                ),
+                (
+                    offered.as_deref(),
+                    "Leadership transfer cancelled: staff reassigned the guild",
+                ),
+            ] {
+                // Not the staff member who did it (system notices skip the actor check).
+                if let Some(who) = who.filter(|w| *w != staff.id) {
+                    notify_leadership(&mut tx, &g, who, None, title).await?;
+                }
+            }
+            previous = g.leader_id.clone();
+            subject = Some(target.id);
+        }
         _ => return Err(Fail::bad("Choose a staff action.")),
     }
     safety::audit(
@@ -239,11 +363,18 @@ pub(super) async fn action(
         &id,
         &[],
         &note,
-        json!({}),
-        false,
+        json!({"subject": subject, "previous": previous}),
+        self_review,
     )
     .await?;
-    event(&mut tx, &id, Some(&staff.id), None, &input.action).await?;
+    event(
+        &mut tx,
+        &id,
+        Some(&staff.id),
+        subject.as_deref(),
+        &input.action,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }

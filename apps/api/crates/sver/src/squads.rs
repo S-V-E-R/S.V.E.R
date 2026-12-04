@@ -325,7 +325,7 @@ async fn invite(
     if added == 0 {
         return Err(Fail::conflict("An invitation is already pending."));
     }
-    crate::alerts::community(&mut tx,&target.id,&user.id,"squad_invite",&invite,None,&json!({"title":"Co-stream invitation","body":format!("{} invited you to a co-stream.",user.username),"url":format!("/squads/{id}")})).await?;
+    crate::alerts::community(&mut tx,&target.id,Some(&user.id),"squad_invite",&invite,None,&json!({"title":"Co-stream invitation","body":format!("{} invited you to a co-stream.",user.username),"url":format!("/squads/{id}")})).await?;
     tx.commit().await?;
     Ok(Json(json!({"invited":true})))
 }

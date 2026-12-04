@@ -27,7 +27,7 @@ The goal is fewer, better notifications. Each one should be something the person
 
 ## Rules every notification follows
 
-- **No notification from someone you've blocked**, or from a channel or guild you've muted.
+- **No notification from someone you've blocked**, or from a channel or guild you've muted. System notices (a guild leadership transfer accepted, lapsing, completing or stopping) arrive even when the other side is blocked. Every leadership notice (transfer or staff reassignment) also ignores guild mutes and the guild decisions setting. See [GUILDS.md](GUILDS.md).
 - **Grouping:** related notifications merge into one ("Ana and 11 others followed you", "6 clips are waiting for approval") instead of stacking up. A group updates in place and becomes unread again when something new joins it.
 - **Limits:** a cap on push messages per person per hour and per day. Above the cap, they wait for the next summary. Exact caps live in the private tuning config.
   - Go-live alerts keep their existing limit: one per channel every 6 hours.
@@ -61,6 +61,7 @@ Defaults: **S** in-site, **P** push, **E** email. **Required** means always on f
 | Factions | War council vote is open; switching window is open | Members | S |
 | Guilds | New application | Guild leaders and officers | S + P |
 | Guilds | Your application was accepted or declined; you were invited | Applicant or invitee | S + P |
+| Guilds | Leadership offered, accepted, cancelled (including when one side leaves or is removed), lapsed, completed or stopped, or reassigned by staff (can't be muted or turned off) | Leader and the member offered it, except whoever acted; for staff reassignment, the old and new leader and any member whose offer it cancels | S + P |
 | Direct messages | New message (grouped per conversation) | Recipient | S + P |
 | MAGNet | You're up next, or you're in the spotlight now | Streamer | S + P, plus a Studio toast |
 | Support | New subscriber, gift sub, tribute (grouped) | Streamer | S |

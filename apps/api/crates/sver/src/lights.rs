@@ -160,7 +160,7 @@ async fn give(
     if added == 0 {
         return Err(Fail::conflict("You already lit them up today."));
     }
-    crate::alerts::community(&mut tx, &to, &me.id, "light", &id, None,
+    crate::alerts::community(&mut tx, &to, Some(&me.id), "light", &id, None,
         &json!({"title": "You were lit up", "body": format!("{} lit you up.", me.username), "url": format!("/{}", input.to)})).await?;
     tx.commit().await?;
     Ok(Json(
