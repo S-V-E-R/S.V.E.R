@@ -64,8 +64,8 @@ pub async fn remove(db: &mut PgConnection, id: &str, emblem: bool) -> Res<Value>
             .fetch_optional(&mut *db)
             .await?
             .ok_or_else(Fail::missing)?;
-        // A pending transfer ends with the guild, so it can't resume if staff restore it. No
-        // notice: notices from a guild that isn't active are hidden anyway.
+        // A pending transfer ends with the guild, so it can't resume if staff restore it. Logged,
+        // with no notice (GUILDS.md): the guild itself is being disbanded or removed.
         let offered: Option<String> = sqlx::query_scalar(
             "DELETE FROM guild_transfers WHERE guild_id=$1 RETURNING to_user_id",
         )

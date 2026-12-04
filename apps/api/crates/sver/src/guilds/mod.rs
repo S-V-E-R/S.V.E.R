@@ -747,8 +747,8 @@ async fn act(
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }
-/// `actor` None: a system notice (the tick, or staff), shown even if the other side has since
-/// been banned or deleted.
+/// A guild notice (application, invitation, decision), skipped while the guild is inactive or
+/// the recipient has muted it.
 async fn notify(
     db: &mut PgConnection,
     g: &Guild,
@@ -774,7 +774,8 @@ async fn notify(
 }
 /// A leadership notice (transfer or staff reassignment). Guild mutes and notification
 /// preferences can't hide it, so someone holding the leader's session can't silence the
-/// cooling-off. Archived guilds still get it.
+/// cooling-off. Archived guilds still get it. `actor` None: a system notice (the tick, or staff),
+/// shown even if the other side has since been banned or deleted.
 async fn notify_leadership(
     db: &mut PgConnection,
     g: &Guild,
