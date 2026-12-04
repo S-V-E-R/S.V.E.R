@@ -464,7 +464,7 @@ async fn act(
                     ));
                 }
             }
-            depart(&mut tx, &g, &user.id, Some(&user.id)).await?;
+            depart(&app, &mut tx, &g, &user.id, Some(&user.id)).await?;
         }
         "accept_transfer" => {
             let by: Option<String> = sqlx::query_scalar("SELECT proposed_by FROM guild_transfers WHERE guild_id=$1 AND to_user_id=$2 AND accepted_at IS NULL AND proposed_at>now()-interval '7 days'")
@@ -492,6 +492,7 @@ async fn act(
             // A system notice: it's the leader's cue to cancel during the cooling-off, so a block
             // or a later restriction on the member mustn't drop or hide it.
             notify_leadership(
+                &app,
                 &mut tx,
                 &g,
                 &by,
@@ -516,6 +517,7 @@ async fn act(
             .await?;
             let other = if user.id == by { to } else { by };
             notify_leadership(
+                &app,
                 &mut tx,
                 &g,
                 &other,
@@ -654,7 +656,7 @@ async fn act(
                         }
                     }
                     if target_role.is_some() {
-                        depart(&mut tx, &g, &target.id, Some(&user.id)).await?;
+                        depart(&app, &mut tx, &g, &target.id, Some(&user.id)).await?;
                     }
                     if input.action == "block" {
                         sqlx::query("INSERT INTO guild_blocks(guild_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(&g.id).bind(&target.id).execute(&mut *tx).await?;
@@ -719,6 +721,7 @@ async fn act(
                         ));
                     }
                     notify_leadership(
+                        &app,
                         &mut tx,
                         &g,
                         &target.id,
@@ -775,25 +778,54 @@ async fn notify(
 /// A leadership notice (transfer or staff reassignment). Guild mutes and notification
 /// preferences can't hide it, so someone holding the leader's session can't silence the
 /// cooling-off. Archived guilds still get it. `actor` None: a system notice (the tick, or staff),
-/// shown even if the other side has since been banned or deleted.
+/// shown even if the other side has since been banned or deleted. A filed notice also goes by
+/// email to a verified address: its own mail each time (no unsubscribe, no per-guild key), so a
+/// re-offer is never folded into an earlier one.
 async fn notify_leadership(
+    app: &App,
     db: &mut PgConnection,
     g: &Guild,
     recipient: &str,
     actor: Option<&str>,
     title: &str,
 ) -> Res<()> {
-    crate::alerts::unmutable(
+    let url = format!("/g/{}", g.slug);
+    let filed = crate::alerts::unmutable(
         db,
         recipient,
         actor,
         "guild_decision",
         &format!("transfer:{}", profiles::new_id()),
-        &json!({"title":title,"body":g.name,"url":format!("/g/{}",g.slug)}),
+        &json!({"title":title,"body":g.name,"url":url}),
     )
-    .await
+    .await?;
+    let email: Option<String> =
+        sqlx::query_scalar("SELECT email FROM users WHERE id=$1 AND email_verified")
+            .bind(recipient)
+            .fetch_optional(&mut *db)
+            .await?;
+    if let Some(email) = email.filter(|_| filed) {
+        let origin = &app.config.origin;
+        let text = format!(
+            "{title}
+
+Guild: {}
+{origin}{url}
+
+Guild leadership emails can't be turned off, so a change to who leads your guild is never hidden from you. If you didn't expect this, reset your password at {origin}/forgot and review your devices at {origin}/account.",
+            g.name
+        );
+        crate::jobs::queue_address(app, db, Some(recipient), &email, title, &text).await?;
+    }
+    Ok(())
 }
-async fn depart(db: &mut PgConnection, g: &Guild, user: &str, actor: Option<&str>) -> Res<()> {
+async fn depart(
+    app: &App,
+    db: &mut PgConnection,
+    g: &Guild,
+    user: &str,
+    actor: Option<&str>,
+) -> Res<()> {
     sqlx::query("DELETE FROM guild_members WHERE guild_id=$1 AND user_id=$2")
         .bind(&g.id)
         .bind(user)
@@ -813,6 +845,7 @@ async fn depart(db: &mut PgConnection, g: &Guild, user: &str, actor: Option<&str
         // Both sides hear about it, except whoever did it.
         for recipient in [&by, &to] {
             notify_leadership(
+                app,
                 db,
                 g,
                 recipient,
@@ -875,13 +908,13 @@ pub async fn tick(app: &App) -> Res<()> {
         };
         if absent {
             if let Some(id) = &g.leader_id {
-                depart(&mut tx, &g, id, None).await?;
+                depart(app, &mut tx, &g, id, None).await?;
             } else {
                 succession(&mut tx, &g).await?;
             }
         }
     }
-    transfers(&mut tx).await?;
+    transfers(app, &mut tx).await?;
     sqlx::query("DELETE FROM guild_invitations WHERE created_at<now()-interval '30 days'")
         .execute(&mut *tx)
         .await?;
@@ -890,7 +923,7 @@ pub async fn tick(app: &App) -> Res<()> {
 }
 /// Offers lapse after 7 days unanswered; accepted ones complete after the 7-day cooling-off
 /// only if the leader is unchanged and the new leader still passes every check.
-async fn transfers(db: &mut PgConnection) -> Res<()> {
+async fn transfers(app: &App, db: &mut PgConnection) -> Res<()> {
     let lapsed:Vec<(String,String,String)>=sqlx::query_as("DELETE FROM guild_transfers WHERE accepted_at IS NULL AND proposed_at<=now()-interval '7 days' RETURNING guild_id,proposed_by,to_user_id")
         .fetch_all(&mut *db).await?;
     for (guild, by, to) in lapsed {
@@ -901,6 +934,7 @@ async fn transfers(db: &mut PgConnection) -> Res<()> {
             .await?;
         for recipient in [&by, &to] {
             notify_leadership(
+                app,
                 db,
                 &g,
                 recipient,
@@ -956,7 +990,7 @@ async fn transfers(db: &mut PgConnection) -> Res<()> {
             "Guild leadership transfer stopped: a check no longer passed"
         };
         for recipient in [&by, &to] {
-            notify_leadership(db, &g, recipient, None, title).await?;
+            notify_leadership(app, db, &g, recipient, None, title).await?;
         }
     }
     Ok(())
