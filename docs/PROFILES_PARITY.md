@@ -201,7 +201,7 @@ Stage spot-checks ran on October 3 against `https://sver.tv` with API `sitepages
 | Featured video, trailer, pinned and recent content | STUB | Module 6 | — |
 | Beacon tab | STUB | Module 9 | — |
 | `/{u}/rewards` | STUB (P8) | Reserved sub-path with "Rewards are coming", no tab; filled by the economy (Module 4 / Phase 2) | Stage: 200 with the placeholder, no Rewards tab, unknown name 404 |
-| Shop / storefront tabs and pages | ARCHIVED | Spec ARCHIVE | — |
+| Shop / storefront tabs and pages | ARCHIVED | Spec ARCHIVE; revived as booths in [STOREFRONTS.md](STOREFRONTS.md) | — |
 | Posts / Community tabs | ARCHIVED | Spec ARCHIVE | — |
 | LFG / open-to-collab status | ARCHIVED | Spec ARCHIVE | — |
 | Raid settings, chat-popout settings | ARCHIVED | Spec ARCHIVE | — |
