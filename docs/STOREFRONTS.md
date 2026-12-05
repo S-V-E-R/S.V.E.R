@@ -1,6 +1,6 @@
 # Creator storefronts: one booth, three ways to sell
 
-Joe's plan of December 4, 2026, checked the same day against this repo, the legacy `S-V-E-R/Website` and `S-V-E-R/Core` repos, and Fourthwall's, Stripe's and the IRS's published docs. Corrections from that check are already applied here. Joe's decisions so far: a **10% platform fee**, a **$3 minimum price**, the official store on Fourthwall, and cosmetics priced only in a new earned balance. On December 5: no Renown welcome grant, signed-out visitors see merch and the store link, and the mall lists every creator's products so buyers can find merch without visiting a channel.
+Joe's plan of December 4, 2026, checked the same day against this repo, the legacy `S-V-E-R/Website` and `S-V-E-R/Core` repos, and Fourthwall's, Stripe's and the IRS's published docs. Corrections from that check are already applied here. Joe's decisions so far: a **10% platform fee**, a **$3 minimum price**, the official store on Fourthwall, and cosmetics priced only in a new earned balance. On December 5: no Renown welcome grant, merch and the store link show to everyone, and the mall lists every creator's products so buyers can find merch without visiting a channel.
 
 **Status:** specified, not started. It isn't one of the nine modules and doesn't start until Joe says so.
 
@@ -26,7 +26,7 @@ Fourthwall is the seller of record for merch, so S.V.E.R carries no shipping, re
 
 - **Sellers:** the same rule as earning today (`support::can_earn`): verified, authenticator 2FA, finished Stripe onboarding. Under-18 creators only through guardian-owned accounts. US sellers only at launch (see Tax).
 - **Buyers at S.V.E.R checkout:** signed in and verified (`profiles::signed_in` and `profiles::ensure_verified`, which every checkout handler calls before the gate), then the existing `card_gate` in `support.rs` ([SUPPORT.md](SUPPORT.md)): nobody under 13, and for ages 13 to 17 and accounts with no date of birth, a one-time guardian confirmation and the $50 monthly cap. The cap counts booth orders and open booth checkouts with Valor and subscriptions. It counts pre-tax amounts, since tax isn't known when the checkout starts.
-- **Merch buyers:** S.V.E.R can't enforce the guardian rule or the cap on Fourthwall's checkout, so booths hide merch add-to-cart from signed-in accounts under 18 or with no date of birth (the accounts `card_gate` treats as minors). Signed-out visitors see merch and the store link (Joe).
+- **Merch buyers:** merch and the store link show to everyone, signed in or not, at any age (Joe). S.V.E.R can't enforce the guardian rule or the cap on Fourthwall's checkout, so a merch purchase is between the buyer and Fourthwall under Fourthwall's terms, and merch doesn't count toward the $50 cap.
 
 ## Digital goods
 
@@ -94,7 +94,7 @@ S.V.E.R's own Fourthwall shop sells crest and faction merch and keeps the margin
 
 1. No print-on-demand vendor behind S.V.E.R's Stripe Checkout. That drops MERCH.md's ledger rows, vendor API, order emails and Settings → Orders.
 2. Launch moves from Phase 4 to phase 1 here.
-3. Fourthwall checkout can't apply MERCH.md's under-18 guardian rule or $50 cap. The store is linked, not embedded. Signed-out visitors see the link; signed-in accounts under 18 or with no date of birth don't.
+3. Fourthwall checkout can't apply MERCH.md's under-18 guardian rule or $50 cap. The store is linked, not embedded, and the link shows to everyone; Fourthwall's terms govern who can buy.
 4. Creator merch is creators' own Fourthwall shops, not a revenue split by creator tier.
 5. MERCH.md's rule stays: buying merch never changes faction influence, MAGNet, tiers or progression.
 
@@ -284,8 +284,8 @@ Migration numbers are picked at build time, above the ranges other branches hold
 
 | Phase | Scope | Done when |
 | --- | --- | --- |
-| 1. Official store, booths, digital goods | Official Fourthwall store linked from the footer and faction pages; booths, uploads with scanning, listings, licenses, cart, Checkout with Stripe Tax, Library, ledger postings, itemized Studio earnings, refunds, reports and takedowns, the store kill switch; share button and preview tags | A creator sells a pack and is paid on payday; a replayed Checkout webhook posts once; a refund reverses it; refunding one line of a two-creator cart reverses only that line; a taxed checkout posts tax to `usd:tax:sales`; an under-18 buyer is held to the guardian rule and the cap; the official-store link shows signed out and is hidden from a signed-in under-18 or no-date-of-birth account |
-| 2. Fourthwall merch | App review, OAuth connect, referral signup once the official store reaches Affiliate Plus, product sync, per-shop cart, webhooks with reconciliation, display-only Merch line, alerts | A connected shop's sale shows once in the booth, an alert and Studio, even when a webhook is missed or repeated; merch add-to-cart shows signed out and is hidden from a signed-in under-18 or no-date-of-birth account |
+| 1. Official store, booths, digital goods | Official Fourthwall store linked from the footer and faction pages; booths, uploads with scanning, listings, licenses, cart, Checkout with Stripe Tax, Library, ledger postings, itemized Studio earnings, refunds, reports and takedowns, the store kill switch; share button and preview tags | A creator sells a pack and is paid on payday; a replayed Checkout webhook posts once; a refund reverses it; refunding one line of a two-creator cart reverses only that line; a taxed checkout posts tax to `usd:tax:sales`; an under-18 buyer is held to the guardian rule and the cap; the official-store link shows to every visitor, signed in or not |
+| 2. Fourthwall merch | App review, OAuth connect, referral signup once the official store reaches Affiliate Plus, product sync, per-shop cart, webhooks with reconciliation, display-only Merch line, alerts | A connected shop's sale shows once in the booth, an alert and Studio, even when a webhook is missed or repeated; merch add-to-cart shows to every visitor |
 | 3. Commissions | Listings with slots, held payments, the accept window and automatic refund, delivery, auto-confirm, order threads, disputes in the staff console | A commission completes and pays on payday; one that isn't accepted refunds itself; two buyers can't both pay for the last slot; a refund and a chargeback, each before and after release, take the creator's share once from the right account and never leave `usd:held` negative; a dispute is decided by policy |
 | 4. Mall, live and sharing | Mall search and faction filter (organic order), live pin, `!shop`, short links, chat unfurl, QR codes, store traffic sources | Mall search returns products from every booth, merch included, and the official store, in organic order; a signed-out visitor finds and opens a creator's merch from the mall without visiting their channel; a short link and QR code reach the item; `!shop` posts the booth's shop card, which reaches the booth and from there the mall; a chat unfurl shows the card; a visit from a shared link records its source once |
 | 5a. Renown | Ledger unit and kinds, the four sources with caps, earn history, wallet display | Renown accrues correctly for a few weeks, with replays never granting twice, two users earning the same achievement both granted, and nothing granted for activity before launch |
@@ -321,4 +321,4 @@ Phase 5 can run alongside phases 2 to 4.
 | Fourthwall | App review route and timeline, scopes, and limits for a multi-shop app |
 | Stripe | Who files 1099s for our Express accounts today, and any review for holding commission money for weeks |
 | Accountant | Form types for digital sales and commissions; marketplace facilitator registration |
-| Lawyer | Commission terms and held-payment wording; license templates; listing content and takedown policy, including refunds after a takedown and whether sold files stay available after the seller's account is erased; Renown terms |
+| Lawyer | Commission terms and held-payment wording; license templates; listing content and takedown policy, including refunds after a takedown and whether sold files stay available after the seller's account is erased; showing merch to minors under Fourthwall's terms; Renown terms |
