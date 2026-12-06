@@ -2,7 +2,10 @@
 
 Joe's plan of December 4, 2026, checked the same day against this repo, the legacy `S-V-E-R/Website` and `S-V-E-R/Core` repos, and Fourthwall's, Stripe's and the IRS's published docs. Corrections from that check are already applied here. Joe's decisions so far: a **10% platform fee**, a **$3 minimum price**, the official store on Fourthwall, and cosmetics priced only in a new earned balance. On December 5: no Renown welcome grant, merch and the store link show to everyone, and the mall lists every creator's products so buyers can find merch without visiting a channel.
 
-**Status:** specified, not started. It isn't one of the nine modules and doesn't start until Joe says so.
+**Status:** specified; Joe started phase 1 on December 5, 2026. It isn't one of the nine modules. His phase 1 decisions that day:
+- The official store link is built behind a setting and stays hidden until S.V.E.R's Fourthwall shop exists.
+- Uploads are scanned by ClamAV (`clamd`) running on the server beside the API.
+- Stripe Tax isn't set up on the live account yet, so store sales stay switched off until tax registration is done.
 
 **What it revives:** the Profiles triage archived the legacy shop and storefront tabs ([PROFILES_PARITY.md](PROFILES_PARITY.md)). Booths bring them back as their own feature. Module 2 stays closed.
 
