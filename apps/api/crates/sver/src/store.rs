@@ -366,7 +366,8 @@ async fn add_image(
     tx.commit().await?;
     studio_view(&app, &user).await
 }
-/// DELETE /api/me/store/products/{id}/images/{key}: removes a preview image (`key` is URL-encoded).
+/// DELETE /api/me/store/products/{id}/images/{key}: removes a preview image. The key has a slash
+/// (`setup/{hash}`), so the route takes the rest of the path.
 async fn remove_image(
     State(app): State<App>,
     jar: CookieJar,
@@ -1152,7 +1153,7 @@ pub fn routes() -> Router<App> {
             post(add_image).layer(DefaultBodyLimit::max(media::UPLOAD_LIMIT)),
         )
         .route(
-            "/api/me/store/products/{id}/images/{key}",
+            "/api/me/store/products/{id}/images/{*key}",
             axum::routing::delete(remove_image),
         )
         .route("/api/me/store/products/{id}/files", post(start_file))

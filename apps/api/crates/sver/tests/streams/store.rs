@@ -87,6 +87,33 @@ fn file_of<'a>(booth: &'a Value, product: &str) -> &'a Value {
         .find(|p| p["id"] == product)
         .unwrap()["files"][0]
 }
+/// Adds a 96×96 PNG preview image to a listing; returns the booth as Studio sees it.
+async fn add_image(e: &Env, token: &str, product: &str) -> (StatusCode, Value) {
+    let image = image::RgbImage::from_fn(96, 96, |x, y| image::Rgb([x as u8, y as u8, 90]));
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let mut body = b"--img\r\nContent-Disposition: form-data; name=\"file\"; filename=\"p.png\"\r\nContent-Type: image/png\r\n\r\n".to_vec();
+    body.extend(png.into_inner());
+    body.extend(b"\r\n--img--\r\n");
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/api/me/store/products/{product}/images"))
+        .header("content-type", "multipart/form-data; boundary=img")
+        .header("cookie", format!("sver_dev={token}"))
+        .header("origin", &e.app.config.origin)
+        .extension(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()))
+        .body(Body::from(body))
+        .unwrap();
+    let response = sver::router(e.app.clone()).oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
 async fn make_seller(e: &Env, id: &str, name: &str) -> String {
     let token = person(e, id, name, true).await;
     for statement in [
@@ -192,6 +219,30 @@ async fn booths_list_scanned_files_and_take_reports() {
     assert_eq!(file_of(&booth, &pack)["status"], "CLEAN", "{booth}");
     assert_eq!(file_of(&booth, &pack)["version"], 1);
     assert_eq!(list(&pack).await, StatusCode::OK);
+    // Preview images are removed by their key, which has a slash in it.
+    let (status, booth) = add_image(&e, &seller, &pack).await;
+    assert_eq!(status, StatusCode::OK, "{booth}");
+    let images = |booth: &Value| {
+        booth["products"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == pack.as_str())
+            .unwrap()["images"]
+            .clone()
+    };
+    let key = images(&booth)[0]["key"].as_str().unwrap().to_string();
+    assert!(key.starts_with("setup/"), "{key}");
+    let (status, booth) = call(
+        &e,
+        "DELETE",
+        &format!("/api/me/store/products/{pack}/images/{key}"),
+        Some(&seller),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{booth}");
+    assert_eq!(images(&booth), json!([]));
     // What passed was copied to its own key; the staged upload is deleted.
     assert!(sver::store::maintain(&e.app).await.unwrap() > 0);
     assert_eq!(
