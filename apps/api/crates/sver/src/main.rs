@@ -216,6 +216,21 @@ async fn main() -> Result<(), String> {
         });
     }
     if app.config.videos.storage.available() {
+        // Store files share it too (docs/STOREFRONTS.md); one scan runs at a time.
+        let store = app.clone();
+        tokio::spawn(async move {
+            loop {
+                match sver::store::scan_one(&store).await {
+                    Ok(true) => {}
+                    _ => {
+                        if let Err(error) = sver::store::maintain(&store).await {
+                            eprintln!("store_event=delete_failed error={error:?}");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await
+                    }
+                }
+            }
+        });
         // Beacons share the private recording store; one worker keeps re-encodes one at a time.
         let beacons = app.clone();
         tokio::spawn(async move {

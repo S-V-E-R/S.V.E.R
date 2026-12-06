@@ -394,6 +394,54 @@ impl Storage {
             Storage::Disabled => Ok(None),
         }
     }
+    /// Like `get`, but reads at most `max + 1` bytes, so a caller can refuse an oversized object
+    /// without holding all of it.
+    pub async fn get_limited(
+        &self,
+        http: &reqwest::Client,
+        key: &str,
+        max: u64,
+    ) -> Res<Option<Vec<u8>>> {
+        use tokio::io::AsyncReadExt;
+        let unavailable = || Fail::unavailable("Media storage is unavailable.");
+        match self {
+            Storage::Filesystem(dir) => {
+                let file = match tokio::fs::File::open(dir.join(key)).await {
+                    Ok(file) => file,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(_) => return Err(unavailable()),
+                };
+                let mut bytes = Vec::new();
+                file.take(max + 1)
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(|_| unavailable())?;
+                Ok(Some(bytes))
+            }
+            Storage::S3(s3) => {
+                let mut response = s3
+                    .request(http, reqwest::Method::GET, key, b"")?
+                    .send()
+                    .await
+                    .map_err(|_| unavailable())?;
+                if response.status() == StatusCode::NOT_FOUND {
+                    return Ok(None);
+                }
+                if !response.status().is_success() {
+                    return Err(unavailable());
+                }
+                let mut bytes = Vec::new();
+                while let Some(chunk) = response.chunk().await.map_err(|_| unavailable())? {
+                    bytes.extend_from_slice(&chunk);
+                    if bytes.len() as u64 > max {
+                        break;
+                    }
+                }
+                Ok(Some(bytes))
+            }
+            Storage::Disabled => Ok(None),
+        }
+    }
     pub async fn get(&self, http: &reqwest::Client, key: &str) -> Res<Option<Vec<u8>>> {
         match self {
             Storage::Filesystem(dir) => match tokio::fs::read(dir.join(key)).await {
@@ -1287,6 +1335,7 @@ pub async fn cleanup(app: &App) -> Res<usize> {
         if (key.starts_with("emotes/") && crate::emotes::referenced(&mut tx, &key).await?)
             || crate::guilds::referenced(&mut tx, &key).await?
             || crate::catalog::referenced(&mut tx, &key).await?
+            || crate::store::referenced(&mut tx, &key).await?
             || in_use(&mut tx, &key).await?
         {
             // Push it back so the oldest-first batch moves past keys that are still used.
