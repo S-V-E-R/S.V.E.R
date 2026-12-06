@@ -1,5 +1,7 @@
 # Merch store (Phase 4)
 
+**Replaced in part on December 4, 2026:** Joe's [creator storefronts plan](STOREFRONTS.md#the-official-sver-store) moves the official store to S.V.E.R's own Fourthwall shop, launched with the storefronts' first phase, and makes creator merch creators' own Fourthwall shops. The vendor, checkout, ledger and order flow below no longer apply, nor do "Who can buy", "Before launch" and "Done when": Fourthwall's checkout can't apply the under-18 guardian rule or the $50 cap, so the store link shows to everyone and Fourthwall's terms govern who can buy (Joe, December 5). The rule that merch never changes faction influence, MAGNet, tiers or progression stays.
+
 Joe's decision on October 10, 2026: **a platform store.** Written the same day with **Proposed** defaults that Joe can change. Nothing here launches until Joe picks the print-on-demand vendor and signs its agreement ("Before launch").
 
 ## What it sells

@@ -11,7 +11,7 @@ Read `AGENTS.md` before working in this repo. What's built and what's left is in
 - **Progression:** [Progression](docs/PROGRESSION.md), [Achievements and cosmetics](docs/ACHIEVEMENTS.md), [Platform supporters and Founders](docs/SUPPORTERS.md)
 - **Creators and developers:** [Native alerts and overlays](docs/OVERLAYS.md), [OBS](docs/OBS.md), [SVER Desktop](docs/DESKTOP.md), [Developer platform](docs/DEVELOPER_PLATFORM.md), [S.V.E.R Plays](docs/PLAYS.md), [Fastmarch](docs/FASTMARCH.md)
 - **Apps:** [Mobile app for iOS and Android](docs/MOBILE.md)
-- **Revenue:** [S.V.E.R Ads](docs/ADVERTISERS.md), [Ad revenue sharing and Ad Valor](docs/ADS.md), [Merch store](docs/MERCH.md)
+- **Revenue:** [S.V.E.R Ads](docs/ADVERTISERS.md), [Ad revenue sharing and Ad Valor](docs/ADS.md), [Merch store](docs/MERCH.md), [Creator storefronts](docs/STOREFRONTS.md)
 - **Staff and safety:** [Admin tools](docs/ADMIN.md), [Viewer analytics](docs/ANALYTICS.md), [Take It Down removals](docs/TAKE_IT_DOWN.md), [Load test](docs/LOAD_TEST.md)
 - **Look and voice:** [Design](docs/DESIGN.md), [Motion](docs/MOTION.md), [Copy](docs/COPY.md), [Lore](docs/LORE.md)
 - **Legacy carryover notes:** [Live streams legacy triage](docs/LIVE_STREAMS_LEGACY.md), [Profiles legacy parity](docs/PROFILES_PARITY.md) (October 2026 audits; they cite the retired legacy codebase and local working notes, neither of which is in this repository)
