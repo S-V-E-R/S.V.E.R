@@ -309,6 +309,14 @@ async fn remove(
         // Kept for the report and any appeal.
         return Err(Fail::conflict("Staff removed this listing."));
     }
+    // Staff need the listing and its files to act on a report.
+    let reported: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reports WHERE target_type='store_product' AND target_id=$1 AND status='OPEN')")
+        .bind(&id).fetch_one(&mut *tx).await?;
+    if reported {
+        return Err(Fail::conflict(
+            "This listing has an open report, so it can't be deleted yet. You can unlist it.",
+        ));
+    }
     sqlx::query("INSERT INTO store_file_deletions(storage_key) SELECT storage_key FROM digital_assets WHERE product_id=$1 ON CONFLICT DO NOTHING")
         .bind(&id)
         .execute(&mut *tx)
@@ -634,10 +642,19 @@ fn zip_names(b: &[u8]) -> Result<Vec<String>, &'static str> {
         .rev()
         .find(|&i| b[i..].starts_with(b"PK\x05\x06"))
         .ok_or(BAD)?;
-    let count = u16at(end + 10)?;
+    let (on_disk, count, size) = (u16at(end + 8)?, u16at(end + 10)?, u32at(end + 12)?);
     let mut at = u32at(end + 16)?;
-    if count == 0xFFFF || at == 0xFFFF_FFFF {
+    if count == 0xFFFF
+        || at == 0xFFFF_FFFF
+        || size == 0xFFFF_FFFF
+        || (end >= 20 && b[end - 20..].starts_with(b"PK\x06\x07"))
+    {
         return Err("ZIP64 files aren't supported. Split the pack into smaller ZIPs.");
+    }
+    // Extractors find entries by the directory's size or count or a ZIP64 record; with the directory
+    // ending exactly at its end record and every count agreeing, they all see the names checked.
+    if on_disk != count || at.checked_add(size) != Some(end) {
+        return Err(MISMATCH);
     }
     let mut names = Vec::with_capacity(count);
     for _ in 0..count {
@@ -660,6 +677,9 @@ fn zip_names(b: &[u8]) -> Result<Vec<String>, &'static str> {
         }
         names.push(String::from_utf8_lossy(name).into_owned());
         at += 46 + n + extra + comment;
+    }
+    if at != end {
+        return Err(MISMATCH);
     }
     Ok(names)
 }
@@ -753,6 +773,16 @@ enum Verdict {
     Clean(String, Option<&'static str>),
     Reject(String, &'static str),
 }
+const UNSCANNABLE: &str = "We couldn't scan this file. Upload it again.";
+/// Store files move up to 100 MB, past the shared client's 10-second timeout.
+static TRANSFERS: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(900))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("SVER/2.0")
+        .build()
+        .unwrap_or_default()
+});
 /// Scans the next queued file. Returns whether there was one.
 pub async fn scan_one(app: &App) -> Res<bool> {
     let token = profiles::new_id();
@@ -774,22 +804,36 @@ pub async fn scan_one(app: &App) -> Res<bool> {
     // Production never passes a file unscanned, even if clamd was configured when it was queued.
     if app.config.store_clamd.is_none() && app.config.production {
         eprintln!("store_event=scan_waiting asset={asset} reason=no_clamd");
+        // Waiting isn't a failed attempt.
+        sqlx::query(
+            "UPDATE store_scan_jobs SET attempts=attempts-1 WHERE asset_id=$1 AND lease_token=$2",
+        )
+        .bind(&asset)
+        .bind(&token)
+        .execute(&app.db)
+        .await?;
         return retry_later(app, &asset, &token, 5).await;
     }
+    let storage = &app.config.videos.storage;
     // At most one byte over the limit is read, so an object swapped for a huge one can't fill memory.
-    let stored = app
-        .config
-        .videos
-        .storage
-        .get_limited(&app.http, &key, MAX_FILE_BYTES)
-        .await?;
+    // Failures that aren't the file's fault (storage, clamd) are retried with backoff, then
+    // rejected, so a file never stays in SCANNING.
+    let stored = storage.get_limited(&TRANSFERS, &key, MAX_FILE_BYTES).await;
     let mut checked = None;
     let verdict = match stored {
-        None => Verdict::Reject(String::new(), "The upload is missing. Upload it again."),
-        Some(bytes) if bytes.len() as u64 > MAX_FILE_BYTES => {
+        Err(_) if attempts < SCAN_ATTEMPTS => {
+            eprintln!("store_event=scan_retry asset={asset} reason=storage_read");
+            return retry_later(app, &asset, &token, attempts * attempts).await;
+        }
+        Err(_) => {
+            eprintln!("store_event=scan_failed asset={asset} reason=storage_read");
+            Verdict::Reject(String::new(), UNSCANNABLE)
+        }
+        Ok(None) => Verdict::Reject(String::new(), "The upload is missing. Upload it again."),
+        Ok(Some(bytes)) if bytes.len() as u64 > MAX_FILE_BYTES => {
             Verdict::Reject(String::new(), "Files can be up to 100 MB.")
         }
-        Some(bytes) => {
+        Ok(Some(bytes)) => {
             let sha: String = Sha256::digest(&bytes)
                 .iter()
                 .map(|b| format!("{b:02x}"))
@@ -809,7 +853,7 @@ pub async fn scan_one(app: &App) -> Res<bool> {
                         }
                         Err(error) => {
                             eprintln!("store_event=scan_failed asset={asset} error={error}");
-                            Verdict::Reject(sha, "We couldn't scan this file. Upload it again.")
+                            Verdict::Reject(sha, UNSCANNABLE)
                         }
                     },
                     None => Verdict::Clean(sha, Some("Not virus-scanned (development).")),
@@ -820,21 +864,40 @@ pub async fn scan_one(app: &App) -> Res<bool> {
         }
     };
     // The bytes that passed go to a key no upload URL names, so what's served is what was checked.
-    // The key is fixed per file, so a retry after a lost lease writes the same object.
-    let final_key = format!("store/{product}/{asset}");
-    if let (Verdict::Clean(..), Some(bytes)) = (&verdict, checked) {
-        app.config
-            .videos
-            .storage
-            .put_typed(
-                &app.http,
-                &final_key,
-                bytes,
-                "application/octet-stream",
-                "private, no-store",
-            )
-            .await?;
-    }
+    // The key is new for each lease, so a worker that lost its lease can't overwrite a file another
+    // worker committed; whatever doesn't get committed is queued for deletion.
+    let final_key = format!("store/{product}/{asset}-{token}");
+    let mut written = None;
+    let verdict = match (verdict, checked) {
+        (Verdict::Clean(sha, note), Some(bytes)) => {
+            let size = bytes.len() as i64;
+            let put = storage
+                .put_typed(
+                    &TRANSFERS,
+                    &final_key,
+                    bytes,
+                    "application/octet-stream",
+                    "private, no-store",
+                )
+                .await;
+            match put {
+                Ok(()) => {
+                    written = Some(size);
+                    Verdict::Clean(sha, note)
+                }
+                Err(_) => {
+                    queue_delete(&mut *app.db.acquire().await?, &final_key).await?;
+                    if attempts < SCAN_ATTEMPTS {
+                        eprintln!("store_event=scan_retry asset={asset} reason=storage_write");
+                        return retry_later(app, &asset, &token, attempts * attempts).await;
+                    }
+                    eprintln!("store_event=scan_failed asset={asset} reason=storage_write");
+                    Verdict::Reject(sha, UNSCANNABLE)
+                }
+            }
+        }
+        (verdict, _) => verdict,
+    };
     let mut tx = app.db.begin().await?;
     let leased = sqlx::query("DELETE FROM store_scan_jobs WHERE asset_id=$1 AND lease_token=$2")
         .bind(&asset)
@@ -843,6 +906,11 @@ pub async fn scan_one(app: &App) -> Res<bool> {
         .await?
         .rows_affected();
     if leased != 1 {
+        // The lease lapsed, or the listing was deleted while the scan ran.
+        if written.is_some() {
+            queue_delete(&mut tx, &final_key).await?;
+            tx.commit().await?;
+        }
         return Ok(true);
     }
     let verdict = match verdict {
@@ -864,12 +932,16 @@ pub async fn scan_one(app: &App) -> Res<bool> {
         }
         reject => reject,
     };
-    let (status, sha, note, stored_key) = match &verdict {
-        Verdict::Clean(sha, note) => ("CLEAN", sha, *note, &final_key),
-        Verdict::Reject(sha, note) => ("REJECTED", sha, Some(*note), &key),
+    // A clean file records the size that was checked and is served, not the upload's.
+    let (status, sha, note, stored_key, size) = match &verdict {
+        Verdict::Clean(sha, note) => ("CLEAN", sha, *note, &final_key, written),
+        Verdict::Reject(sha, note) => ("REJECTED", sha, Some(*note), &key, None),
     };
-    sqlx::query("UPDATE digital_assets SET scan_status=$2,sha256=NULLIF($3,''),scan_note=$4,storage_key=$5 WHERE id=$1 AND scan_status='SCANNING'")
-        .bind(&asset).bind(status).bind(sha).bind(note).bind(stored_key).execute(&mut *tx).await?;
+    let updated = sqlx::query("UPDATE digital_assets SET scan_status=$2,sha256=NULLIF($3,''),scan_note=$4,storage_key=$5,bytes=coalesce($6,bytes) WHERE id=$1 AND scan_status='SCANNING'")
+        .bind(&asset).bind(status).bind(sha).bind(note).bind(stored_key).bind(size).execute(&mut *tx).await?.rows_affected();
+    if updated == 0 && status == "CLEAN" {
+        queue_delete(&mut tx, &final_key).await?;
+    }
     queue_delete(&mut tx, &key).await?;
     tx.commit().await?;
     Ok(true)
@@ -1125,6 +1197,21 @@ mod tests {
         let mut swapped = zip(&["a.png"], false);
         swapped[30..35].copy_from_slice(b"a.exe");
         assert!(inspect(&swapped, "pack.zip").is_err(), "name mismatch");
+        // The end record counts fewer entries than the directory holds.
+        let mut hidden = zip(&["a.png", "b.exe"], false);
+        let end = hidden.len() - 22;
+        hidden[end + 8..end + 12].copy_from_slice(&[1, 0, 1, 0]);
+        assert!(inspect(&hidden, "pack.zip").is_err(), "short count");
+        // The directory size points extractors somewhere other than the offset does.
+        let mut sized = zip(&["a.png"], false);
+        let end = sized.len() - 22;
+        sized[end + 12] += 1;
+        assert!(inspect(&sized, "pack.zip").is_err(), "size disagrees");
+        let mut zip64 = zip(&["a.png"], false);
+        let end = zip64.len() - 22;
+        let locator = [b"PK\x06\x07".as_slice(), &[0; 16]].concat();
+        zip64.splice(end..end, locator);
+        assert!(inspect(&zip64, "pack.zip").is_err(), "ZIP64 locator");
         assert!(inspect(b"PK\x03\x04 truncated", "pack.zip").is_err());
 
         let png = b"\x89PNG\r\n\x1a\n....".as_slice();

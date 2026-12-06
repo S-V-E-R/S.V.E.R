@@ -335,15 +335,18 @@ async fn booths_list_scanned_files_and_take_reports() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     let stored = private.join("store").join(&pack);
     assert!(stored.exists());
-    let (status, _) = call(
-        &e,
-        "DELETE",
-        &format!("/api/me/store/products/{pack}"),
-        Some(&seller),
-        Value::Null,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let delete = || {
+        let (token, path) = (seller.clone(), format!("/api/me/store/products/{pack}"));
+        let e = &e;
+        async move { call(e, "DELETE", &path, Some(&token), Value::Null).await.0 }
+    };
+    assert_eq!(delete().await, StatusCode::CONFLICT, "open report");
+    sqlx::query("UPDATE reports SET status='DISMISSED' WHERE target_id=$1")
+        .bind(&pack)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(delete().await, StatusCode::OK);
     sver::store::maintain(&e.app).await.unwrap();
     assert_eq!(
         std::fs::read_dir(&stored).map(|d| d.count()).unwrap_or(0),
