@@ -1021,7 +1021,7 @@ async fn booth(State(app): State<App>, Path(name): Path<String>) -> Res<Json<Val
         .collect();
     let sales_open = !switches::off(&mut db, "store_sales").await?;
     Ok(Json(json!({
-        "owner": {"username": channel.username, "display_name": channel.display_name, "avatar": channel.avatar_key.map(|k| profiles::media_url(&app, &k))},
+        "owner": {"username": channel.username, "display_name": channel.display_name, "avatar": profiles::avatar_json(&app, channel.avatar_key.as_deref()), "faction": channel.faction},
         "products": products,
         "sales_open": sales_open,
     })))
@@ -1064,7 +1064,7 @@ async fn item(
     Ok(Json(json!({
         "id": r.0, "slug": slug, "title": r.1, "description": r.2, "price_cents": r.3, "pwyw": r.4,
         "license": r.5, "compatibility": r.6, "download_limit": r.7, "images": image_urls(&app, &r.8), "file": r.9,
-        "owner": {"username": channel.username, "display_name": channel.display_name, "avatar": channel.avatar_key.map(|k| profiles::media_url(&app, &k))},
+        "owner": {"username": channel.username, "display_name": channel.display_name, "avatar": profiles::avatar_json(&app, channel.avatar_key.as_deref()), "faction": channel.faction},
         "sales_open": sales_open, "can_report": can_report,
     })))
 }

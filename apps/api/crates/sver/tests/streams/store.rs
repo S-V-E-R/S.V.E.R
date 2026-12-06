@@ -269,6 +269,10 @@ async fn booths_list_scanned_files_and_take_reports() {
     assert_eq!(status, StatusCode::OK, "{public}");
     assert_eq!(public["products"].as_array().unwrap().len(), 1);
     assert_eq!(public["sales_open"], false);
+    // The owner has the same shape as elsewhere: avatar sizes (none yet) and faction, for the theme.
+    assert_eq!(public["owner"]["username"], "BoothSeller");
+    assert!(public["owner"]["avatar"].is_null());
+    assert!(public["owner"].as_object().unwrap().contains_key("faction"));
     let (status, item) = call(
         &e,
         "GET",
