@@ -48,7 +48,7 @@
 .store-editor .button { justify-self: start; }
 .store-files li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .store-scan-clean { color: var(--green); }
-.store-scan-rejected { color: var(--live); border-color: var(--live); }
+.store-scan-rejected { color: var(--red); border-color: var(--live); }
 .store-editor-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-top: 12px; }
 .store-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 16px; }
 .store-confirm p { margin: 0; flex-basis: 100%; }

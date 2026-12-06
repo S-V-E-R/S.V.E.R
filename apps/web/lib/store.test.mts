@@ -13,7 +13,9 @@ test("typed prices become cents, and anything else is refused", () => {
   assert.equal(cents("5"), 500);
   assert.equal(cents("$4.99"), 499);
   assert.equal(cents(" 12.5 "), 1250);
-  for (const bad of ["", "abc", "4.999", "-3", "1e3", "3,00"]) assert.equal(cents(bad), null, bad);
+  assert.equal(cents("1,000"), 100000);
+  assert.equal(cents("$1,000.00"), 100000);
+  for (const bad of ["", "abc", "4.999", "-3", "1e3", "3,00", "1,00", "10,0000"]) assert.equal(cents(bad), null, bad);
 });
 
 test("file sizes read in KB and MB", () => {

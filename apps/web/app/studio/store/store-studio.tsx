@@ -113,7 +113,7 @@ function ProductEditor({ product, view, username, onView, onDeleted }: { product
       <ListingFields product={product} state={state} disabled={!editable || busy} />
       <label className="field"><span>Status</span><select name="status" defaultValue={product.status} disabled={!editable || busy} aria-invalid={state.field === "status"} aria-describedby={`${product.id}-status-help`}>
         {(Object.keys(LISTING_STATUS) as ListingStatus[]).map(s => <option key={s} value={s}>{LISTING_STATUS[s]}</option>)}
-      </select><small id={`${product.id}-status-help`}>Listed items show in your booth. Unlisted items open only from their link. A listing can go live once a file has passed its checks.</small></label>
+      </select><small id={`${product.id}-status-help`}>Listed items show in your booth and open from their link. Unlisted hides a listing without deleting it. A listing can go live once a file has passed its checks.</small></label>
       <Status state={state} />
       <button disabled={!editable || busy}>Save listing</button>
     </form>
@@ -139,9 +139,9 @@ function ProductEditor({ product, view, username, onView, onDeleted }: { product
     <Status state={mediaState} />
 
     <div className="store-editor-foot">
-      {product.status !== "DRAFT" && ready && view.booth?.status === "OPEN" && !product.removed && <Link href={itemPath(username, product.slug)}>View listing</Link>}
+      {product.status === "LISTED" && ready && view.booth?.status === "OPEN" && !product.removed && <Link href={itemPath(username, product.slug)}>View listing</Link>}
       {!product.removed && (deleting
-        ? <div className="panel store-confirm"><p>Delete &ldquo;{product.title}&rdquo; and all its files? This can&apos;t be undone.</p><button className="danger" disabled={busy} onClick={() => void remove()}>Delete listing</button> <button className="quiet" onClick={() => setDeleting(false)}>Cancel</button></div>
+        ? <div className="panel store-confirm" role="group" aria-labelledby={`${product.id}-delete-q`}><p id={`${product.id}-delete-q`}>Delete &ldquo;{product.title}&rdquo; and all its files? This can&apos;t be undone.</p><button className="danger" autoFocus disabled={busy} onClick={() => void remove()}>Delete listing</button> <button className="quiet" onClick={() => setDeleting(false)}>Cancel</button></div>
         : <button type="button" className="small quiet danger-text" onClick={() => setDeleting(true)}>Delete listing</button>)}
     </div>
   </div>;
@@ -150,12 +150,14 @@ function ProductEditor({ product, view, username, onView, onDeleted }: { product
 export default function StoreStudio({ username }: { username: string }) {
   const [data, setData] = useState<StudioView | null>(null);
   const [state, setState] = useState<SaveState>({});
+  const [loadError, setLoadError] = useState<SaveState>({});
   const [newState, setNewState] = useState<SaveState>({});
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const load = useCallback(async () => {
     const result = await send<StudioView>("GET", "/api/me/booth");
-    if (result.ok) setData(result.data); else setState(result);
+    // A failed refresh keeps the last view; its error shows only before anything has loaded.
+    if (result.ok) { setData(result.data); setLoadError({}); } else setLoadError(result);
   }, []);
   useLoad(load);
   // Scans run in the background; refresh until every file has a verdict.
@@ -181,8 +183,8 @@ export default function StoreStudio({ username }: { username: string }) {
     if (result.ok) { setData(result.data); setEditing(result.data.products[0]?.id ?? null); form.reset(); }
   }
 
-  if (!data) return state.error
-    ? <><h1>Store</h1><Status state={state} /><button type="button" className="small quiet" onClick={() => { setState({}); void load(); }}>Try again</button></>
+  if (!data) return loadError.error
+    ? <><h1>Store</h1><Status state={loadError} /><button type="button" className="small quiet" onClick={() => { setLoadError({}); void load(); }}>Try again</button></>
     : <p className="loading" role="status">Loading your store…</p>;
   const open = data.booth?.status === "OPEN";
   return <>
@@ -192,7 +194,7 @@ export default function StoreStudio({ username }: { username: string }) {
     {!data.sales_open && <p className="notice">Checkout isn&apos;t open yet. People can see your booth and listings, but they can&apos;t buy until it opens.</p>}
     {!data.uploads && <p className="notice">File uploads aren&apos;t available yet.</p>}
 
-    <Section title="Your booth" intro={open ? "Your booth is open. Listed items show there; closing it hides the booth and every listing." : "Open your booth to start adding listings. Nobody sees it until you list something."}>
+    <Section title="Your booth" intro={open ? "Your booth is open. Listed items show there; closing it hides the booth and every listing." : `Open your booth to start adding listings. Once it's open, anyone can visit sver.tv${boothPath(username)}, even before you list anything.`}>
       <div className="row wrap">
         {open ? <><Link className="button small quiet" href={boothPath(username)}>View your booth</Link><button className="small quiet" disabled={busy} onClick={() => void setOpen(false)}>Close booth</button></>
           : <button className="small" disabled={busy || !data.can_sell} onClick={() => void setOpen(true)}>Open booth</button>}

@@ -37,9 +37,10 @@ export function price(cents: number, pwyw = false): string {
 
 /** Dollars typed in a price field, as cents; null when it isn't a price. */
 export function cents(input: string): number | null {
-  const match = /^\$?\s*(\d{1,6})(?:\.(\d{1,2}))?$/.exec(input.trim());
+  // Commas only as thousands separators, so "3,00" is refused rather than read as $300.
+  const match = /^\$?\s*(\d{1,6}|\d{1,3}(?:,\d{3})+)(?:\.(\d{1,2}))?$/.exec(input.trim());
   if (!match) return null;
-  return Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  return Number(match[1].replaceAll(",", "")) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
 }
 
 /** "48 KB", "3.2 MB". */

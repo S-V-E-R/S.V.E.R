@@ -32,7 +32,7 @@ export default async function ItemPage({ params }: { params: Params }) {
   const [cover, ...more] = item.images;
   return <div className="store-page" data-theme={owner.faction ?? "neutral"}>
     <p><Link href={boothPath(owner.username)}>← {owner.display_name}&apos;s store</Link></p>
-    <article className="store-item frame">
+    <article className="store-item panel">
       <div className="store-gallery">
         {/* eslint-disable-next-line @next/next/no-img-element -- media CDN image */}
         {cover ? <img src={cover.large} alt={`${item.title}, cover image`} width={1600} height={1600} /> : <span className="store-card-blank" aria-hidden="true" />}
