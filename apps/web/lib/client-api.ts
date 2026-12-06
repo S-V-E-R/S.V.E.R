@@ -60,6 +60,18 @@ export function useSignInElsewhere(active: boolean, to?: string) {
 
 /** Runs an async loader on mount and whenever it changes. Loaders set state only after awaiting the
  *  network, which react-hooks/set-state-in-effect cannot tell apart from a synchronous update. */
+/** PUTs a file straight to a signed upload URL, reporting progress; resolves whether it was stored. */
+export function putFile(url: string, file: File, progress: (fraction: number) => void) {
+  return new Promise<boolean>(resolve => {
+    const request = new XMLHttpRequest();
+    request.open("PUT", url);
+    request.upload.onprogress = e => { if (e.lengthComputable) progress(e.loaded / e.total); };
+    request.onload = () => resolve(request.status >= 200 && request.status < 300);
+    request.onerror = () => resolve(false);
+    request.send(file);
+  });
+}
+
 export function useLoad(load: () => Promise<unknown>) {
   useEffect(() => { void load(); }, [load]);
 }
