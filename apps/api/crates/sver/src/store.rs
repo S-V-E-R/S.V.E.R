@@ -317,7 +317,9 @@ async fn remove(
             "This listing has an open report, so it can't be deleted yet. You can unlist it.",
         ));
     }
-    sqlx::query("INSERT INTO store_file_deletions(storage_key) SELECT storage_key FROM digital_assets WHERE product_id=$1 ON CONFLICT DO NOTHING")
+    // Deleting the file rows (not just reading them) waits for a scan that's committing, so the key
+    // queued is the one it committed.
+    sqlx::query("WITH gone AS (DELETE FROM digital_assets WHERE product_id=$1 RETURNING storage_key) INSERT INTO store_file_deletions(storage_key) SELECT storage_key FROM gone ON CONFLICT DO NOTHING")
         .bind(&id)
         .execute(&mut *tx)
         .await?;
@@ -656,12 +658,15 @@ fn zip_names(b: &[u8]) -> Result<Vec<String>, &'static str> {
     if on_disk != count || at.checked_add(size) != Some(end) {
         return Err(MISMATCH);
     }
+    let directory = at;
     let mut names = Vec::with_capacity(count);
+    let mut spans = Vec::with_capacity(count);
     for _ in 0..count {
         if b.get(at..at + 4) != Some(b"PK\x01\x02") {
             return Err(BAD);
         }
-        if u16at(at + 8)? & 1 != 0 {
+        let flags = u16at(at + 8)?;
+        if flags & 1 != 0 {
             return Err("Password-protected ZIP files can't be scanned.");
         }
         let (n, extra, comment) = (u16at(at + 28)?, u16at(at + 30)?, u16at(at + 32)?);
@@ -675,10 +680,33 @@ fn zip_names(b: &[u8]) -> Result<Vec<String>, &'static str> {
         {
             return Err(MISMATCH);
         }
+        // Where this entry's data (and its data descriptor, if flagged) ends.
+        let mut stop = local + 30 + local_n + local_extra + u32at(at + 20)?;
+        if flags & 8 != 0 {
+            stop += if b.get(stop..stop + 4) == Some(b"PK\x07\x08") {
+                16
+            } else {
+                12
+            };
+        }
+        spans.push((local, stop));
         names.push(String::from_utf8_lossy(name).into_owned());
         at += 46 + n + extra + comment;
     }
     if at != end {
+        return Err(MISMATCH);
+    }
+    // Local entries must cover everything before the directory, with no gaps: streaming readers
+    // walk local headers and never read the directory.
+    spans.sort_unstable();
+    let mut next = 0;
+    for (start, stop) in spans {
+        if start != next {
+            return Err(MISMATCH);
+        }
+        next = stop;
+    }
+    if next != directory {
         return Err(MISMATCH);
     }
     Ok(names)
@@ -865,11 +893,15 @@ pub async fn scan_one(app: &App) -> Res<bool> {
     };
     // The bytes that passed go to a key no upload URL names, so what's served is what was checked.
     // The key is new for each lease, so a worker that lost its lease can't overwrite a file another
-    // worker committed; whatever doesn't get committed is queued for deletion.
+    // worker committed.
     let final_key = format!("store/{product}/{asset}-{token}");
     let mut written = None;
     let verdict = match (verdict, checked) {
         (Verdict::Clean(sha, note), Some(bytes)) => {
+            // Reserved for deletion before the write, due after any lease could end; committing
+            // the file drops the reservation, so every other outcome deletes it.
+            sqlx::query("INSERT INTO store_file_deletions(storage_key,created_at) VALUES($1,now()+interval '1 hour') ON CONFLICT DO NOTHING")
+                .bind(&final_key).execute(&app.db).await?;
             let size = bytes.len() as i64;
             let put = storage
                 .put_typed(
@@ -886,7 +918,6 @@ pub async fn scan_one(app: &App) -> Res<bool> {
                     Verdict::Clean(sha, note)
                 }
                 Err(_) => {
-                    queue_delete(&mut *app.db.acquire().await?, &final_key).await?;
                     if attempts < SCAN_ATTEMPTS {
                         eprintln!("store_event=scan_retry asset={asset} reason=storage_write");
                         return retry_later(app, &asset, &token, attempts * attempts).await;
@@ -907,10 +938,6 @@ pub async fn scan_one(app: &App) -> Res<bool> {
         .rows_affected();
     if leased != 1 {
         // The lease lapsed, or the listing was deleted while the scan ran.
-        if written.is_some() {
-            queue_delete(&mut tx, &final_key).await?;
-            tx.commit().await?;
-        }
         return Ok(true);
     }
     let verdict = match verdict {
@@ -924,7 +951,6 @@ pub async fn scan_one(app: &App) -> Res<bool> {
             let copied: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM digital_assets a JOIN store_products p ON p.id=a.product_id WHERE a.sha256=$1 AND a.scan_status='CLEAN' AND p.owner_id<>$2 AND p.removed_at IS NULL)")
                 .bind(&sha).bind(&owner).fetch_one(&mut *tx).await?;
             if copied {
-                queue_delete(&mut tx, &final_key).await?;
                 Verdict::Reject(sha, "Another booth already sells this exact file.")
             } else {
                 Verdict::Clean(sha, note)
@@ -939,8 +965,11 @@ pub async fn scan_one(app: &App) -> Res<bool> {
     };
     let updated = sqlx::query("UPDATE digital_assets SET scan_status=$2,sha256=NULLIF($3,''),scan_note=$4,storage_key=$5,bytes=coalesce($6,bytes) WHERE id=$1 AND scan_status='SCANNING'")
         .bind(&asset).bind(status).bind(sha).bind(note).bind(stored_key).bind(size).execute(&mut *tx).await?.rows_affected();
-    if updated == 0 && status == "CLEAN" {
-        queue_delete(&mut tx, &final_key).await?;
+    if updated == 1 && status == "CLEAN" {
+        sqlx::query("DELETE FROM store_file_deletions WHERE storage_key=$1")
+            .bind(&final_key)
+            .execute(&mut *tx)
+            .await?;
     }
     queue_delete(&mut tx, &key).await?;
     tx.commit().await?;
@@ -948,7 +977,7 @@ pub async fn scan_one(app: &App) -> Res<bool> {
 }
 /// Deletes queued store objects from private storage. Returns how many went.
 pub async fn maintain(app: &App) -> Res<usize> {
-    let keys: Vec<String> = sqlx::query_scalar("SELECT d.storage_key FROM store_file_deletions d WHERE NOT EXISTS(SELECT 1 FROM digital_assets a WHERE a.storage_key=d.storage_key AND a.scan_status<>'REJECTED') ORDER BY d.created_at LIMIT 50")
+    let keys: Vec<String> = sqlx::query_scalar("SELECT d.storage_key FROM store_file_deletions d WHERE NOT EXISTS(SELECT 1 FROM digital_assets a WHERE a.storage_key=d.storage_key AND a.scan_status<>'REJECTED') AND d.created_at<=now() ORDER BY d.created_at LIMIT 50")
         .fetch_all(&app.db).await?;
     let mut deleted = 0;
     for key in keys {
@@ -1049,7 +1078,7 @@ pub async fn remove_media(db: &mut PgConnection, root: &str) -> Res<Vec<String>>
 /// cascade away. Nothing is sold yet; once sales exist, whether sold files outlive the seller is a
 /// policy question (docs/STOREFRONTS.md "Access after removal").
 pub async fn erase(db: &mut PgConnection, user: &str) -> Res<()> {
-    sqlx::query("INSERT INTO store_file_deletions(storage_key) SELECT a.storage_key FROM digital_assets a JOIN store_products p ON p.id=a.product_id WHERE p.owner_id=$1 ON CONFLICT DO NOTHING")
+    sqlx::query("WITH gone AS (DELETE FROM digital_assets a USING store_products p WHERE p.id=a.product_id AND p.owner_id=$1 RETURNING a.storage_key) INSERT INTO store_file_deletions(storage_key) SELECT storage_key FROM gone ON CONFLICT DO NOTHING")
         .bind(user).execute(db).await?;
     Ok(())
 }
@@ -1063,7 +1092,7 @@ pub async fn report_target(
     reporter: &str,
 ) -> Res<Option<(String, String, Value)>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT u.id,u.username,jsonb_build_object('title',p.title,'description',p.description,'image',CASE WHEN cardinality(p.image_keys)>0 THEN p.image_keys[1]||'/400.webp' END,'images',p.image_keys,'slug',p.slug) {PUBLIC} AND p.id=$1 AND p.owner_id<>$2"
+        "SELECT u.id,u.username,jsonb_build_object('title',p.title,'description',p.description,'image',CASE WHEN cardinality(p.image_keys)>0 THEN p.image_keys[1]||'/400.webp' END,'images',p.image_keys,'slug',p.slug) {PUBLIC} AND p.id=$1 AND p.owner_id<>$2 FOR SHARE OF p"
     )))
     .bind(id)
     .bind(reporter)
@@ -1212,6 +1241,12 @@ mod tests {
         let locator = [b"PK\x06\x07".as_slice(), &[0; 16]].concat();
         zip64.splice(end..end, locator);
         assert!(inspect(&zip64, "pack.zip").is_err(), "ZIP64 locator");
+        // A local entry the directory doesn't list, which streaming readers would still extract.
+        let mut stray = zip(&["a.png"], false);
+        stray.splice(35..35, zip(&["b.exe"], false)[..35].to_vec());
+        let end = stray.len() - 22;
+        stray[end + 16..end + 20].copy_from_slice(&70u32.to_le_bytes());
+        assert!(inspect(&stray, "pack.zip").is_err(), "unlisted local entry");
         assert!(inspect(b"PK\x03\x04 truncated", "pack.zip").is_err());
 
         let png = b"\x89PNG\r\n\x1a\n....".as_slice();
