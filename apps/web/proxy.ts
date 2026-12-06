@@ -4,7 +4,7 @@ import { NextResponse, type NextRequest } from "next/server";
 // canonical casing (308) and rename-hold redirects (302, no-store). Static routes are excluded
 // by the matcher; reserved names guarantee no user shadows them.
 // Every top-level route in app/, so static pages never spend a resolve call on the API.
-const STATIC = new Set(["api", "_next", "login", "signup", "oauth-signup", "oauth", "forgot", "reset", "verify", "mfa", "welcome", "choose-side", "choose-faction", "account", "settings", "studio", "admin", "following", "messages", "notifications", "wallet", "browse", "search", "magnet", "war-map", "factions", "guilds", "g", "squads", "wall", "supporters", "advertise", "go", "dock", "unsubscribe", "about", "roadmap", "help", "terms", "privacy", "guidelines", "dmca", "contact", "take-it-down", "open-data", "credits", "developers", "crowdsync", "favicon.ico", "apple-icon.png", "robots.txt", "manifest.webmanifest"]);
+const STATIC = new Set(["api", "_next", "login", "signup", "oauth-signup", "oauth", "forgot", "reset", "verify", "mfa", "welcome", "choose-side", "choose-faction", "account", "settings", "studio", "admin", "following", "messages", "notifications", "wallet", "browse", "search", "magnet", "war-map", "factions", "guilds", "g", "squads", "wall", "supporters", "advertise", "go", "dock", "unsubscribe", "about", "roadmap", "help", "terms", "privacy", "guidelines", "dmca", "contact", "take-it-down", "open-data", "credits", "developers", "crowdsync", "store", "favicon.ico", "apple-icon.png", "robots.txt", "manifest.webmanifest"]);
 const TABS: Record<string, string> = { wall: "/wall", schedule: "/schedule", about: "/about", videos: "/videos" };
 const NAME = /^[A-Za-z0-9_]{1,40}$/;
 const api = () => process.env.API_INTERNAL_ORIGIN || "http://127.0.0.1:8080";
@@ -21,6 +21,11 @@ function to(request: NextRequest, path: string, status: 302 | 308, query = reque
 export async function proxy(request: NextRequest) {
   const segments = request.nextUrl.pathname.split("/").filter(Boolean);
   if (["videos", "clips", "embed", "beacons"].includes(segments[0])) return NextResponse.next();
+  // Booths follow their owner's renames like channels do: /store/{name}[/{slug}].
+  if (segments[0] === "store" && segments.length > 1 && NAME.test(segments[1])) {
+    const moved = await rehome(request, "/store", segments[1], segments.slice(2));
+    if (moved) return moved;
+  }
   if (segments.length === 0 || STATIC.has(segments[0])) {
     // Signed-in pages read this to bring a signed-out visitor back here after login (loginPath in app/session.ts).
     // Always set here, so a value sent by the client never reaches a page.
@@ -41,17 +46,22 @@ export async function proxy(request: NextRequest) {
     const search = query.size ? `?${query}` : "";
     return to(request, `/${first}${TABS[tab] ?? ""}`, 308, search);
   }
+  return (await rehome(request, "", first, rest)) ?? NextResponse.next();
+}
+
+/** Sends {prefix}/{name}/{rest} to the channel's current name: 302 during a rename hold, 308 to its casing. */
+async function rehome(request: NextRequest, prefix: string, name: string, rest: string[]) {
   let resolved: { username?: string; redirect_to?: string } | null = null;
   try {
-    const response = await fetch(`${api()}/api/channels/${encodeURIComponent(first)}/resolve`, { cache: "no-store" });
+    const response = await fetch(`${api()}/api/channels/${encodeURIComponent(name)}/resolve`, { cache: "no-store" });
     if (response.ok) resolved = await response.json();
   } catch {
     resolved = null;
   }
   const sub = rest.length ? `/${rest.join("/")}` : "";
-  if (resolved?.redirect_to) return to(request, `/${resolved.redirect_to}${sub}`, 302);
-  if (resolved?.username && resolved.username !== first) return to(request, `/${resolved.username}${sub}`, 308);
-  return NextResponse.next();
+  if (resolved?.redirect_to) return to(request, `${prefix}/${resolved.redirect_to}${sub}`, 302);
+  if (resolved?.username && resolved.username !== name) return to(request, `${prefix}/${resolved.username}${sub}`, 308);
+  return null;
 }
 
 export const config = { matcher: ["/((?!api/|_next/|favicon\\.ico).*)"] };

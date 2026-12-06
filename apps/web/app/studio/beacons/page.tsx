@@ -4,7 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Section } from "../../../components/Form";
 import { GamePicker } from "../../../components/GamePicker";
-import { send, useLoad } from "../../../lib/client-api";
+import { putFile, send, useLoad } from "../../../lib/client-api";
 import { beaconPath, compact, type BeaconItem } from "../../../lib/beacons";
 import type { Chip } from "../../../lib/types";
 import { duration } from "../../../lib/videos";
@@ -63,18 +63,6 @@ function CropTool({ src, crop, onChange }: { src: string; crop: Crop; onChange: 
   </div>;
 }
 
-/** PUT straight to the signed upload URL, with progress. */
-function upload(url: string, file: File, progress: (fraction: number) => void) {
-  return new Promise<boolean>(resolve => {
-    const request = new XMLHttpRequest();
-    request.open("PUT", url);
-    request.upload.onprogress = e => { if (e.lengthComputable) progress(e.loaded / e.total); };
-    request.onload = () => resolve(request.status >= 200 && request.status < 300);
-    request.onerror = () => resolve(false);
-    request.send(file);
-  });
-}
-
 function BeaconStudio() {
   const params = useSearchParams();
   const [data, setData] = useState<Studio | null>(null);
@@ -128,7 +116,7 @@ function BeaconStudio() {
     const created = await send<{ id: string; upload: { url: string } | null }>("POST", "/api/me/beacons", { source: "UPLOAD", title: uploadTitle, category_id: category, publish, request_id: crypto.randomUUID() });
     if (!created.ok || !created.data.upload) { setBusy(false); setMessage(created.ok ? "The upload couldn't start." : created.error); return; }
     setProgress(0);
-    const sent = await upload(created.data.upload.url, file, setProgress);
+    const sent = await putFile(created.data.upload.url, file, setProgress);
     setProgress(null);
     if (!sent) { setBusy(false); setMessage("The upload was interrupted. Try again."); await load(); return; }
     await act("POST", `/api/beacons/${created.data.id}/complete`, undefined, "Uploaded. We're checking and processing your video.");
