@@ -338,7 +338,7 @@ a.nav-item:hover { color: var(--ink); background: var(--tint); text-decoration: 
 .danger-text { color: var(--red); }
 .deletion { margin-top: 24px; display: flex; align-items: center; gap: 32px; justify-content: space-between; }
 .deletion h2 { font-size: 21px; margin: 8px 0; }
-.deletion ul { margin: 8px 0 0; padding-left: 20px; }
+.deletion ul { margin: 8px 0 0; padding-left: 24px; }
 .signout { margin-top: 24px; }
 
 /* ---------- Phones ("Phones": below 960px the sidebar becomes a drawer) ---------- */
@@ -400,7 +400,7 @@ img.crest { flex: none; display: block; }
   .deletion { flex-direction: column; align-items: flex-start; }
 }
 @media (max-width: 700px) {
-  .topbar { flex-wrap: wrap; padding: 8px 16px; gap: 8px 6px; }
+  .topbar { flex-wrap: wrap; padding: 8px 16px; gap: 8px 4px; }
   .topbar-space { display: none; }
   .player-chip > svg { display: none; }
   .topbar .logo { margin-right: auto; }
@@ -412,8 +412,8 @@ img.crest { flex: none; display: block; }
   .topbar .search:focus-within input, .topbar .search:has(input:not(:placeholder-shown)) input { position: static; opacity: 1; }
   .topbar-actions { gap: 8px; }
   .player-chip-text { display: none; }
-  .topbar-link { padding: 10px 6px; }
-  .topbar-actions .button { padding: 0 14px; }
+  .topbar-link { padding: 8px 4px; min-height: 44px; display: inline-flex; align-items: center; }
+  .topbar-actions .button { padding: 0 12px; }
   .entry-page { padding: 32px 16px 24px; }
   .auth-panel { padding: 24px 24px; }
   .account-page { padding: 24px 16px; }
