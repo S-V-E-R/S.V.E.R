@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
+process.chdir(path.join(__dirname, "..")); // Paths below are from the repo root, wherever this is run from.
 const webRequire = createRequire(path.resolve("apps/web/package.json"));
-const { JSDOM } = require(process.argv[2] || "jsdom");
+const { JSDOM } = process.argv[2] ? require(process.argv[2]) : webRequire("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/" });
 global.window = dom.window;
 global.document = dom.window.document;
