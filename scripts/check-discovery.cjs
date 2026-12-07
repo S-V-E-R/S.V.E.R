@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
+process.chdir(path.join(__dirname, "..")); // Paths below are from the repo root, wherever this is run from.
 const webRequire = createRequire(path.resolve("apps/web/package.json"));
-const { JSDOM } = require(process.argv[2] || "jsdom");
+const { JSDOM } = process.argv[2] ? require(process.argv[2]) : webRequire("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/" });
 global.window = dom.window;
 global.document = dom.window.document;
@@ -34,7 +35,7 @@ const first = card("First", { label: "New creator", fresh: true }), second = car
 let home = { live: [first, second], following: [], faction: null, fresh: [first], spotlights: [{ kind: "first_stream", reason: "First stream on S.V.E.R", stream: first }, { kind: "staff", reason: "Community pick", stream: null, user: { username: "Quiet", display_name: "Quiet" } }], recent: [] };
 let account = null;
 const deps = {
-  "../lib/server-api": { apiGet: async url => ({ data: url === "/api/discovery/home" ? home : null }) },
+  "../lib/server-api": { apiGet: async url => ({ data: url === "/api/discovery/home" ? home : null }), viewerLanguages: async () => ["en"] },
   "./session": { currentAccount: async () => account },
   "../Avatar": { Avatar: ({ name }) => React.createElement("span", null, name) },
 };
@@ -55,7 +56,7 @@ const position = (html, id) => html.indexOf(`id="${id}"`);
   assert.match(html, /First stream on S.V.E.R/, "spotlight reason in the rotation");
   assert.match(html, /href="\/signup"[^>]*>Enlist/, "front line offers Enlist to guests");
   assert.match(html, /src="https:\/\/media.example\/thumbs\/b-second\/1.webp\?v=0"/, "live still on the card");
-  assert.doesNotMatch(html, /<video/, "previews never start playback");
+  assert.equal(html.match(/<video/g)?.length, 1, "only the rotation's current slide plays; stream cards never do");
   // Signed in with a faction: the own-faction shelf after Live now; Following · live is in the sidebar.
   account = { username: "Viewer", faction: "glint" };
   home = { ...home, following: [second], faction: [first] };

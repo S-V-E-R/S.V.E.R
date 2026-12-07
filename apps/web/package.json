@@ -9,7 +9,7 @@
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "node --test lib/*.test.mts && node ../../scripts/check-signup.cjs"
+    "test": "node --test lib/*.test.mts && node ../../scripts/check-signup.cjs && node ../../scripts/check-chat.cjs && node ../../scripts/check-discovery.cjs && node ../../scripts/check-roadmap.cjs && node ../../scripts/check-shell.cjs && node ../../scripts/check-stream-studio.cjs && node ../../scripts/check-take-it-down.cjs"
   },
   "dependencies": {
     "hls.js": "^1.7.4",
