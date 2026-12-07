@@ -23,7 +23,7 @@ export default async function RoadmapPage() {
     <RoadmapProgress initial={roadmap} />
     <section aria-labelledby="pages-title">
       <h2 id="pages-title">Alongside the modules</h2>
-      <p className="site-prose">The <Link href="/about">About</Link>, <Link href="/help">Help & FAQ</Link>, faction information and policy pages are live. The public <Link href="/take-it-down">Take It Down request form</Link> and removal workflow are in place. Legal and support information is still being reviewed before wider launch.</p>
+      <p className="site-prose">The <Link href="/about">About</Link>, <Link href="/help">Help & FAQ</Link>, faction information and policy pages are live. The public <Link href="/take-it-down">Take It Down request form</Link> and removal workflow are in place.</p>
     </section>
     <section aria-labelledby="later-title">
       <h2 id="later-title">After the core</h2>

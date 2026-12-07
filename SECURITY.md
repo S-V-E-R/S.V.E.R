@@ -10,7 +10,7 @@ Use GitHub's private vulnerability reporting: open the repository's **Security**
 - steps to reproduce it;
 - what an attacker could do with it.
 
-We aim to reply within 3 days and to keep you updated until it's fixed. Once a fix ships, we're happy to credit you unless you'd rather stay anonymous.
+We'll reply and keep you updated until it's fixed. Once a fix ships, we'll credit you unless you'd rather stay anonymous.
 
 ## Scope
 
