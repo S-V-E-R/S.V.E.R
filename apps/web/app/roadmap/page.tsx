@@ -6,7 +6,7 @@ import { parseRoadmap, type Roadmap } from "./data";
 
 export const metadata: Metadata = {
   title: "Roadmap | S.V.E.R",
-  description: "What is available on S.V.E.R, what is being built and what comes next: accounts, profiles, live streams, factions and fair discovery.",
+  description: "What is available on S.V.E.R and what comes next: accounts, profiles, live streams, factions and fair discovery.",
   alternates: { canonical: "https://sver.tv/roadmap" },
 };
 
@@ -18,7 +18,7 @@ export default async function RoadmapPage() {
   } catch {
     // The live client retries; never substitute invented completion statuses.
   }
-  return <SitePage path="/roadmap" title="The road ahead" intro="What you can use today, what we are working on, and what comes next." wide>
+  return <SitePage path="/roadmap" title="The road ahead" intro="What you can use today and what comes next." wide>
     <p className="notice">This is the build order, not a set of release dates. Progress below follows the roadmap published with the running server.</p>
     <RoadmapProgress initial={roadmap} />
     <section aria-labelledby="pages-title">
