@@ -164,7 +164,7 @@ export default function DevelopersPage() {
         <section id="rules">
           <h2>Rules</h2>
           <ul>
-            <li>Apps can never move money: no Valor spending, tributes, Skills, payouts or purchases.</li>
+            <li>Third-party apps can never move money: no Valor spending, tributes, Skills, payouts or purchases. One exception: a game with &ldquo;Game confirms&rdquo; on decides whether a viewer&apos;s board press is charged or refunded. S.V.E.R Desktop can also press CrowdSync buttons for a viewer, spending their Engagement Valor, but only when that viewer clicks.</li>
             <li>Events and responses never include email, IP address or internal IDs. Under-18 accounts never appear by name in public events.</li>
             <li>Follow the <Link href="/terms">Terms</Link> and <Link href="/guidelines">Community Guidelines</Link>. Staff can suspend an app that breaks them.</li>
             <li>SDKs for JavaScript, Unity and Unreal, the OBS bridge and the Stream Deck plugin are open source on <a href="https://github.com/S-V-E-R/S.V.E.R/tree/main/integrations">GitHub</a>. Questions? <Link href="/contact">Get in touch</Link>.</li>
