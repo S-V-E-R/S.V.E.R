@@ -27,8 +27,6 @@ export type RecentChannel = {
   ended_at: string;
 };
 
-export type DiscoveryLive = { as_of: string; items: StreamCard[]; recent: RecentChannel[] };
-
 export type MagnetFeatured = {
   stream: StreamCard;
   kind: string | null;
