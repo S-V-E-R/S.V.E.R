@@ -21,7 +21,7 @@ function compile(file, dependencies = {}) {
   const compiled = { exports: {} };
   vm.runInThisContext(`(function(require,module,exports){${source}\n})`, { filename: file })(name => {
     if (name === "next/link") return ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children);
-    if (name === "next/navigation") return { usePathname: () => pathname };
+    if (name === "next/navigation") return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push() {}, replace() {}, refresh() {} }) };
     if (name === "next/image") return ({ unoptimized, ...props }) => React.createElement("img", props);
     if (dependencies[name]) return dependencies[name];
     if (name.startsWith(".")) { const resolved=path.resolve(path.dirname(file),name); return compile(fs.existsSync(resolved+".tsx") ? resolved+".tsx" : resolved+".ts"); }
@@ -68,7 +68,7 @@ async function render(route, signedIn = false) {
     // top-bar player menu (docs/DESIGN.md "Layout"). Only destinations that exist are listed.
     await render("/settings/profile", true);
     const navLabels = [...document.querySelectorAll('aside .nav-item')].map(item => item.querySelector(':scope > span:last-child')?.textContent);
-    assert.deepEqual(navLabels, ['Home', 'Browse', 'MAGNet', 'War map', 'Factions']);
+    assert.deepEqual(navLabels, ['Home', 'Browse', 'MAGNet', 'Beacons', 'War map', 'Factions']);
     assert.equal(document.querySelectorAll('aside [aria-disabled="true"]').length, 0);
     const menuLinks = [...document.querySelectorAll('details.player-menu nav a')].map(a => a.textContent);
     assert.deepEqual(menuLinks, ['My channel', 'Following', 'Creator Studio', 'Valor', 'Settings', 'Account security']);

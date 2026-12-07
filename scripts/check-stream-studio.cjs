@@ -8,7 +8,7 @@ const { createRequire } = require("node:module");
 const webRequire = createRequire(path.resolve("apps/web/package.json"));
 const { JSDOM } = require(process.argv[2] || "jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/studio/stream", pretendToBeVisual: true });
-for (const name of ["window", "document", "FormData", "HTMLElement", "HTMLInputElement", "Event"]) global[name] = dom.window[name];
+for (const name of ["window", "document", "FormData", "HTMLElement", "HTMLInputElement", "Event", "location"]) global[name] = dom.window[name];
 Object.defineProperty(global, "navigator", { value: dom.window.navigator, configurable: true });
 global.IS_REACT_ACT_ENVIRONMENT = true;
 const React = webRequire("react");
@@ -22,11 +22,12 @@ global.clearInterval = () => {};
 global.setTimeout = (fn, ms, ...args) => ms === 60000 ? (expiry = fn, -1) : nativeTimeout(fn, ms, ...args);
 global.clearTimeout = id => { if (id !== -1) nativeClear(id); };
 Object.defineProperty(document, "hidden", { get: () => hidden, configurable: true });
+window.confirm = () => true; // "Stop stream and revoke key" asks first.
 Object.defineProperty(navigator, "clipboard", { value: { writeText: async value => { copied = value; } } });
 let state = { configured: true, eligible: true, disconnect_pending: false, credential: null, broadcast: null,
   settings: { title: "Original title", category_id: "coding", revision: 0 } };
 const requests = [];
-const reply = (data, status = 200) => ({ ok: status === 200, status, json: async () => structuredClone(data) });
+const reply = (data, status = 200) => ({ ok: status === 200, status, headers: new Headers(), json: async () => structuredClone(data) });
 global.fetch = async (url, options = {}) => {
   const body = options.body ? JSON.parse(options.body) : null;
   requests.push({ url, method: options.method, body });
@@ -60,6 +61,7 @@ function component(file) {
   } }).outputText;
   vm.runInThisContext("(function(require,module,exports){" + source + "\n})", { filename: file })(name => {
     if (name === "next/link") return ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children);
+    if (name.endsWith(".css")) return {};
     if (name.startsWith(".")) {
       const base = path.resolve(path.dirname(file), name);
       return component(fs.existsSync(base + ".tsx") ? base + ".tsx" : base + ".ts");
@@ -143,7 +145,7 @@ async function visibility(value) {
     state.broadcast = { state: "LIVE", observed_at: "2000-01-01T00:00:00Z", health: {} };
     state.disconnect_pending = false;
     await act(async () => { await poll(); });
-    assert.match(document.body.textContent, /Signal not confirmed/);
+    assert.match(document.body.textContent, /Fresh media has not been confirmed/, "a stale observation is flagged");
     process.stdout.write("Stream Studio checks passed: edit conflicts, step-up order, key hiding/races, rotation, pending stop and eligibility.\n");
   } finally {
     await act(async () => { root.unmount(); });
