@@ -91,7 +91,7 @@ export default async function Home() {
     </section>}
 
     {(home?.fresh.length ?? 0) > 0 && <section aria-labelledby="new-h" className="home-section">
-      <SectionHead id="new-h" title="Just went live" note="MAGNet gives fresh streams a head start." />
+      <SectionHead id="new-h" title="Just went live" note="Streams that started in the last 30 minutes, newest first." />
       <StreamGrid streams={home!.fresh} viewerFaction={viewerFaction} languages={languages} shelf />
     </section>}
 
