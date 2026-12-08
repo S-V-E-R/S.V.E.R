@@ -1942,6 +1942,42 @@ pub async fn exercise(e: &Env) {
     e.sql("DELETE FROM users WHERE id='team-2'").await;
     e.sql("UPDATE users SET date_of_birth='1990-01-01' WHERE id='team-5'")
         .await;
+    // Only a ban with no end date or of 14 days or more ends leadership (Joe, December 4, 2026):
+    // a 1-day ban leaves the leader and the guild as they are.
+    let leader_of_2 = || async {
+        sqlx::query_as::<_, (Option<String>, String)>(
+            "SELECT leader_id,status FROM guilds WHERE slug='test_team_2'",
+        )
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+    };
+    e.sql("INSERT INTO account_bans(id,user_id,reason,issued_by,until) VALUES('team-ban-0','team-0','Synthetic ban','team-staff',now()+interval '1 day')").await;
+    sver::guilds::tick(&e.app).await.unwrap();
+    assert_eq!(
+        leader_of_2().await,
+        (Some("team-0".into()), "ACTIVE".into()),
+        "a 1-day ban keeps the leader"
+    );
+    // A 14-day ban (its end set a moment before it was issued, as the app clock does) passes
+    // leadership to the officer who qualifies.
+    e.sql("UPDATE account_bans SET until=issued_at+interval '14 days'-interval '1 second' WHERE id='team-ban-0'").await;
+    sver::guilds::tick(&e.app).await.unwrap();
+    assert_eq!(
+        leader_of_2().await,
+        (Some("team-5".into()), "ACTIVE".into()),
+        "a 14-day ban passes leadership on"
+    );
+    // So does a ban with no end date; with no officer left who qualifies, the guild is archived.
+    e.sql("INSERT INTO account_bans(id,user_id,reason,issued_by) VALUES('team-ban-5','team-5','Synthetic ban','team-staff')").await;
+    sver::guilds::tick(&e.app).await.unwrap();
+    assert_eq!(
+        leader_of_2().await,
+        (None, "ARCHIVED".into()),
+        "an open-ended ban archives the guild with no successor"
+    );
+    e.sql("DELETE FROM account_bans WHERE id IN ('team-ban-0','team-ban-5')")
+        .await;
     e.sql("DELETE FROM users WHERE id='team-1'").await;
     sver::guilds::tick(&e.app).await.unwrap();
     assert_eq!(
