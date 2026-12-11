@@ -1,6 +1,6 @@
 # Viewer analytics
 
-Added November 3, 2026 at Joe's direction (`analytics.rs`, migration 0155). Deepened December 11, 2026, also at Joe's direction (migration 0200): audience, follows lost, daily totals kept past 90 days, a timeline for each stream and content figures. The same report exists at three levels:
+Added November 3, 2026 at Joe's direction (`analytics.rs`, migration 0155). Deepened December 11, 2026, also at Joe's direction (migration 0202): audience, follows lost, daily totals kept past 90 days, a timeline for each stream and content figures. The same report exists at three levels:
 
 - **Creators:** Creator Studio → Analytics shows a streamer where their viewers come from, how long they stay, whether discovery brought them, how often a live card that was seen turned into a visit, who their audience is in totals, how each stream went minute by minute, and how their videos and Beacons do.
 - **Staff:** Raven's Eye shows the same report for the whole platform, plus the top 20 channels by watch hours with each one's share from discovery (`GET /api/admin/analytics`, staff only).
