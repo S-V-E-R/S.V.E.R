@@ -52,10 +52,13 @@ pub(super) async fn add(
     };
     // New: first counted visit within the range. Regular: counted visits on 5 or more UTC days in
     // the last 90 (this wins over new). Casual: the rest.
+    // Visits are kept 90 days, so who is new is only known when the range leaves history before it;
+    // for 90 days and longer `new` is null and those viewers count as casual.
     out["loyalty"] = sqlx::query_scalar("WITH a AS (SELECT viewer_key,min(started_at) AS first,count(DISTINCT (started_at AT TIME ZONE 'UTC')::date) AS days,bool_or(started_at>=$2) AS seen
             FROM watch_visits WHERE channel_id=$1 AND counted AND started_at>=now()-interval '90 days' GROUP BY 1)
-        SELECT jsonb_build_object('new',count(*) FILTER (WHERE days<5 AND first>=$2),'casual',count(*) FILTER (WHERE days<5 AND first<$2),'regular',count(*) FILTER (WHERE days>=5)) FROM a WHERE seen")
-        .bind(channel).bind(from).fetch_one(&mut *db).await?;
+        SELECT jsonb_build_object('new',CASE WHEN $3 THEN count(*) FILTER (WHERE days<5 AND first>=$2) END,
+          'casual',count(*) FILTER (WHERE days<5 AND (first<$2 OR NOT $3)),'regular',count(*) FILTER (WHERE days>=5)) FROM a WHERE seen")
+        .bind(channel).bind(from).bind(from >= Utc::now() - chrono::Duration::days(60)).fetch_one(&mut *db).await?;
     // This channel's viewers, and when their counted visits to any channel started, in `tz`.
     // Withheld under the floor: for a few viewers it would show one person's viewing hours.
     let viewers: i64 = sqlx::query_scalar("SELECT count(DISTINCT viewer_key) FROM watch_visits WHERE channel_id=$1 AND counted AND started_at>=$2")

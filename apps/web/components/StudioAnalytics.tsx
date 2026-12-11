@@ -14,7 +14,7 @@ import { RANGES, SOURCES, clock, markerText, momentText, rangeName, summary, typ
 type Mine = Report & {
   range: { days: number; from: string; raw_from: string }; series: DayRow[]; kpis: { current: Kpis; previous: Kpis | null };
   devices: Bucket[] | null; countries: Bucket[] | null; ages: { buckets: Bucket[]; signed_in_share: number } | null;
-  loyalty: { new: number; casual: number; regular: number }; when: { tz: string; cells: { dow: number; hour: number; viewers: number }[] } | null;
+  loyalty: { new: number | null; casual: number; regular: number }; when: { tz: string; cells: { dow: number; hour: number; viewers: number }[] } | null;
   categories: { category: string; live_hours: number; avg_viewers: number | null; arrivals_per_hour: number | null; follows: number; avg_minutes: number | null }[];
   previous_sources: { source: string; watch_hours: number }[] | null; lost_follows: number;
 };
@@ -78,17 +78,20 @@ function Delta({ now, before }: { now: number | null; before: number | null | un
 function Streams({ rows }: { rows: Stream[] }) {
   if (!rows.length) return <p className="muted">No streams in this range.</p>;
   return <div className="table-scroll"><table className="table"><thead><tr><th scope="col">Stream</th><th scope="col">Category</th><th scope="col">Watch hours</th><th scope="col">Viewers</th><th scope="col">Peak</th></tr></thead>
-    <tbody>{rows.map(b => <tr key={b.id}><th scope="row"><Link href={`/studio/analytics/streams/${b.id}`}>{new Date(b.started_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</Link></th><td>{b.category ?? "—"}</td><td>{b.watch_hours}</td><td>{num(b.viewers)}</td><td>{num(b.peak_viewers)}</td></tr>)}</tbody></table></div>;
+    <tbody>{rows.map(b => <tr key={b.id}><th scope="row"><Link href={`/studio/analytics/streams/${b.id}`}>{new Date(b.started_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</Link></th><td>{b.category ?? "—"}</td><td>{b.watch_hours}</td><td>{num(b.viewers)}</td><td>{num(b.peak_viewers)}</td></tr>)}</tbody></table></div>;
 }
 
 function Loyalty({ loyalty: l }: { loyalty: Mine["loyalty"] }) {
-  const total = l.new + l.casual + l.regular;
+  const total = (l.new ?? 0) + l.casual + l.regular;
   if (!total) return <p className="muted">No viewers in this range yet.</p>;
-  return <ShareBars label="New, casual and regular viewers" rows={[
-    { key: "new", label: `New · ${num(l.new)}`, share: l.new / total, title: "First visit to your channel in this range" },
-    { key: "casual", label: `Casual · ${num(l.casual)}`, share: l.casual / total },
-    { key: "regular", label: `Regular · ${num(l.regular)}`, share: l.regular / total, title: "Watched you on 5 or more days in the last 90" },
-  ]} />;
+  return <>
+    <ShareBars label="New, casual and regular viewers" rows={[
+      ...l.new === null ? [] : [{ key: "new", label: `New · ${num(l.new)}`, share: l.new / total, title: "First visit to your channel in this range" }],
+      { key: "casual", label: `Casual · ${num(l.casual)}`, share: l.casual / total },
+      { key: "regular", label: `Regular · ${num(l.regular)}`, share: l.regular / total, title: "Watched you on 5 or more days in the last 90" },
+    ]} />
+    {l.new === null && <p className="muted small-text">New viewers show on the 7- and 30-day views: visits are kept 90 days, so there is nothing earlier to compare with.</p>}
+  </>;
 }
 
 const TRENDS: { name: string; part?: string; down?: string; note?: string; point: (d: DayRow) => Omit<TrendPoint, "day"> }[] = [
@@ -121,7 +124,7 @@ export function Overview({ days }: { days: number }) {
   return <>
     <Section title="At a glance" intro={previous ? `Changes are against the ${rangeName(days)} before.` : undefined}>
       {text && <p>{text}</p>}
-      <div className="stat-grid">{TILES.map(([key, label]) => <div key={key} className="stat-tile">
+      <div className="stat-grid stat-grid-tight">{TILES.map(([key, label]) => <div key={key} className="stat-tile">
         <span className="muted small-text">{label}</span>
         <strong>{key === "net_follows" && current.net_follows > 0 ? "+" : ""}{num(current[key])}</strong>
         {key === "net_follows" && <span className="muted small-text">{num(current.new_follows)} gained, {num(current.lost_follows)} lost</span>}
@@ -147,7 +150,7 @@ export function Content({ days }: { days: number }) {
   const k = data.kinds;
   return <>
     <Section title="By kind">
-      <div className="stat-grid">
+      <div className="stat-grid stat-grid-tight">
         <div className="stat-tile"><span className="muted small-text">Live watch hours</span><strong>{num(k.live.watch_hours)}</strong><span className="muted small-text">{num(k.live.visits)} visits</span></div>
         <div className="stat-tile"><span className="muted small-text">Past broadcast views</span><strong>{num(k.vod.views)}</strong></div>
         <div className="stat-tile"><span className="muted small-text">Highlight views</span><strong>{num(k.highlight.views)}</strong></div>
@@ -175,7 +178,7 @@ const DEVICES: Record<string, string> = { computer: "Computer (browser)", phone:
 const OTHER = "Other (small groups)";
 function region(code: string) {
   if (code === "unknown") return "Not known";
-  if (code === "other") return OTHER;
+  if (code === "other") return "Other countries";
   try { return new Intl.DisplayNames(undefined, { type: "region" }).of(code) ?? code; } catch { return code; }
 }
 function Buckets({ rows, label, name }: { rows: Bucket[] | null; label: string; name: (key: string) => string }) {
@@ -200,7 +203,7 @@ export function Audience({ days }: { days: number }) {
       {data.when ? <Heatmap cells={data.when.cells} label="Viewers by day and hour" /> : <p className="muted">{WITHHELD}</p>}
     </Section>
     <Section title="Followers and signed-in viewers">
-      <div className="stat-grid">
+      <div className="stat-grid stat-grid-tight">
         <div className="stat-tile"><span className="muted small-text">Watch time from followers</span><strong>{percent(t.follower_watch_share)}</strong></div>
         <div className="stat-tile"><span className="muted small-text">Visits signed in</span><strong>{percent(t.signed_in_share)}</strong></div>
       </div>
@@ -219,9 +222,9 @@ export function StreamAnalytics({ id }: { id: string }) {
       {b && s && <p className="lead">{longTime(b.started_at)} · {b.live ? "Live now" : `${num(s.minutes)} minutes`}</p>}</header>
     {!data || !s ? <Waiting error={error} /> : <>
       <Section title="Summary">
-        <div className="stat-grid">{([
+        <div className="stat-grid stat-grid-tight">{([
           ["Peak viewers", num(s.peak_viewers)], ["Average viewers", num(s.avg_viewers)], ["Unique viewers", num(s.viewers)], ["Watch hours", num(s.watch_hours)],
-          ["Average visit", s.avg_minutes == null ? "—" : `${s.avg_minutes} min`], ["Follows", `${num(s.new_follows)} gained, ${num(s.lost_follows)} lost`],
+          ["Average visit", s.avg_minutes == null ? "—" : `${s.avg_minutes} min`], ["Follows gained", num(s.new_follows)], ["Follows lost", num(s.lost_follows)],
           ["Chat messages", s.chat_messages == null ? "Expired" : num(s.chat_messages)], ["Chatters", s.chatters == null ? "Expired" : num(s.chatters)], ["Raid arrivals", num(s.raid_arrivals)],
         ] as const).map(([label, value]) => <div key={label} className="stat-tile"><span className="muted small-text">{label}</span><strong>{value}</strong></div>)}</div>
         {s.chat_messages == null && <p className="muted small-text">Chat is kept 7 days, so its counts are gone for older streams.</p>}

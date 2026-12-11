@@ -111,7 +111,10 @@ pub(super) async fn broadcast(
             let near = markers
                 .iter()
                 .enumerate()
-                .filter(|(_, m)| (m.1 - at).abs() <= Duration::minutes(5))
+                // Minute rows are truncated; a marker anywhere in the change's last minute still counts.
+                .filter(|(_, m)| {
+                    m.1 - at >= -Duration::minutes(5) && m.1 - at < Duration::minutes(6)
+                })
                 .min_by_key(|(_, m)| (m.1 - at).abs())
                 .map(|(n, _)| n);
             json!({"at":at,"minutes":5,"before":before,"after":after,"marker":near})

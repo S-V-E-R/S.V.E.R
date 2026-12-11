@@ -15,6 +15,9 @@ test("a moment says what happened next to it", () => {
   const markers: Marker[] = [{ kind: "category", at: "2026-12-01T20:40:00Z", until: null, label: "Elden Ring", value: null }];
   const text = momentText({ at: "2026-12-01T20:42:00Z", minutes: 5, before: 120, after: 70, marker: 0 }, markers, () => "8:42 PM");
   assert.equal(text, "8:42 PM: viewers fell from 120 to 70 in 5 minutes, right after Category: Elden Ring.");
+  const raid: Marker[] = [{ kind: "raid_in", at: "2026-12-01T20:45:30Z", until: null, label: "RavenCrest", value: 31 }];
+  assert.equal(momentText({ at: "2026-12-01T20:42:00Z", minutes: 5, before: 40, after: 75, marker: 0 }, raid, () => "8:42 PM"),
+    "8:42 PM: viewers rose from 40 to 75 in 5 minutes, around Raid from RavenCrest (31 arrived).");
 });
 
 test("an unknown range falls back to 30 days", () => {

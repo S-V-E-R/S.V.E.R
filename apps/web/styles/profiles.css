@@ -308,6 +308,7 @@ progress::-webkit-progress-bar{background:var(--bg)}progress::-webkit-progress-v
 .open-table{margin:var(--space-3,12px) 0}.open-table td,.open-table th{white-space:nowrap;padding:4px 12px;text-align:right}.open-table th[scope=row],.open-table thead th:first-child{text-align:left}.open-table tbody tr{border-top:1px solid var(--ink-dim)}
 /* Studio analytics charts (components/Charts.tsx): one accent series, --ink-dim for the secondary one, hatched for parts. */
 .trend,.timeline,.heatmap-figure{margin:0}.trend-chart,.timeline-chart{display:block;width:100%;height:auto}
+.stat-grid-tight{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}
 .trend-down{fill:var(--ink-dim)}.trend-swatch-down{background:var(--ink-dim)}.analytics-range{margin:0 0 var(--space-4)}
 .tl-viewers{fill:none;stroke:var(--accent);stroke-width:2}.tl-participants{fill:none;stroke:var(--ink-dim);stroke-width:1.5}.tl-arrival{fill:var(--accent);opacity:.5}
 .tl-band{fill:var(--tint);stroke:var(--line);stroke-width:.5}.tl-tick{stroke:var(--ink-dim);stroke-dasharray:2 2}

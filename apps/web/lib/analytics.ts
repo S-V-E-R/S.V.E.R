@@ -39,7 +39,7 @@ export function markerText(m: Marker) {
 /** "8:42 PM: viewers fell from 120 to 70 in 5 minutes, right after Category: Elden Ring." */
 export function momentText(m: Moment, markers: Marker[], time: (iso: string) => string) {
   const marker = m.marker === null ? undefined : markers[m.marker];
-  const when = marker ? `, ${Date.parse(marker.at) <= Date.parse(m.at) ? "right after" : "just before"} ${markerText(marker)}` : "";
+  const when = marker ? `, ${Date.parse(marker.at) <= Date.parse(m.at) ? "right after" : "around"} ${markerText(marker)}` : "";
   return `${time(m.at)}: viewers ${m.after < m.before ? "fell" : "rose"} from ${m.before.toLocaleString()} to ${m.after.toLocaleString()} in ${m.minutes} minutes${when}.`;
 }
 

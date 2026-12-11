@@ -60,7 +60,7 @@ Creator Studio → Analytics has four tabs, each keeping the chosen range (last 
 
 - **By day** (`series`): one row per UTC day, zero-filled (Daily totals, below).
 - **Main figures** (`kpis`): watch hours, hours live, average viewers (weighted by hours live), peak viewers, follows gained, lost and net, visits, chat messages, content views (VOD, Highlight, clip and Beacon views) and unique viewers, for the range and for the same-length period right before it (left out when that period has no data). Unique viewers need visits, so for 12 months they cover the last 90 days; they and the previous period's sources (`previous_sources`) are compared only for 7 and 30 days.
-- **New, casual, regular** (`loyalty`): viewers whose first counted visit to the channel was in the range are new; viewers with counted visits on 5 or more different days in the last 90 are regular; the rest are casual.
+- **New, casual, regular** (`loyalty`): viewers whose first counted visit to the channel was in the range are new; viewers with counted visits on 5 or more different days in the last 90 are regular; the rest are casual. Visits are kept 90 days, so for the 90-day and 12-month views `new` is null (nothing before the range to compare with) and those viewers count as casual.
 - **When your viewers are on S.V.E.R** (`when`): for the channel's viewers in the range, how many were watching anything on S.V.E.R in each hour of each weekday, in the streamer's time zone. Withheld (`null`) below 10 viewers, like devices: for a few viewers it would show one person's hours.
 - **Categories:** per category streamed, hours live, average viewers, arrivals per live hour, follows and the average visit. A mid-stream category switch splits these; top 15 by hours live.
 - **Follows lost** (`lost_follows`): Follows lost, below.
@@ -110,7 +110,7 @@ They are kept as long as the channel exists and deleted with its account (a Beac
 
 **Markers** are public facts only, never a viewer's name: category switches, raids in (the raider and how many arrived) and out (the target), ad breaks, Live Now turns, MAGNet features (lane or reason in plain words), surge levels, polls and predictions (the question), reconnects (the stream dropped and came back, not its final end) and squad appearances.
 
-**Moments** are the biggest 5-minute changes in viewers: a change counts when it's at least 3 viewers and at least 15% of the viewers at its start. Up to 3 drops and 3 rises are kept, biggest first, at least 10 minutes apart, each tied to the nearest marker that started within 5 minutes. Studio says them in words: "8:42 PM: viewers fell from 120 to 70 in 5 minutes, right after Category: Elden Ring."
+**Moments** are the biggest 5-minute changes in viewers: a change counts when it's at least 3 viewers and at least 15% of the viewers at its start. Up to 3 drops and 3 rises are kept, biggest first, at least 10 minutes apart, each tied to the nearest marker that started up to 5 minutes before it or during it ("right after" or "around" it). Studio says them in words: "8:42 PM: viewers fell from 120 to 70 in 5 minutes, right after Category: Elden Ring."
 
 ## Content
 

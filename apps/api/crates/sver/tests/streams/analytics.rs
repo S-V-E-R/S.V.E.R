@@ -542,6 +542,9 @@ async fn depth(e: &Env) {
     assert_eq!(status, StatusCode::OK, "{year}");
     assert_eq!(year["range"]["days"], json!(365));
     assert!(year["range"]["raw_from"].is_string() && year["range"]["from"].is_string());
+    // With no history before the range, nobody can be called new: they count as casual.
+    assert_eq!(year["loyalty"]["new"], Value::Null, "{year}");
+    assert_eq!(year["loyalty"]["casual"], json!(13), "{year}");
     let series = year["series"].as_array().unwrap();
     assert_eq!(series.len(), 365);
     assert_eq!(
