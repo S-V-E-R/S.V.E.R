@@ -3,7 +3,8 @@
 //! into our own media storage, so tiles never depend on a provider or send viewers to one. A
 //! category with nothing yet is retried daily (pre-release art often appears late), and automatic
 //! art is checked again weekly, so a pre-release cover becomes the launch cover. Staff uploads
-//! always win and are never replaced. Categories that aren't games (Art, Coding) use uploads only.
+//! always win and are never replaced. Categories that aren't games (Art, Coding) use uploads only; a
+//! rhythm game's own category in Music still gets its cover.
 use super::*;
 use crate::media::{self, CATEGORY_ART_WIDTHS, Kind};
 use axum::extract::Multipart;
@@ -59,7 +60,7 @@ pub async fn tick(app: &App) -> Res<()> {
     .await
 }
 pub(super) async fn tick_at(app: &App, sources: &Sources<'_>) -> Res<()> {
-    let claimed: Option<(String, String, Option<String>, Option<i64>)> = sqlx::query_as("UPDATE stream_categories c SET image_checked_at=now() WHERE c.id=(SELECT id FROM stream_categories k WHERE NOT image_manual AND genre<>ALL($1) AND (image_checked_at IS NULL OR image_checked_at<now()-CASE WHEN image_key IS NULL THEN interval '1 day' ELSE interval '7 days' END) AND EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=k.id) ORDER BY image_key IS NOT NULL,image_checked_at NULLS FIRST,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING c.id,c.name,c.image_key,(SELECT max(steam_app_id) FROM game_catalog g WHERE g.category_id=c.id)")
+    let claimed: Option<(String, String, Option<String>, Option<i64>)> = sqlx::query_as("UPDATE stream_categories c SET image_checked_at=now() WHERE c.id=(SELECT id FROM stream_categories k WHERE NOT image_manual AND (genre<>ALL($1) OR EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=k.id AND g.suggested_genre=k.genre)) AND (image_checked_at IS NULL OR image_checked_at<now()-CASE WHEN image_key IS NULL THEN interval '1 day' ELSE interval '7 days' END) AND EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=k.id) ORDER BY image_key IS NOT NULL,image_checked_at NULLS FIRST,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING c.id,c.name,c.image_key,(SELECT max(steam_app_id) FROM game_catalog g WHERE g.category_id=c.id)")
         .bind(&NON_GAME_GENRES[..]).fetch_optional(&app.db).await?;
     let Some((id, name, old, steam)) = claimed else {
         return Ok(());

@@ -31,6 +31,10 @@ fn tag_genre(tag: u64) -> Option<&'static str> {
         3810 | 10235 | 87918 | 97376 | 1100689 => "cozy_sandbox",
         // Party Game, Party
         7178 | 7108 => "coop_party",
+        // Platformer, 2D/3D/Precision/Puzzle Platformer, Metroidvania
+        1625 | 5379 | 5395 | 3877 | 5537 | 1628 => "speedrunning",
+        // Rhythm (not "Music", which also marks soundtracks)
+        1752 => "music",
         _ => return None,
     })
 }

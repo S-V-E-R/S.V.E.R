@@ -17,7 +17,8 @@ use std::collections::BTreeSet;
 const ENDPOINT: &str = "https://query.wikidata.org/sparql";
 const PAGE_SIZE: usize = 200;
 /// Genres that are never games (migration 0199 lists the same). A game is never linked to one of
-/// these categories by title, and they never get automatic art. Speedrunning is a game genre.
+/// these categories by title. They get automatic art only when the game linked to them is itself
+/// classified there (a rhythm game is music). Speedrunning is a game genre.
 const NON_GAME_GENRES: [&str; 5] = [
     "art",
     "education_coding",
@@ -74,6 +75,13 @@ fn genre_label(label: &str) -> Option<&'static str> {
         | "farming simulation game"
         | "cozy game" => Some("cozy_sandbox"),
         "party video game" | "party game" => Some("coop_party"),
+        "platform game"
+        | "platformer"
+        | "platform video game"
+        | "3d platform game"
+        | "puzzle platform game"
+        | "metroidvania" => Some("speedrunning"),
+        "rhythm game" | "rhythm video game" | "music video game" => Some("music"),
         _ => None,
     }
 }
@@ -104,6 +112,8 @@ fn classify(genres: &[String], description: &str) -> Option<&'static str> {
         "puzzle video game",
         "life simulation game",
         "party video game",
+        "platform game",
+        "rhythm game",
     ];
     let matches: BTreeSet<_> = phrases
         .iter()

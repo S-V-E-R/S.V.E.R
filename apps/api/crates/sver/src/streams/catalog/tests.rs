@@ -23,6 +23,9 @@ fn classifies_explicit_genres_and_rejects_ambiguous_prose() {
         ),
         ("third-person shooter", "fps_battle_royale"),
         ("racing video game", "sports_racing"),
+        ("platform game", "speedrunning"),
+        ("puzzle-platform game", "speedrunning"),
+        ("rhythm game", "music"),
     ] {
         assert_eq!(classify(&[source.into()], ""), Some(expected));
     }
@@ -235,7 +238,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
     let later = late.clone();
     let router = Router::new()
         .route("/IStoreService/GetAppList/v1/", get(|| async {
-            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":610},{"appid":730},{"appid":800}],"have_more_results":false,"last_appid":800}}))
+            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":610},{"appid":730},{"appid":800},{"appid":840}],"have_more_results":false,"last_appid":840}}))
         }))
         .route("/IStoreBrowseService/GetItems/v1/", get(move || {
             let mut items = later.lock().unwrap().clone();
@@ -247,6 +250,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
                 item(730, "Counter-Strike 2", &[1663, 9], &[2, 5]),
                 item(610, "Synthetic Jumper", &[1663], &[]),
                 item(800, "Art", &[87918], &[]),
+                item(840, "Synthetic Beat", &[1752, 1625], &[]),
             ]);
             async move { Json(json!({"response":{"store_items":items}})) }
         }))
@@ -259,6 +263,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             async move { if red == 0 { Err(StatusCode::SERVICE_UNAVAILABLE) } else { Ok(cover(red)) } }
         }))
         .route("/steam/apps/730/library_600x900.jpg", get(|| async { cover(9) }))
+        .route("/steam/apps/840/library_600x900_2x.jpg", get(|| async { cover(5) }))
         .route("/grid/grids/steam/500", get(move || {
             let files = files.clone();
             async move { Json(json!({"success":true,"data":[{"url":"https://elsewhere.test/x.png"},{"url":format!("{files}/files/racer.png")}]})) }
@@ -274,6 +279,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             ("steam610".into(), Some("fps_battle_royale".into()), false),
             ("steam730".into(), Some("fps_battle_royale".into()), true),
             ("steam800".into(), Some("cozy_sandbox".into()), false),
+            ("steam840".into(), Some("music".into()), false),
         ], "unclassifiable and adult-only games stay out");
         let art_game: Option<String> = sqlx::query_scalar("SELECT category_id FROM game_catalog WHERE source_id='steam800'").fetch_one(&app.db).await.unwrap();
         assert_eq!(art_game, None, "a game titled Art never joins the Art category");
@@ -283,14 +289,15 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         assert_eq!(choice["categories"][0]["id"], "steam500");
         let mut tx = app.db.begin().await.unwrap();
         assert_eq!(select(&mut tx, "steam500").await.unwrap(), "steam500");
+        assert_eq!(select(&mut tx, "steam840").await.unwrap(), "steam840");
         tx.commit().await.unwrap();
         // Wikidata knows two of them: the chosen one keeps its category, the unused one is taken over.
         let mut racer = game("Q200", "Synthetic Racer", "racing video game", "");
         racer["steam"] = json!({"value":"500"});
-        // Platformers map to no group, so these two have only Steam's genre to go on.
-        let mut climber = game("Q320", "Synthetic Climber", "platform game", "");
+        // Action-adventure maps to no group, so these two have only Steam's genre to go on.
+        let mut climber = game("Q320", "Synthetic Climber", "action-adventure game", "");
         climber["steam"] = json!({"value":"920"});
-        *wikidata.lock().unwrap() = json!({"results":{"bindings":[racer, game("Q300","Synthetic Farm","farming simulation game",""), game("Q310","Synthetic Jumper","platform game",""), climber, game("Q330","Synthetic Sprinter","platform game","")]}});
+        *wikidata.lock().unwrap() = json!({"results":{"bindings":[racer, game("Q300","Synthetic Farm","farming simulation game",""), game("Q310","Synthetic Jumper","action-adventure game",""), climber, game("Q330","Synthetic Sprinter","action-adventure game","")]}});
         tick_at(&app, &format!("{base}/sparql")).await.unwrap();
         let merged: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as("SELECT source_id,category_id,steam_app_id FROM game_catalog WHERE source_id IN ('Q200','Q300','steam500','steam600') ORDER BY source_id").fetch_all(&app.db).await.unwrap();
         assert_eq!(merged, vec![
@@ -320,17 +327,18 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         tick_at(&app, &format!("{base}/sparql")).await.unwrap();
         assert_eq!(sqlx::query_as::<_, (String, Option<String>, Option<i64>)>(genres).fetch_all(&app.db).await.unwrap(), expected);
         assert_eq!(choices(&app, "q=climber").await["categories"][0]["id"], "wikidata-q320");
-        // Art: Steam's cover first, else SteamGridDB (only from its file host). Never Art or Coding.
+        // Art: Steam's cover first, else SteamGridDB (only from its file host). Never Art or Coding, but
+        // a rhythm game's own Music category gets its cover.
         sqlx::query("UPDATE stream_categories SET image_manual=true WHERE id='minecraft'").execute(&app.db).await.unwrap();
         let sources = art::Sources { steam: &base, grid: &format!("{base}/grid"), grid_files: &format!("{base}/files/"), grid_key: "test-key" };
         for _ in 0..4 {
             art::tick_at(&app, &sources).await.unwrap();
         }
         let art: Vec<(String, String)> = sqlx::query_as("SELECT id,image_key FROM stream_categories WHERE image_key IS NOT NULL ORDER BY id").fetch_all(&app.db).await.unwrap();
-        assert_eq!(art.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), ["counter-strike-2", "steam500"]);
+        assert_eq!(art.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), ["counter-strike-2", "steam500", "steam840"]);
         assert!(art.iter().all(|a| a.1.starts_with("categories/") && a.1.ends_with("@600")));
         let site: i64 = sqlx::query_scalar("SELECT count(*) FROM media_objects WHERE kind='category_art' AND owner_id IS NULL AND delete_after IS NULL").fetch_one(&app.db).await.unwrap();
-        assert_eq!(site, 4, "two sizes each, kept");
+        assert_eq!(site, 6, "two sizes each, kept");
         let tried: Option<bool> = sqlx::query_scalar("SELECT image_checked_at IS NULL FROM stream_categories WHERE id='art'").fetch_one(&app.db).await.unwrap();
         assert_eq!(tried, Some(true), "non-game categories are never searched by name");
         // Automatic art is checked again weekly: an unchanged cover stays, a new one replaces it.
