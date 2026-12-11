@@ -16,6 +16,13 @@ export type Occurrence = { start_at: string; end_at: string; label: string; kind
 export type Shine = { live: { name: string; url: string } | null; badges: { charity: string; raised_cents: number; verified_at: string }[]; history: { charity: string; url: string; started_at: string; raised_cents: number | null }[] };
 /** Creator tier names, by tier (docs/SUPPORT.md "Creator tiers"). */
 export const CREATOR_TIERS = ["Scout", "Trailblazer", "Pioneer", "Pathfinder"];
+/** Subscriber badge milestones: 1, 3, 6, 9 and 12 months, then each further year (docs/SUPPORT.md). */
+export function subBadge(months: number) {
+  if (months >= 24) return `${Math.floor(months / 12)} years`;
+  if (months >= 12) return "1 year";
+  const step = [9, 6, 3].find(m => months >= m) ?? 1;
+  return `${step} ${step === 1 ? "month" : "months"}`;
+}
 /** A page block: About text, a panel, quotes, a game shelf or an answered prompt. */
 export type PageBlock = { type: "ABOUT" | "PANEL" | "QUOTES" | "GAME_SHELF" | "PROMPT"; enabled: boolean; config: { body?: string; title?: string; quotes?: { text: string; attribution: string }[]; games?: string[]; question?: string; answer?: string } };
 export const HOME_SECTIONS = ["trailer", "about_me", "war_council", "wall", "up_next", "videos", "shine", "achievements", "activity", "sponsors", "setup"] as const;

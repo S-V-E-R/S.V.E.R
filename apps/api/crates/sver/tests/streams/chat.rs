@@ -522,6 +522,18 @@ pub async fn exercise(e: &Env) {
         line().await,
         (json!(false), json!(false), json!(true), json!("moderator"))
     );
+    // A player card opened from this channel's chat shows the person's role here; only the
+    // owner is the Broadcaster.
+    let card = |path: &'static str| async move { call(e, "GET", path, None, Value::Null).await.1 };
+    let editor_card = card("/api/users/ChatMod/card?channel=streamer").await;
+    assert_eq!(
+        editor_card["in_channel"],
+        json!({"channel": "Streamer", "role": null, "editor": true, "sub": null}),
+        "{editor_card}"
+    );
+    let owner_card = card("/api/users/streamer/card?channel=streamer").await;
+    assert_eq!(owner_card["in_channel"]["role"], "owner", "{owner_card}");
+    assert!(card("/api/users/ChatMod/card").await["in_channel"].is_null());
     e.sql("DELETE FROM channel_editors WHERE user_id='chat-mod'")
         .await;
 
