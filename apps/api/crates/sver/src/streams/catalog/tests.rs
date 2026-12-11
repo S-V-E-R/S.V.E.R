@@ -278,7 +278,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
     let later = late.clone();
     let router = Router::new()
         .route("/IStoreService/GetAppList/v1/", get(|| async {
-            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":610},{"appid":730},{"appid":800},{"appid":840},{"appid":850},{"appid":860},{"appid":870}],"have_more_results":false,"last_appid":870}}))
+            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":610},{"appid":730},{"appid":800},{"appid":840},{"appid":850},{"appid":860},{"appid":870},{"appid":880}],"have_more_results":false,"last_appid":880}}))
         }))
         .route("/IStoreBrowseService/GetItems/v1/", get(move || {
             let mut items = later.lock().unwrap().clone();
@@ -295,6 +295,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
                 // Same title: the shooter takes it from the older platformer.
                 item(860, "Synthetic Twin", &[1625], &[]),
                 item(870, "Synthetic Twin", &[1663], &[]),
+                item(880, "Synthetic Echo", &[1663], &[]),
             ]);
             async move { Json(json!({"response":{"store_items":items}})) }
         }))
@@ -326,6 +327,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             ("steam840".into(), Some("music".into()), false),
             ("steam850".into(), Some("music".into()), false),
             ("steam870".into(), Some("fps_battle_royale".into()), false),
+            ("steam880".into(), Some("fps_battle_royale".into()), false),
         ], "unclassifiable and adult-only games stay out");
         let art_game: Option<String> = sqlx::query_scalar("SELECT category_id FROM game_catalog WHERE source_id='steam800'").fetch_one(&app.db).await.unwrap();
         assert_eq!(art_game, None, "a game titled Art never joins the Art category");
@@ -349,7 +351,10 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         // Wikidata calls these platformers, Steam shooters: the specific genre wins either way.
         let mut gunner = game("Q340", "Synthetic Gunner", "platform game", "");
         gunner["steam"] = json!({"value":"940"});
-        *wikidata.lock().unwrap() = json!({"results":{"bindings":[racer, game("Q300","Synthetic Farm","farming simulation game",""), game("Q310","Synthetic Jumper","platform game",""), climber, game("Q330","Synthetic Sprinter","action-adventure game",""), gunner]}});
+        // Wikidata holds app 880 under another title; Steam's same-title platformer then stays.
+        let mut echo = game("Q350", "Synthetic Echo: Remastered", "first-person shooter", "");
+        echo["steam"] = json!({"value":"880"});
+        *wikidata.lock().unwrap() = json!({"results":{"bindings":[racer, game("Q300","Synthetic Farm","farming simulation game",""), game("Q310","Synthetic Jumper","platform game",""), climber, game("Q330","Synthetic Sprinter","action-adventure game",""), gunner, echo]}});
         tick_at(&app, &format!("{base}/sparql")).await.unwrap();
         let merged: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as("SELECT source_id,category_id,steam_app_id FROM game_catalog WHERE source_id IN ('Q200','Q300','steam500','steam600') ORDER BY source_id").fetch_all(&app.db).await.unwrap();
         assert_eq!(merged, vec![
@@ -366,7 +371,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             ("Q340".into(), Some("speedrunning".into()), Some(940)),
         ], "Wikidata keeps the genre of the Steam entry it takes over");
         // Steam lists the games after Wikidata: by app id, or by title when Wikidata has no app id.
-        late.lock().unwrap().extend([item(920, "Synthetic Climber", &[699], &[]), item(930, "Synthetic Sprinter", &[1663], &[]), item(940, "Synthetic Gunner", &[1663], &[])]);
+        late.lock().unwrap().extend([item(920, "Synthetic Climber", &[699], &[]), item(930, "Synthetic Sprinter", &[1663], &[]), item(940, "Synthetic Gunner", &[1663], &[]), item(875, "Synthetic Echo", &[1625], &[])]);
         sqlx::query("UPDATE game_catalog_sync SET steam_next_run_at=now(),steam_cursor=0").execute(&app.db).await.unwrap();
         steam::tick_at(&app, &base, "test-key").await.unwrap();
         let expected: Vec<(String, Option<String>, Option<i64>)> = vec![
@@ -376,6 +381,8 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             ("Q340".into(), Some("fps_battle_royale".into()), Some(940)),
         ];
         assert_eq!(sqlx::query_as::<_, (String, Option<String>, Option<i64>)>(genres).fetch_all(&app.db).await.unwrap(), expected, "no second entry for the same game");
+        let echoes: Vec<String> = sqlx::query_scalar("SELECT source_id FROM game_catalog WHERE name LIKE 'Synthetic Echo%' ORDER BY source_id").fetch_all(&app.db).await.unwrap();
+        assert_eq!(echoes, ["Q350", "steam875"], "nothing deleted for an entry that can't be inserted");
         // The next Wikidata sweep keeps Steam's genre where its own settle none.
         sqlx::query("UPDATE game_catalog_sync SET next_run_at=now()").execute(&app.db).await.unwrap();
         tick_at(&app, &format!("{base}/sparql")).await.unwrap();
