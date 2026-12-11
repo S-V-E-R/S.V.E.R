@@ -254,8 +254,9 @@ async fn import(db: &mut PgConnection, game: &Game) -> Res<()> {
     let steam = steam.or(adopted_steam);
     // An app id still held by a Steam entry already in use stays there; this entry links to it below.
     // Wikidata's genre when it settles one, else the genre Steam's player tags give the same game.
-    sqlx::query("INSERT INTO game_catalog(source_id,name,aliases,genres,description,suggested_genre,mature,steam_app_id,steam_genre) VALUES($1,$2,$3,$4,$5,coalesce($6,$9),$7,(SELECT $8::bigint WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE steam_app_id=$8 AND source_id<>$1)),$9) ON CONFLICT(source_id) DO UPDATE SET name=$2,aliases=$3,genres=$4,description=$5,suggested_genre=coalesce($6,EXCLUDED.steam_genre,game_catalog.steam_genre),mature=$7,steam_app_id=coalesce(EXCLUDED.steam_app_id,game_catalog.steam_app_id),steam_genre=coalesce(EXCLUDED.steam_genre,game_catalog.steam_genre),refreshed_at=now()")
-        .bind(id).bind(&name).bind(&aliases).bind(&genres).bind(description).bind(genre).bind(game.mature.value == "true").bind(steam).bind(steam_genre).execute(&mut *db).await?;
+    // A specific Steam genre beats Wikidata's platformer or rhythm one.
+    sqlx::query("INSERT INTO game_catalog(source_id,name,aliases,genres,description,suggested_genre,mature,steam_app_id,steam_genre) VALUES($1,$2,$3,$4,$5,CASE WHEN $6=ANY($10) AND $9<>ALL($10) THEN $9 ELSE coalesce($6,$9) END,$7,(SELECT $8::bigint WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE steam_app_id=$8 AND source_id<>$1)),$9) ON CONFLICT(source_id) DO UPDATE SET name=$2,aliases=$3,genres=$4,description=$5,suggested_genre=CASE WHEN $6=ANY($10) AND coalesce(EXCLUDED.steam_genre,game_catalog.steam_genre)<>ALL($10) THEN coalesce(EXCLUDED.steam_genre,game_catalog.steam_genre) ELSE coalesce($6,EXCLUDED.steam_genre,game_catalog.steam_genre) END,mature=$7,steam_app_id=coalesce(EXCLUDED.steam_app_id,game_catalog.steam_app_id),steam_genre=coalesce(EXCLUDED.steam_genre,game_catalog.steam_genre),refreshed_at=now()")
+        .bind(id).bind(&name).bind(&aliases).bind(&genres).bind(description).bind(genre).bind(game.mature.value == "true").bind(steam).bind(steam_genre).bind(&WEAK_GENRES[..]).execute(&mut *db).await?;
     let (category, reviewed): (Option<String>, bool) = sqlx::query_as(
         "SELECT category_id,reviewed FROM game_catalog WHERE source_id=$1 FOR UPDATE",
     )

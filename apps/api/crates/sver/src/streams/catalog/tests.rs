@@ -322,7 +322,10 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         // Action-adventure maps to no group, so these two have only Steam's genre to go on.
         let mut climber = game("Q320", "Synthetic Climber", "action-adventure game", "");
         climber["steam"] = json!({"value":"920"});
-        *wikidata.lock().unwrap() = json!({"results":{"bindings":[racer, game("Q300","Synthetic Farm","farming simulation game",""), game("Q310","Synthetic Jumper","action-adventure game",""), climber, game("Q330","Synthetic Sprinter","action-adventure game","")]}});
+        // Wikidata calls these platformers, Steam shooters: the specific genre wins either way.
+        let mut gunner = game("Q340", "Synthetic Gunner", "platform game", "");
+        gunner["steam"] = json!({"value":"940"});
+        *wikidata.lock().unwrap() = json!({"results":{"bindings":[racer, game("Q300","Synthetic Farm","farming simulation game",""), game("Q310","Synthetic Jumper","platform game",""), climber, game("Q330","Synthetic Sprinter","action-adventure game",""), gunner]}});
         tick_at(&app, &format!("{base}/sparql")).await.unwrap();
         let merged: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as("SELECT source_id,category_id,steam_app_id FROM game_catalog WHERE source_id IN ('Q200','Q300','steam500','steam600') ORDER BY source_id").fetch_all(&app.db).await.unwrap();
         assert_eq!(merged, vec![
@@ -330,21 +333,23 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             ("Q300".into(), None, Some(600)),
             ("steam500".into(), Some("steam500".into()), Some(500)),
         ]);
-        let genres = "SELECT source_id,suggested_genre,steam_app_id FROM game_catalog WHERE source_id IN ('Q310','Q320','Q330','steam610','steam920','steam930') ORDER BY source_id";
+        let genres = "SELECT source_id,suggested_genre,steam_app_id FROM game_catalog WHERE source_id IN ('Q310','Q320','Q330','Q340','steam610','steam920','steam930','steam940') ORDER BY source_id";
         let found: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(genres).fetch_all(&app.db).await.unwrap();
         assert_eq!(found, vec![
             ("Q310".into(), Some("fps_battle_royale".into()), Some(610)),
             ("Q320".into(), None, Some(920)),
             ("Q330".into(), None, None),
+            ("Q340".into(), Some("speedrunning".into()), Some(940)),
         ], "Wikidata keeps the genre of the Steam entry it takes over");
         // Steam lists the games after Wikidata: by app id, or by title when Wikidata has no app id.
-        late.lock().unwrap().extend([item(920, "Synthetic Climber", &[699], &[]), item(930, "Synthetic Sprinter", &[1663], &[])]);
+        late.lock().unwrap().extend([item(920, "Synthetic Climber", &[699], &[]), item(930, "Synthetic Sprinter", &[1663], &[]), item(940, "Synthetic Gunner", &[1663], &[])]);
         sqlx::query("UPDATE game_catalog_sync SET steam_next_run_at=now(),steam_cursor=0").execute(&app.db).await.unwrap();
         steam::tick_at(&app, &base, "test-key").await.unwrap();
         let expected: Vec<(String, Option<String>, Option<i64>)> = vec![
             ("Q310".into(), Some("fps_battle_royale".into()), Some(610)),
             ("Q320".into(), Some("sports_racing".into()), Some(920)),
             ("Q330".into(), Some("fps_battle_royale".into()), Some(930)),
+            ("Q340".into(), Some("fps_battle_royale".into()), Some(940)),
         ];
         assert_eq!(sqlx::query_as::<_, (String, Option<String>, Option<i64>)>(genres).fetch_all(&app.db).await.unwrap(), expected, "no second entry for the same game");
         // The next Wikidata sweep keeps Steam's genre where its own settle none.
