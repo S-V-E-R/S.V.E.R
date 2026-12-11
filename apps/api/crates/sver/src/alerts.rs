@@ -233,7 +233,7 @@ pub async fn fan_out(app: &App) -> Res<()> {
         };
         // Followers with alerts on for this channel; never the owner, people the owner blocked or
         // banned from the channel, unverified, restricted or deleted accounts.
-        let recipients: Vec<(String, bool, bool, bool, String)> = sqlx::query_as("SELECT c.id,coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,false),u.email FROM follows f JOIN channel_users c ON c.id=f.follower_id JOIN users u ON u.id=f.follower_id LEFT JOIN notification_settings s ON s.user_id=f.follower_id WHERE f.following_id=$1 AND f.alerts AND c.eligible AND c.email_verified AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE k.blocker_id=$1 AND k.blocked_id=f.follower_id) AND NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id=$1 AND r.user_id=f.follower_id AND r.kind='ban') AND NOT (coalesce((SELECT mature FROM stream_settings WHERE owner_id=$1),false) AND coalesce(u.date_of_birth>current_date-interval '18 years',true))")
+        let recipients: Vec<(String, bool, bool, bool, String)> = sqlx::query_as("SELECT c.id,coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,true),u.email FROM follows f JOIN channel_users c ON c.id=f.follower_id JOIN users u ON u.id=f.follower_id LEFT JOIN notification_settings s ON s.user_id=f.follower_id WHERE f.following_id=$1 AND f.alerts AND c.eligible AND c.email_verified AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE k.blocker_id=$1 AND k.blocked_id=f.follower_id) AND NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id=$1 AND r.user_id=f.follower_id AND r.kind='ban') AND NOT (coalesce((SELECT mature FROM stream_settings WHERE owner_id=$1),false) AND coalesce(u.date_of_birth>current_date-interval '18 years',true))")
             .bind(&owner)
             .fetch_all(&mut *tx)
             .await?;
@@ -422,7 +422,7 @@ struct TypeSettings {
     push: bool,
 }
 async fn settings_json(app: &App, user: &str) -> Res<Json<Value>> {
-    let (site, push, email, devices, phones): (bool, bool, bool, i64, i64) = sqlx::query_as("SELECT coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,false),(SELECT count(*) FROM push_subscriptions WHERE user_id=$1),(SELECT count(*) FROM expo_devices WHERE user_id=$1) FROM (SELECT 1) one LEFT JOIN notification_settings s ON s.user_id=$1")
+    let (site, push, email, devices, phones): (bool, bool, bool, i64, i64) = sqlx::query_as("SELECT coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,true) AND u.email_verified,(SELECT count(*) FROM push_subscriptions WHERE user_id=$1),(SELECT count(*) FROM expo_devices WHERE user_id=$1) FROM users u LEFT JOIN notification_settings s ON s.user_id=u.id WHERE u.id=$1")
         .bind(user)
         .fetch_one(&app.db)
         .await?;
@@ -459,8 +459,15 @@ async fn put_settings(
         return Err(Fail::bad("Invalid or repeated notification type."));
     }
     let mut tx = app.db.begin().await?;
-    sqlx::query("INSERT INTO notification_settings(user_id,site,push,email) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET site=$2,push=$3,email=$4")
-        .bind(&user.id).bind(input.site).bind(input.push).bind(input.email).execute(&mut *tx).await?;
+    if user.email_verified {
+        sqlx::query("INSERT INTO notification_settings(user_id,site,push,email) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET site=$2,push=$3,email=$4")
+            .bind(&user.id).bind(input.site).bind(input.push).bind(input.email).execute(&mut *tx).await?;
+    } else {
+        // Email shows as off until the address is verified; saving other switches keeps the
+        // stored email choice (on by default), so it starts once the address is confirmed.
+        sqlx::query("INSERT INTO notification_settings(user_id,site,push) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET site=$2,push=$3")
+            .bind(&user.id).bind(input.site).bind(input.push).execute(&mut *tx).await?;
+    }
     for t in input.community {
         sqlx::query("INSERT INTO notification_type_settings(user_id,kind,site,push) VALUES($1,$2,$3,$4) ON CONFLICT(user_id,kind) DO UPDATE SET site=$3,push=$4")
             .bind(&user.id).bind(t.kind).bind(t.site).bind(t.push).execute(&mut *tx).await?;
