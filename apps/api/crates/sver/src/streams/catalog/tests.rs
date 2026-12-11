@@ -82,6 +82,26 @@ fn classifies_explicit_genres_and_rejects_ambiguous_prose() {
     assert_eq!(two("platform game", "rhythm game"), None);
     assert_eq!(classify(&[], "free-to-play cross-platform game"), None);
     assert_eq!(classify(&[], "2019 rhythm game"), Some("music"));
+    let platform = || vec!["platform game".to_string()];
+    assert_eq!(
+        classify(&platform(), "2019 role-playing video game"),
+        Some("mmos_rpgs")
+    );
+    assert_eq!(
+        classify(&platform(), "2019 video game"),
+        Some("speedrunning")
+    );
+    assert_eq!(
+        classify(&platform(), "Not a puzzle video game"),
+        Some("speedrunning")
+    );
+    assert_eq!(
+        classify(
+            &["platform game".into(), "rhythm game".into()],
+            "party video game"
+        ),
+        Some("coop_party")
+    );
     assert!(query("Q12\" } UNION {", true).is_err());
     for recent in [false, true] {
         let q = query("", recent).unwrap();

@@ -92,9 +92,18 @@ fn genre_label(label: &str) -> Option<&'static str> {
 
 fn classify(genres: &[String], description: &str) -> Option<&'static str> {
     let mapped: BTreeSet<_> = genres.iter().filter_map(|g| genre_label(g)).collect();
-    if !mapped.is_empty() {
+    if mapped.iter().any(|g| !WEAK_GENRES.contains(g)) {
         return pick(mapped);
     }
+    // Only platformer or rhythm labels (or none): a specific genre in the description still wins.
+    let prose = described(description);
+    if mapped.is_empty() || prose.is_some_and(|g| !WEAK_GENRES.contains(&g)) {
+        return prose;
+    }
+    pick(mapped)
+}
+
+fn described(description: &str) -> Option<&'static str> {
     // ponytail: exact genre phrases only; ambiguous prose stays in review instead of adding an LLM.
     let description = format!(" {} ", text::part_norm(description));
     if [" not ", " unlike ", " inspired ", " elements "]
