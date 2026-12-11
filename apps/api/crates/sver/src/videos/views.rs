@@ -145,7 +145,7 @@ async fn beat(
         },
     );
     let count = matches!(level, Level::Counted | Level::Trusted);
-    sqlx::query("UPDATE video_playback SET network=$3,updated_at=$4,media_time=$5,watched_seconds=$6,interval_count=$7,interval_mean=$8,interval_m2=$9,turnstile_ok=$10,counted=counted OR $11 WHERE video_id=$1 AND viewer_key=$2")
+    sqlx::query("UPDATE video_playback SET network=$3,updated_at=$4,media_time=$5,watched_seconds=$6,interval_count=$7,interval_mean=$8,interval_m2=$9,turnstile_ok=$10,counted_at=CASE WHEN $11 AND NOT counted THEN now() ELSE counted_at END,counted=counted OR $11 WHERE video_id=$1 AND viewer_key=$2")
         .bind(&id).bind(&key).bind(network).bind(now).bind(input.media_time).bind(lease.watched_seconds).bind(lease.interval_count).bind(lease.interval_mean).bind(lease.interval_m2).bind(lease.turnstile_ok).bind(count).execute(&mut *tx).await?;
     if count && !lease.counted {
         sqlx::query("UPDATE videos SET views=views+1 WHERE id=$1")

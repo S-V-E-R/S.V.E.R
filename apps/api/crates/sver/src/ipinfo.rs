@@ -53,6 +53,24 @@ impl Networks {
         lookup(&db.reader, ip)
     }
 
+    /// The viewer's country (`US`) for creator analytics totals, or None when the file is
+    /// missing, stale or has no entry. The address itself is never stored.
+    pub fn country(&self, ip: IpAddr) -> Option<String> {
+        let guard = self.db.read().ok()?;
+        let db = guard.as_ref()?;
+        if db.built.elapsed().unwrap_or(STALE) >= STALE {
+            return None;
+        }
+        let code = db
+            .reader
+            .lookup(ip.to_canonical())
+            .ok()?
+            .decode_path::<String>(&maxminddb::path!["country_code"])
+            .ok()??
+            .to_ascii_uppercase();
+        (code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase())).then_some(code)
+    }
+
     /// The network in plain words ("Comcast Cable, United States") for a sign-in approval screen.
     pub fn describe(&self, ip: IpAddr) -> Option<String> {
         let guard = self.db.read().ok()?;
