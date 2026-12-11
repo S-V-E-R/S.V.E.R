@@ -19,6 +19,10 @@ const PAGE_SIZE: usize = 200;
 /// Genres that are never games (migration 0199 lists the same). A game is never linked to one of
 /// these categories by title. They get automatic art only when the game linked to them is itself
 /// classified there (a rhythm game is music). Speedrunning is a game genre.
+/// Platformer (Speedrunning) and rhythm (Music) decide a game's genre only when nothing more
+/// specific does, so a game that is also a platformer keeps its group: Fall Guys stays a battle
+/// royale, LittleBigPlanet a puzzle game.
+const WEAK_GENRES: [&str; 2] = ["speedrunning", "music"];
 const NON_GAME_GENRES: [&str; 5] = [
     "art",
     "education_coding",
@@ -75,13 +79,13 @@ fn genre_label(label: &str) -> Option<&'static str> {
         | "farming simulation game"
         | "cozy game" => Some("cozy_sandbox"),
         "party video game" | "party game" => Some("coop_party"),
-        "platform game"
-        | "platformer"
-        | "platform video game"
-        | "3d platform game"
-        | "puzzle platform game"
-        | "metroidvania" => Some("speedrunning"),
-        "rhythm game" | "rhythm video game" | "music video game" => Some("music"),
+        "rhythm game" | "rhythm video game" | "rhythm platformer" | "music video game"
+        | "karaoke video game" | "dance video game" => Some("music"),
+        // Every platformer label Wikidata uses (2D, puzzle-platformer, collect-a-thon, ...).
+        // "platform fighter" matched above.
+        l if l == "metroidvania" || l.ends_with("platformer") || l.ends_with("platform game") => {
+            Some("speedrunning")
+        }
         _ => None,
     }
 }
@@ -89,7 +93,7 @@ fn genre_label(label: &str) -> Option<&'static str> {
 fn classify(genres: &[String], description: &str) -> Option<&'static str> {
     let mapped: BTreeSet<_> = genres.iter().filter_map(|g| genre_label(g)).collect();
     if !mapped.is_empty() {
-        return (mapped.len() == 1).then(|| *mapped.first().unwrap());
+        return pick(mapped);
     }
     // ponytail: exact genre phrases only; ambiguous prose stays in review instead of adding an LLM.
     let description = format!(" {} ", text::part_norm(description));
@@ -112,7 +116,7 @@ fn classify(genres: &[String], description: &str) -> Option<&'static str> {
         "puzzle video game",
         "life simulation game",
         "party video game",
-        "platform game",
+        // Not "platform game": prose says "cross-platform game".
         "rhythm game",
     ];
     let matches: BTreeSet<_> = phrases
@@ -120,7 +124,18 @@ fn classify(genres: &[String], description: &str) -> Option<&'static str> {
         .filter(|p| description.contains(&format!(" {p} ")))
         .filter_map(|p| genre_label(p))
         .collect();
-    (matches.len() == 1).then(|| *matches.first().unwrap())
+    pick(matches)
+}
+
+/// One group, ignoring weak groups when a specific one is there; more than one goes to review.
+fn pick(mapped: BTreeSet<&'static str>) -> Option<&'static str> {
+    let strong: BTreeSet<_> = mapped
+        .iter()
+        .copied()
+        .filter(|g| !WEAK_GENRES.contains(g))
+        .collect();
+    let set = if strong.is_empty() { mapped } else { strong };
+    (set.len() == 1).then(|| *set.first().unwrap())
 }
 
 fn source_id(uri: &str) -> Res<&str> {

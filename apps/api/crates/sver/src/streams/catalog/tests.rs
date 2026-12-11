@@ -24,8 +24,15 @@ fn classifies_explicit_genres_and_rejects_ambiguous_prose() {
         ("third-person shooter", "fps_battle_royale"),
         ("racing video game", "sports_racing"),
         ("platform game", "speedrunning"),
-        ("puzzle-platform game", "speedrunning"),
+        ("2D platform game", "speedrunning"),
+        ("2.5D platform game", "speedrunning"),
+        ("puzzle-platformer", "speedrunning"),
+        ("collect-a-thon platformer", "speedrunning"),
+        ("Metroidvania", "speedrunning"),
         ("rhythm game", "music"),
+        ("rhythm platformer", "music"),
+        ("karaoke video game", "music"),
+        ("platform fighter", "fighting"),
     ] {
         assert_eq!(classify(&[source.into()], ""), Some(expected));
     }
@@ -62,6 +69,19 @@ fn classifies_explicit_genres_and_rejects_ambiguous_prose() {
     );
     assert_eq!(classify(&[], "Not a first-person shooter"), None);
     assert_eq!(classify(&[], "The Shooter's Apprentice"), None);
+    // Platformer and rhythm only fill a gap; two of them still go to review.
+    let two = |a: &str, b: &str| classify(&[a.into(), b.into()], "");
+    assert_eq!(
+        two("platform game", "battle royale game"),
+        Some("fps_battle_royale")
+    );
+    assert_eq!(
+        two("puzzle video game", "platform game"),
+        Some("puzzle_simulation")
+    );
+    assert_eq!(two("platform game", "rhythm game"), None);
+    assert_eq!(classify(&[], "free-to-play cross-platform game"), None);
+    assert_eq!(classify(&[], "2019 rhythm game"), Some("music"));
     assert!(query("Q12\" } UNION {", true).is_err());
     for recent in [false, true] {
         let q = query("", recent).unwrap();
@@ -238,7 +258,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
     let later = late.clone();
     let router = Router::new()
         .route("/IStoreService/GetAppList/v1/", get(|| async {
-            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":610},{"appid":730},{"appid":800},{"appid":840}],"have_more_results":false,"last_appid":840}}))
+            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":610},{"appid":730},{"appid":800},{"appid":840},{"appid":850}],"have_more_results":false,"last_appid":850}}))
         }))
         .route("/IStoreBrowseService/GetItems/v1/", get(move || {
             let mut items = later.lock().unwrap().clone();
@@ -251,6 +271,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
                 item(610, "Synthetic Jumper", &[1663], &[]),
                 item(800, "Art", &[87918], &[]),
                 item(840, "Synthetic Beat", &[1752, 1625], &[]),
+                item(850, "Live Music", &[1752], &[]),
             ]);
             async move { Json(json!({"response":{"store_items":items}})) }
         }))
@@ -280,6 +301,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             ("steam730".into(), Some("fps_battle_royale".into()), true),
             ("steam800".into(), Some("cozy_sandbox".into()), false),
             ("steam840".into(), Some("music".into()), false),
+            ("steam850".into(), Some("music".into()), false),
         ], "unclassifiable and adult-only games stay out");
         let art_game: Option<String> = sqlx::query_scalar("SELECT category_id FROM game_catalog WHERE source_id='steam800'").fetch_one(&app.db).await.unwrap();
         assert_eq!(art_game, None, "a game titled Art never joins the Art category");
@@ -290,6 +312,9 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         let mut tx = app.db.begin().await.unwrap();
         assert_eq!(select(&mut tx, "steam500").await.unwrap(), "steam500");
         assert_eq!(select(&mut tx, "steam840").await.unwrap(), "steam840");
+        // A rhythm game named like a staff Music category joins it, but never gives it art.
+        sqlx::query("INSERT INTO stream_categories(id,name,genre) VALUES('live-music','Live Music','music')").execute(&mut *tx).await.unwrap();
+        assert_eq!(select(&mut tx, "steam850").await.unwrap(), "live-music");
         tx.commit().await.unwrap();
         // Wikidata knows two of them: the chosen one keeps its category, the unused one is taken over.
         let mut racer = game("Q200", "Synthetic Racer", "racing video game", "");
@@ -341,6 +366,8 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         assert_eq!(site, 6, "two sizes each, kept");
         let tried: Option<bool> = sqlx::query_scalar("SELECT image_checked_at IS NULL FROM stream_categories WHERE id='art'").fetch_one(&app.db).await.unwrap();
         assert_eq!(tried, Some(true), "non-game categories are never searched by name");
+        let tried: Option<bool> = sqlx::query_scalar("SELECT image_checked_at IS NULL FROM stream_categories WHERE id='live-music'").fetch_one(&app.db).await.unwrap();
+        assert_eq!(tried, Some(true), "a staff Music category never takes a game's cover");
         // Automatic art is checked again weekly: an unchanged cover stays, a new one replaces it.
         let key = "SELECT image_key FROM stream_categories WHERE id='counter-strike-2'";
         let week = "UPDATE stream_categories SET image_checked_at=now()-interval '8 days' WHERE id='counter-strike-2'";

@@ -41,7 +41,16 @@ fn tag_genre(tag: u64) -> Option<&'static str> {
 fn classify(tags: &[Tag]) -> Option<&'static str> {
     let mut tags: Vec<&Tag> = tags.iter().collect();
     tags.sort_by_key(|t| std::cmp::Reverse(t.weight));
-    tags.iter().take(8).find_map(|t| tag_genre(t.tagid))
+    let top: Vec<_> = tags
+        .iter()
+        .take(8)
+        .filter_map(|t| tag_genre(t.tagid))
+        .collect();
+    // A platformer or rhythm tag decides only when no specific group is among the top eight.
+    top.iter()
+        .find(|g| !WEAK_GENRES.contains(*g))
+        .or(top.first())
+        .copied()
 }
 
 #[derive(Deserialize)]
@@ -273,5 +282,15 @@ mod tests {
         let mut deep: Vec<(u64, i64)> = (0..8).map(|i| (19, 100 - i)).collect();
         deep.push((1663, 1));
         assert_eq!(classify(&tags(&deep)), None);
+        // Platformer and Rhythm only fill a gap: a platform shooter stays a shooter.
+        assert_eq!(
+            classify(&tags(&[(1625, 900), (1663, 800)])),
+            Some("fps_battle_royale")
+        );
+        assert_eq!(
+            classify(&tags(&[(1625, 900), (19, 800)])),
+            Some("speedrunning")
+        );
+        assert_eq!(classify(&tags(&[(1752, 900), (1625, 800)])), Some("music"));
     }
 }
