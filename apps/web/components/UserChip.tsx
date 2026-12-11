@@ -71,7 +71,7 @@ export function PlayerCardButton({ username, className, title, data, children }:
           {card.live && <span className="live badge">Live</span>}
         </span>
         {(card.supporter?.tier || card.supporter?.founder) && <span className="card-supporter">{card.supporter.tier && <SupporterBadge tier={card.supporter.tier} monthsSupported={card.supporter.months ?? undefined} />}{!!card.supporter.founder && <FounderMark number={card.supporter.founder} />}</span>}
-        {(card.staff || !!card.creator_tier) && <span className="card-supporter">{card.staff && <span className="badge">Staff</span>}{card.creator_tier ? <a href="/help/creator-tiers" className="badge tier-badge" title={`${CREATOR_TIERS[card.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[card.creator_tier]}<span className="sr-only"> creator tier</span></a> : null}</span>}
+        {(card.staff || !!card.creator_tier) && <span className="card-supporter">{card.staff && <span className="badge">Staff</span>}{card.creator_tier ? <Link href="/help/creator-tiers" className="badge tier-badge" title={`${CREATOR_TIERS[card.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[card.creator_tier]}<span className="sr-only"> creator tier</span></Link> : null}</span>}
         {card.level ? <span className="card-level"><span className="player-level" data-frame={card.frame ?? 0}>Level {card.level}</span>{!card.faction && card.title && ` ${card.title}`}</span> : null}
         {card.bio && <span className="card-bio">{card.bio}</span>}
         <span className="small-text">{card.follower_count.toLocaleString()} followers · Joined {joined(card.joined_at)}</span>
