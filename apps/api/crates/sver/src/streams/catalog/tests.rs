@@ -290,7 +290,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         // Platformers map to no group, so these two have only Steam's genre to go on.
         let mut climber = game("Q320", "Synthetic Climber", "platform game", "");
         climber["steam"] = json!({"value":"920"});
-        *wikidata.lock().unwrap() = json!({"results":{"bindings":[racer, game("Q300","Synthetic Farm","farming simulation game",""), game("Q310","Synthetic Jumper","platform game",""), climber]}});
+        *wikidata.lock().unwrap() = json!({"results":{"bindings":[racer, game("Q300","Synthetic Farm","farming simulation game",""), game("Q310","Synthetic Jumper","platform game",""), climber, game("Q330","Synthetic Sprinter","platform game","")]}});
         tick_at(&app, &format!("{base}/sparql")).await.unwrap();
         let merged: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as("SELECT source_id,category_id,steam_app_id FROM game_catalog WHERE source_id IN ('Q200','Q300','steam500','steam600') ORDER BY source_id").fetch_all(&app.db).await.unwrap();
         assert_eq!(merged, vec![
@@ -298,19 +298,27 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             ("Q300".into(), None, Some(600)),
             ("steam500".into(), Some("steam500".into()), Some(500)),
         ]);
-        let genres = "SELECT source_id,suggested_genre,steam_app_id FROM game_catalog WHERE source_id IN ('Q310','Q320','steam610','steam920') ORDER BY source_id";
+        let genres = "SELECT source_id,suggested_genre,steam_app_id FROM game_catalog WHERE source_id IN ('Q310','Q320','Q330','steam610','steam920','steam930') ORDER BY source_id";
         let found: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(genres).fetch_all(&app.db).await.unwrap();
         assert_eq!(found, vec![
             ("Q310".into(), Some("fps_battle_royale".into()), Some(610)),
             ("Q320".into(), None, Some(920)),
+            ("Q330".into(), None, None),
         ], "Wikidata keeps the genre of the Steam entry it takes over");
-        // Steam lists the game after Wikidata: its genre reaches the Wikidata entry.
-        late.lock().unwrap().push(item(920, "Synthetic Climber", &[699], &[]));
+        // Steam lists the games after Wikidata: by app id, or by title when Wikidata has no app id.
+        late.lock().unwrap().extend([item(920, "Synthetic Climber", &[699], &[]), item(930, "Synthetic Sprinter", &[1663], &[])]);
         sqlx::query("UPDATE game_catalog_sync SET steam_next_run_at=now(),steam_cursor=0").execute(&app.db).await.unwrap();
         steam::tick_at(&app, &base, "test-key").await.unwrap();
-        let found: Vec<(String, Option<String>, Option<i64>)> = sqlx::query_as(genres).fetch_all(&app.db).await.unwrap();
-        assert_eq!(found[1], ("Q320".into(), Some("sports_racing".into()), Some(920)));
-        assert_eq!(found.len(), 2, "no second entry for the same game");
+        let expected: Vec<(String, Option<String>, Option<i64>)> = vec![
+            ("Q310".into(), Some("fps_battle_royale".into()), Some(610)),
+            ("Q320".into(), Some("sports_racing".into()), Some(920)),
+            ("Q330".into(), Some("fps_battle_royale".into()), Some(930)),
+        ];
+        assert_eq!(sqlx::query_as::<_, (String, Option<String>, Option<i64>)>(genres).fetch_all(&app.db).await.unwrap(), expected, "no second entry for the same game");
+        // The next Wikidata sweep keeps Steam's genre where its own settle none.
+        sqlx::query("UPDATE game_catalog_sync SET next_run_at=now()").execute(&app.db).await.unwrap();
+        tick_at(&app, &format!("{base}/sparql")).await.unwrap();
+        assert_eq!(sqlx::query_as::<_, (String, Option<String>, Option<i64>)>(genres).fetch_all(&app.db).await.unwrap(), expected);
         assert_eq!(choices(&app, "q=climber").await["categories"][0]["id"], "wikidata-q320");
         // Art: Steam's cover first, else SteamGridDB (only from its file host). Never Art or Coding.
         sqlx::query("UPDATE stream_categories SET image_manual=true WHERE id='minecraft'").execute(&app.db).await.unwrap();
