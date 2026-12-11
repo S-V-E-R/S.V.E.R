@@ -306,6 +306,18 @@ progress::-webkit-progress-bar{background:var(--bg)}progress::-webkit-progress-v
 .open-legend{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin:0}.open-swatch{display:inline-block;width:10px;height:10px;background:var(--accent)}.open-swatch-under{background:repeating-linear-gradient(45deg,var(--accent) 0 1.5px,var(--accent-dark) 1.5px 4px)}.open-swatch-withheld{background:var(--ink-dim);height:3px}
 .open-headline{margin:0 0 var(--space-2,8px)}.open-headline strong{font-size:1.6em;display:block}
 .open-table{margin:var(--space-3,12px) 0}.open-table td,.open-table th{white-space:nowrap;padding:4px 12px;text-align:right}.open-table th[scope=row],.open-table thead th:first-child{text-align:left}.open-table tbody tr{border-top:1px solid var(--ink-dim)}
+/* Studio analytics charts (components/Charts.tsx): one accent series, --ink-dim for the secondary one, hatched for parts. */
+.trend,.timeline,.heatmap-figure{margin:0}.trend-chart,.timeline-chart{display:block;width:100%;height:auto}
+.trend-down{fill:var(--ink-dim)}.trend-swatch-down{background:var(--ink-dim)}.analytics-range{margin:0 0 var(--space-4)}
+.tl-viewers{fill:none;stroke:var(--accent);stroke-width:2}.tl-participants{fill:none;stroke:var(--ink-dim);stroke-width:1.5}.tl-arrival{fill:var(--accent);opacity:.5}
+.tl-band{fill:var(--tint);stroke:var(--line);stroke-width:.5}.tl-tick{stroke:var(--ink-dim);stroke-dasharray:2 2}
+.tl-moment circle{fill:var(--bg);stroke:var(--accent-light);stroke-width:1.5}.tl-moment text{fill:var(--accent-light);font-size:9px;font-weight:700}
+.tl-swatch-line{height:2px}.tl-swatch-dim{background:var(--ink-dim);height:2px}.tl-swatch-arrival{opacity:.5}.tl-swatch-band{background:var(--tint);border:1px solid var(--line)}.tl-swatch-tick{width:1px;background:var(--ink-dim)}
+.timeline-list{list-style:none;padding:0;margin:var(--space-3) 0 0;display:grid;gap:var(--space-1)}.timeline-list li:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.share-bars{list-style:none;padding:0;margin:0;display:grid;gap:var(--space-2)}.share-bars li{display:grid;grid-template-columns:minmax(120px,30%) 1fr 56px;align-items:center;gap:var(--space-3)}
+.share-bars li>:last-child{text-align:right;font-variant-numeric:tabular-nums}.share-track{height:8px;background:var(--line)}.share-track span{display:block;height:100%;background:var(--accent)}
+.heatmap{display:grid;grid-template-columns:auto repeat(24,minmax(0,1fr));gap:2px;font-size:11px;color:var(--ink-muted);margin:0 0 var(--space-2)}.heatmap-hour{white-space:nowrap;overflow:visible}.heatmap-day{padding-right:var(--space-2)}
+.heatmap-cell{position:relative;aspect-ratio:1;border:1px solid var(--line)}.heatmap-cell::after{content:"";position:absolute;inset:0;background:var(--accent);opacity:var(--level,0)}
 /* Creator tier ladder (/help/creator-tiers, Studio → Payouts): the viewer's own tier is tinted. */
 .tier-table col.tier-current{background:var(--tint)}.tier-table th[aria-current]{color:var(--accent-light);box-shadow:inset 0 -2px 0 var(--accent)}.tier-you{font-weight:400;color:var(--ink-muted)}
 .tier-table th[scope=colgroup]{text-align:left;padding-top:16px;font:700 12px/1.4 var(--font-label);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-dim)}

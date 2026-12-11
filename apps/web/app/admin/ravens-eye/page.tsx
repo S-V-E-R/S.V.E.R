@@ -2,6 +2,7 @@
 import { useCallback, useState } from "react";
 import { send, useLoad } from "../../../lib/client-api";
 import { ViewerAnalytics } from "../../../components/ViewerAnalytics";
+import { Spark } from "../../../components/Charts";
 
 type Money = Record<string, { count: number; valor: number; usd_cents: number }>;
 type Stats = {
@@ -21,15 +22,6 @@ const METRICS: [keyof Stats, string, "sum" | "max"][] = [
 const usd = (cents: number) => `$${(cents / 100).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const round = (n: number) => Math.round(n * 10) / 10;
 
-/** A small trend line; the label states the values in words for screen readers. */
-function Spark({ values, label }: { values: number[]; label: string }) {
-  const max = Math.max(1, ...values);
-  const step = values.length > 1 ? 100 / (values.length - 1) : 100;
-  const points = values.map((v, i) => `${(i * step).toFixed(1)},${(28 - 26 * v / max).toFixed(1)}`).join(" ");
-  return <svg className="spark" viewBox="0 0 100 30" preserveAspectRatio="none" role="img" aria-label={`${label}: from ${values[0] ?? 0} to ${values.at(-1) ?? 0}, highest ${max}`}>
-    <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
-  </svg>;
-}
 /** Adds up a top list across days. */
 function combine<T extends Record<string, string | number>>(days: Day[], pick: (s: Stats) => T[], key: keyof T, value: keyof T) {
   const totals = new Map<string, number>();

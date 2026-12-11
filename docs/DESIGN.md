@@ -82,6 +82,8 @@ Load fonts with `next/font/google` so they're self-hosted and subset. No `@impor
 
 **Motion.** CSS transitions everywhere, honoring reduced motion. Two signature moments, the welcome ceremony and the season reveal, use Motion (MIT) loaded only on those screens ([MOTION.md](MOTION.md)). No Three.js or canvas effects: the video player owns the GPU.
 
+**Charts.** Inline SVG or CSS from the shared chart components, theme tokens only, no chart library and no canvas. One `--accent` series; `--ink-dim` for a secondary or previous series; a part of a whole (the discovery share of watch hours) is hatched in the same color. Every chart has an `aria-label` that sums it up in words and a "Show as a table" fallback. Motion only through CSS transitions, off under reduced motion.
+
 **Icons.** Inline SVG strokes (`currentColor`), about 18 px. No emoji and no Unicode symbol glyphs (◈ ✦ ⌁) as icons.
 
 ## Layout

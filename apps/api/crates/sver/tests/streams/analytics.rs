@@ -278,6 +278,12 @@ pub async fn exercise(e: &Env) {
         "{}",
         all["lift"]
     );
+    assert!(
+        ["devices", "countries", "ages"]
+            .iter()
+            .all(|k| all.get(k).is_none()),
+        "the platform report has no audience sections: {all}"
+    );
     assert_eq!(
         report["channels"],
         json!([]),
@@ -309,6 +315,7 @@ pub async fn exercise(e: &Env) {
             .unwrap();
     assert_eq!(left, 0);
     growth(e).await;
+    depth(e).await;
 }
 
 /// The growth tracker's endpoint: hidden without its token, platform totals only with it.
@@ -378,4 +385,239 @@ async fn growth(e: &Env) {
         "{body}"
     );
     unsafe { std::env::remove_var("GROWTH_TOKEN") };
+}
+
+/// A heartbeat on Va2Owner's stream with the given request headers.
+async fn beat_with(e: &Env, browser: &str, headers: &[(&str, &str)]) -> StatusCode {
+    use axum::{body::Body, extract::ConnectInfo, http::Request};
+    use tower::ServiceExt;
+    let mut r = Request::post("/api/channels/Va2Owner/live/beat")
+        .header("content-type", "application/json")
+        .header("origin", &e.app.config.origin)
+        .extension(ConnectInfo(
+            "127.0.0.1:12345".parse::<std::net::SocketAddr>().unwrap(),
+        ));
+    for (k, v) in headers {
+        r = r.header(*k, *v);
+    }
+    let body =
+        json!({"broadcast_id":"va2-live","browser_id":browser,"visible":true,"turnstile":"pass"});
+    sver::router(e.app.clone())
+        .oneshot(r.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+async fn get(e: &Env, path: &str, token: &str) -> (StatusCode, Value) {
+    call(e, "GET", path, Some(token), Value::Null).await
+}
+async fn count(e: &Env, query: &'static str) -> i64 {
+    sqlx::query_scalar(query)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+}
+
+/// Creator analytics depth (docs/ANALYTICS.md "Audience" to "Content"): device at visit start,
+/// follows lost, the 12-month report, the privacy floor, daily totals, a stream's timeline and the
+/// content report.
+async fn depth(e: &Env) {
+    let owner = person(e, "va2-owner", "Va2Owner", true).await;
+    let rival = person(e, "va2-rival", "Va2Rival", true).await;
+    let fan = person(e, "va2-fan", "Va2Fan", true).await;
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,alert_state) VALUES('va2-live','va2-owner','va2-live',1,'LIVE','s','v','c',now()-interval '2 hours',now(),now(),'skipped')").await;
+
+    // The device type is set by the first beat of a visit and never changed; the user agent and
+    // IP are not stored (a loopback address has no country).
+    let iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+    assert_eq!(
+        beat_with(e, "va2-browser-phone-01", &[("user-agent", iphone)]).await,
+        StatusCode::OK
+    );
+    beat_with(e, "va2-browser-phone-01", &[("user-agent", "okhttp/4.9.2")]).await;
+    beat_with(e, "va2-browser-droid-01", &[("user-agent", "okhttp/4.9.2")]).await;
+    let devices: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as("SELECT viewer_key,device,country FROM watch_visits WHERE broadcast_id='va2-live' ORDER BY device")
+        .fetch_all(&e.app.db).await.unwrap();
+    assert_eq!(
+        devices,
+        vec![
+            (
+                key("va2-browser-droid-01"),
+                Some("android_app".into()),
+                None
+            ),
+            (key("va2-browser-phone-01"), Some("phone".into()), None),
+        ]
+    );
+    e.sql("DELETE FROM watch_visits WHERE broadcast_id='va2-live'")
+        .await;
+
+    // Unfollowing records a follow lost (no follower kept); unfollowing again records nothing.
+    let (status, body) = call(e, "PUT", "/api/follows/Va2Owner", Some(&fan), Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for _ in 0..2 {
+        let (status, body) = call(
+            e,
+            "DELETE",
+            "/api/follows/Va2Owner",
+            Some(&fan),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert_eq!(
+        count(
+            e,
+            "SELECT count(*) FROM follow_losses WHERE channel_id='va2-owner' AND reason='unfollow'"
+        )
+        .await,
+        1
+    );
+
+    // Under 10 viewers, devices, countries and ages are withheld.
+    e.sql("INSERT INTO watch_visits(broadcast_id,channel_id,viewer_key,source,follower,started_at,last_at,seconds,counted,device)
+        SELECT 'va2-live','va2-owner','b:va2-'||n,'home',false,now()-interval '60 minutes',now()-interval '30 minutes',1800,true,CASE WHEN n=12 THEN 'tablet' ELSE 'phone' END
+        FROM generate_series(1,3) n").await;
+    let (status, few) = get(e, "/api/me/analytics?days=7", &owner).await;
+    assert_eq!(status, StatusCode::OK, "{few}");
+    assert_eq!(
+        (
+            &few["devices"],
+            &few["countries"],
+            &few["ages"],
+            &few["when"]
+        ),
+        (&Value::Null, &Value::Null, &Value::Null, &Value::Null),
+        "{few}"
+    );
+    assert_eq!(few["lost_follows"], json!(1));
+    // A follow that ended still counts as gained, so following and unfollowing nets 0.
+    let standing = count(e, "SELECT count(*) FROM follows WHERE following_id='va2-owner' AND created_at>now()-interval '7 days'").await;
+    assert_eq!(
+        few["kpis"]["current"]["new_follows"],
+        json!(standing + 1),
+        "{few}"
+    );
+    // From 10 viewers: a device used by fewer than 10 folds into "other"; guests have no age.
+    e.sql("INSERT INTO watch_visits(broadcast_id,channel_id,viewer_key,source,follower,started_at,last_at,seconds,counted,device)
+        SELECT 'va2-live','va2-owner','b:va2-'||n,'home',false,now()-interval '60 minutes',now()-interval '30 minutes',1800,true,CASE WHEN n=12 THEN 'tablet' ELSE 'phone' END
+        FROM generate_series(4,12) n").await;
+    let (_, many) = get(e, "/api/me/analytics?days=7", &owner).await;
+    let keys: Vec<(&str, i64)> = many["devices"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{many}"))
+        .iter()
+        .map(|b| (b["key"].as_str().unwrap(), b["viewers"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(keys, vec![("phone", 11), ("other", 1)], "{many}");
+    assert_eq!(many["countries"][0]["key"], "unknown", "{many}");
+    assert_eq!(many["ages"], Value::Null);
+    assert_eq!(many["loyalty"]["new"], json!(12), "{many}");
+    // Time zones are checked against the database's list.
+    assert_eq!(
+        get(e, "/api/me/analytics?tz=Not/AZone", &owner).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, zoned) = get(e, "/api/me/analytics?days=7&tz=America/New_York", &owner).await;
+    assert_eq!(status, StatusCode::OK, "{zoned}");
+    assert_eq!(zoned["when"]["tz"], "America/New_York");
+    assert!(!zoned["when"]["cells"].as_array().unwrap().is_empty());
+
+    // Daily totals: the rollup writes yesterday from the raw tables; the series reads stored days
+    // and the raw tables for days not rolled up (today).
+    e.sql("INSERT INTO watch_visits(broadcast_id,channel_id,viewer_key,source,follower,started_at,last_at,seconds,counted)
+        VALUES('va2-live','va2-owner','b:va2-old','search',false,date_trunc('day',now())-interval '12 hours',date_trunc('day',now())-interval '11 hours',3600,true)").await;
+    sver::analytics::rollup::tick(&e.app).await.unwrap();
+    let (visits, seconds): (i32, f64) = sqlx::query_as("SELECT visits,watch_seconds FROM analytics_days WHERE channel_id='va2-owner' AND day=current_date-1")
+        .fetch_one(&e.app.db).await.unwrap();
+    assert!(visits >= 1 && seconds >= 3600.0, "{visits} {seconds}");
+    // A stored day is used as stored, and days beyond the 90 raw ones come from the daily totals.
+    e.sql(
+        "UPDATE analytics_days SET visits=1000 WHERE channel_id='va2-owner' AND day=current_date-1",
+    )
+    .await;
+    e.sql("INSERT INTO analytics_days(channel_id,day,watch_seconds,visits) VALUES('va2-owner',current_date-200,7200,5)").await;
+    let (status, year) = get(e, "/api/me/analytics?days=365", &owner).await;
+    assert_eq!(status, StatusCode::OK, "{year}");
+    assert_eq!(year["range"]["days"], json!(365));
+    assert!(year["range"]["raw_from"].is_string() && year["range"]["from"].is_string());
+    let series = year["series"].as_array().unwrap();
+    assert_eq!(series.len(), 365);
+    assert_eq!(
+        series[364 - 200]["watch_hours"],
+        json!(2.0),
+        "{}",
+        series[164]
+    );
+    assert_eq!(series[363]["visits"], json!(1000));
+    assert!(
+        series[364]["visits"].as_i64().unwrap() >= 12,
+        "{}",
+        series[364]
+    );
+    let current = &year["kpis"]["current"];
+    assert!(
+        current["watch_hours"].as_f64().unwrap() >= 2.0 + 6.0,
+        "{current}"
+    );
+    assert_eq!(current["lost_follows"], json!(1), "{current}");
+    assert_eq!(year["previous_sources"], Value::Null);
+
+    // A stream's timeline: the owner's only, with per-minute viewers and its public events.
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,alert_state,ended_at,end_reason) VALUES('va2-rb','va2-rival','va2-rb',1,'ENDED','s','v','c',now()-interval '3 hours',now()-interval '3 hours',now(),'skipped',now()-interval '40 minutes','test')").await;
+    e.sql("INSERT INTO raids(id,raider_id,broadcast_id,target_id,target_broadcast_id,execute_at,status,arrivals) VALUES('va2-raid','va2-rival','va2-rb','va2-owner','va2-live',now()-interval '40 minutes','moved',4)").await;
+    // Going live opened its category span; name it.
+    e.sql("UPDATE broadcast_categories SET name='Va2 Game' WHERE broadcast_id='va2-live'")
+        .await;
+    e.sql("INSERT INTO integrity_snapshots(broadcast_id,taken_at,raw,counted,trusted,excluded,pending) VALUES('va2-live',now()-interval '30 minutes',8,5,1,2,0)").await;
+    let (status, stream) = get(e, "/api/me/analytics/broadcasts/va2-live", &owner).await;
+    assert_eq!(status, StatusCode::OK, "{stream}");
+    let minutes = stream["minutes"].as_array().unwrap();
+    assert!(minutes.len() >= 120, "{}", minutes.len());
+    assert!(minutes.iter().any(|m| m["viewers"] == json!(6)));
+    assert_eq!(
+        minutes
+            .iter()
+            .map(|m| m["arrivals"].as_i64().unwrap())
+            .sum::<i64>(),
+        12
+    );
+    let markers: Vec<(&str, &str)> = stream["markers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["kind"].as_str().unwrap(), m["label"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        markers,
+        vec![("category", "Va2 Game"), ("raid_in", "Va2Rival")],
+        "{}",
+        stream["markers"]
+    );
+    assert_eq!(stream["summary"]["raid_arrivals"], json!(4));
+    assert_eq!(stream["summary"]["peak_viewers"], json!(6));
+    assert_eq!(
+        get(e, "/api/me/analytics/broadcasts/va2-live", &rival)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    // Content: a video view counts on the day it first counted.
+    e.sql("INSERT INTO videos(id,owner_id,kind,status,approval,visibility,title,started_at) VALUES('va2-clip','va2-owner','CLIP','READY','APPROVED','PUBLIC','Va2 clip',now())").await;
+    e.sql("INSERT INTO video_playback(video_id,viewer_key,network,media_time,started_at,counted,counted_at) VALUES
+        ('va2-clip','b:va2-v1','n1',0,now()-interval '60 days',true,now()),
+        ('va2-clip','b:va2-v2','n2',0,now()-interval '1 hour',true,now()-interval '20 days')").await;
+    let (status, content) = get(e, "/api/me/analytics/content?days=7", &owner).await;
+    assert_eq!(status, StatusCode::OK, "{content}");
+    assert_eq!(content["kinds"]["clip"]["views"], json!(1), "{content}");
+    assert_eq!(content["videos"][0]["id"], "va2-clip");
+    assert_eq!(content["videos"][0]["views"], json!(1));
+    assert!(content["kinds"]["live"]["visits"].as_i64().unwrap() >= 12);
+    assert_eq!(content["broadcasts"][0]["id"], "va2-live");
+    assert_eq!(
+        get(e, "/api/me/analytics/content?days=5", &owner).await.0,
+        StatusCode::BAD_REQUEST
+    );
 }
