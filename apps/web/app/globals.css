@@ -56,6 +56,9 @@
 [data-theme="aetheron"][data-variant="deep"] { --accent: #C77DFF; --accent-light: #E6C6FF; --accent-dark: #5E1F8F; --accent-deep: #220A33; --line: rgba(199, 125, 255, 0.32); --tint: rgba(199, 125, 255, 0.07); }
 [data-theme="glint"][data-variant="crown"] { --accent: #FFB938; --accent-light: #FFE0A0; --accent-dark: #855A08; --accent-deep: #1F1404; --line: rgba(255, 185, 56, 0.32); --tint: rgba(255, 185, 56, 0.07); }
 [data-theme="glint"][data-variant="dawn"] { --accent: #F2A98A; --accent-light: #FAD7C8; --accent-dark: #8A4B33; --accent-deep: #2A140E; --line: rgba(242, 169, 138, 0.32); --tint: rgba(242, 169, 138, 0.07); }
+/* Form field edges: --line is too faint to find a field by (WCAG 1.4.11 asks 3:1); 65% of the accent is at least 3.3:1 in every theme and variant.
+   Set on every themed element so it follows the nearest theme. */
+:root, [data-theme] { --field-line: color-mix(in srgb, var(--accent) 65%, transparent); }
 
 /* ---------- Base ---------- */
 * { box-sizing: border-box; }
@@ -104,7 +107,7 @@ h2 { font-weight: 800; font-size: 22px; line-height: 1.3; margin: 16px 0 12px; l
 button, .button {
   min-height: 44px; display: inline-flex; justify-content: center; align-items: center; gap: 12px; padding: 0 24px;
   border: 1px solid var(--accent-light); border-radius: 0;
-  background: linear-gradient(180deg, var(--accent-light) 0%, var(--accent) 45%, var(--accent-dark) 100%);
+  background: linear-gradient(180deg, var(--accent-light) 0%, var(--accent) 45%, var(--accent) 72%, var(--accent-dark) 100%); /* the label sits on plain accent: 6.9:1 or more */
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, .4), inset 0 -2px 0 rgba(0, 0, 0, .35);
   color: #0A0A0C; font-family: var(--font-display); font-weight: 800; font-size: 15px; letter-spacing: .1em; line-height: 1.2; text-decoration: none;
 }
@@ -138,10 +141,10 @@ a.badge:hover { border-color: var(--accent); text-decoration: none; }
 .field { display: block; margin: 0 0 16px; }
 .field > span { display: block; margin-bottom: 8px; font-family: var(--font-label); font-weight: 700; font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--ink-muted); }
 .field input, .recovery textarea {
-  width: 100%; min-height: 44px; padding: 12px 12px; background: rgba(0, 0, 0, .45); border: 1px solid var(--line); border-radius: 0; color: var(--ink); font-size: 15px;
+  width: 100%; min-height: 44px; padding: 12px 12px; background: rgba(0, 0, 0, .45); border: 1px solid var(--field-line); border-radius: 0; color: var(--ink); font-size: 15px;
 }
-.field input:hover { border-color: var(--accent-dark); }
-.field input:focus, .recovery textarea:focus { outline: none; border-color: var(--accent); }
+.field input:hover { border-color: var(--accent); }
+.field input:focus, .recovery textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 .field small { display: block; margin-top: 8px; font-size: 13px; line-height: 1.45; color: var(--ink-dim); }
 .field .username-status { min-height: 1.45em; }
 .field .username-status.available { color: var(--green); }
@@ -180,9 +183,9 @@ a.logo:hover { color: var(--accent-light); text-decoration: none; }
 .topbar-note a { color: var(--accent-light); font-weight: 600; }
 .search {
   flex: 0 1 520px; min-width: 0; display: flex; align-items: center; gap: 12px; height: 42px; padding: 0 12px;
-  background: rgba(0, 0, 0, .5); border: 1px solid var(--line); color: var(--ink-dim);
+  background: rgba(0, 0, 0, .5); border: 1px solid var(--field-line); color: var(--ink-dim);
 }
-.search:focus-within { border-color: var(--accent); }
+.search:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 .search input { flex: 1 1 auto; min-width: 0; background: transparent; border: 0; outline: none; color: var(--ink); font-size: 14px; }
 .search input::placeholder { color: var(--ink-dim); }
 .topbar-actions { display: flex; align-items: center; gap: 12px; }
@@ -251,7 +254,7 @@ main { flex: 1 1 auto; min-width: 0; }
 }
 a.nav-item:hover { color: var(--ink); background: var(--tint); text-decoration: none; }
 .nav-item[aria-current="page"] { color: var(--ink); font-weight: 600; background: var(--tint); border-left-color: var(--accent); padding-left: 12px; margin-left: 0; }
-.nav-item.soon { color: var(--ink-dim); opacity: .7; cursor: default; }
+.nav-item.soon { color: var(--ink-dim); cursor: default; }
 .soon-chip {
   margin-left: auto; padding: 0 8px; border: 1px solid var(--line); color: var(--ink-dim);
   font-family: var(--font-label); font-weight: 700; font-size: 11px; letter-spacing: .14em; text-transform: uppercase;
@@ -562,8 +565,8 @@ a.takedown-link:hover { color: var(--ink); }
 .turf-strip strong { color: var(--ink); }
 .rally-note { margin: 4px 0 8px; }
 .chat-signin { margin: 0; padding: 16px; text-align: center; font-size: 14px; }
-.chat-form textarea { background: rgba(0, 0, 0, .5); border: 1px solid var(--line); color: var(--ink); padding: 8px 12px; resize: none; }
-.chat-form textarea:focus { outline: none; border-color: var(--accent); }
+.chat-form textarea { background: rgba(0, 0, 0, .5); border: 1px solid var(--field-line); color: var(--ink); padding: 8px 12px; resize: none; }
+.chat-form textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 
 
 /* Studio: "Go live in three steps" (docs/DESIGN.md "Studio"). */

@@ -69,8 +69,8 @@ a.council-tile:hover strong{color:#fff}
 .meta{display:flex;gap:16px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--ink-muted)}
 .replies{list-style:none;margin:12px 0 0;padding:0 0 0 24px;border-left:1px solid var(--line)}
 .reply{padding:12px 0}
-.composer textarea,.field textarea,.field select,.settings-body select,.settings-body input:not([type=checkbox]):not([type=radio]):not([type=file]){background:rgba(0,0,0,.45);border:1px solid var(--line);border-radius:0;color:var(--ink);padding:8px 12px;min-height:44px;width:100%}
-.composer textarea:focus,.field textarea:focus,.field select:focus,.settings-body select:focus,.settings-body input:focus{outline:none;border-color:var(--accent)}
+.composer textarea,.field textarea,.field select,.settings-body select,.settings-body input:not([type=checkbox]):not([type=radio]):not([type=file]){background:rgba(0,0,0,.45);border:1px solid var(--field-line);border-radius:0;color:var(--ink);padding:8px 12px;min-height:44px;width:100%}
+.composer textarea:focus,.field textarea:focus,.field select:focus,.settings-body select:focus,.settings-body input:focus{outline:2px solid var(--accent);outline-offset:-1px;border-color:var(--accent)}
 .row>select,.row>input{width:auto}
 .composer{margin-bottom:8px}
 .form-message{font-size:12px;margin:12px 0 0;color:var(--green)}.form-message.error{color:var(--red)}
