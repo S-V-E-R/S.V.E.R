@@ -117,6 +117,10 @@ async fn import(db: &mut PgConnection, item: &Item) -> Res<()> {
     }
     let id = format!("steam{}", item.appid);
     let mature = descriptors.iter().any(|d| matches!(d, 1 | 2 | 5));
+    // A Wikidata entry for the same app keeps Steam's genre, and uses it when Wikidata's own genres
+    // settle none. Duplicate titles stay with staff, as Wikidata imports leave them.
+    sqlx::query("UPDATE game_catalog g SET steam_genre=$2,suggested_genre=CASE WHEN NOT reviewed AND NOT EXISTS(SELECT 1 FROM game_catalog d WHERE lower(d.name)=lower(g.name) AND d.source_id<>g.source_id) THEN coalesce(suggested_genre,$2) ELSE suggested_genre END WHERE steam_app_id=$1 AND source_id<>$3")
+        .bind(item.appid).bind(genre).bind(&id).execute(&mut *db).await?;
     // A game another entry already covers (same Steam app or same title) keeps that entry.
     sqlx::query("INSERT INTO game_catalog(source_id,name,suggested_genre,mature,steam_app_id) SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE source_id<>$1 AND (steam_app_id=$5 OR lower(name)=lower($2))) ON CONFLICT(source_id) DO UPDATE SET name=$2,suggested_genre=$3,mature=$4,refreshed_at=now()")
         .bind(&id).bind(&name).bind(genre).bind(mature).bind(item.appid).execute(&mut *db).await?;

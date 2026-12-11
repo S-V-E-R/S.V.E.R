@@ -221,13 +221,16 @@ async fn import(db: &mut PgConnection, game: &Game) -> Res<()> {
         .parse::<i64>()
         .ok()
         .filter(|n| (1..10_000_000_000).contains(n));
-    // Wikidata takes over an unused Steam-feed entry for the same game, keeping its app id.
-    let adopted: Option<Option<i64>> = sqlx::query_scalar("WITH gone AS (DELETE FROM game_catalog WHERE source_id LIKE 'steam%' AND category_id IS NULL AND NOT reviewed AND (steam_app_id=$1 OR lower(name)=lower($2)) RETURNING steam_app_id) SELECT steam_app_id FROM gone ORDER BY steam_app_id=$1 DESC NULLS LAST LIMIT 1")
+    // Wikidata takes over an unused Steam-feed entry for the same game, keeping its app id and
+    // its Steam tag genre.
+    let adopted: Option<(Option<i64>, Option<String>)> = sqlx::query_as("WITH gone AS (DELETE FROM game_catalog WHERE source_id LIKE 'steam%' AND category_id IS NULL AND NOT reviewed AND (steam_app_id=$1 OR lower(name)=lower($2)) RETURNING steam_app_id,suggested_genre) SELECT steam_app_id,suggested_genre FROM gone ORDER BY steam_app_id=$1 DESC NULLS LAST LIMIT 1")
         .bind(steam).bind(&name).fetch_optional(&mut *db).await?;
-    let steam = steam.or(adopted.flatten());
+    let (adopted_steam, steam_genre) = adopted.unwrap_or_default();
+    let steam = steam.or(adopted_steam);
     // An app id still held by a Steam entry already in use stays there; this entry links to it below.
-    sqlx::query("INSERT INTO game_catalog(source_id,name,aliases,genres,description,suggested_genre,mature,steam_app_id) VALUES($1,$2,$3,$4,$5,$6,$7,(SELECT $8::bigint WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE steam_app_id=$8 AND source_id<>$1))) ON CONFLICT(source_id) DO UPDATE SET name=$2,aliases=$3,genres=$4,description=$5,suggested_genre=$6,mature=$7,steam_app_id=coalesce(EXCLUDED.steam_app_id,game_catalog.steam_app_id),refreshed_at=now()")
-        .bind(id).bind(&name).bind(&aliases).bind(&genres).bind(description).bind(genre).bind(game.mature.value == "true").bind(steam).execute(&mut *db).await?;
+    // Wikidata's genre when it settles one, else the genre Steam's player tags give the same game.
+    sqlx::query("INSERT INTO game_catalog(source_id,name,aliases,genres,description,suggested_genre,mature,steam_app_id,steam_genre) VALUES($1,$2,$3,$4,$5,coalesce($6,$9),$7,(SELECT $8::bigint WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE steam_app_id=$8 AND source_id<>$1)),$9) ON CONFLICT(source_id) DO UPDATE SET name=$2,aliases=$3,genres=$4,description=$5,suggested_genre=coalesce($6,EXCLUDED.steam_genre,game_catalog.steam_genre),mature=$7,steam_app_id=coalesce(EXCLUDED.steam_app_id,game_catalog.steam_app_id),steam_genre=coalesce(EXCLUDED.steam_genre,game_catalog.steam_genre),refreshed_at=now()")
+        .bind(id).bind(&name).bind(&aliases).bind(&genres).bind(description).bind(genre).bind(game.mature.value == "true").bind(steam).bind(steam_genre).execute(&mut *db).await?;
     let (category, reviewed): (Option<String>, bool) = sqlx::query_as(
         "SELECT category_id,reviewed FROM game_catalog WHERE source_id=$1 FOR UPDATE",
     )

@@ -20,7 +20,13 @@ WITH stale AS (
 UPDATE media_objects m SET delete_after = now()
 FROM stale WHERE m.key LIKE split_part(stale.image_key, '@', 1) || '/%';
 
+-- Steam's tag genre for a game Wikidata also knows. Wikidata's own genres often settle none
+-- (broad tags, two groups, or a genre with no group), which left most such games unpickable.
+ALTER TABLE game_catalog ADD COLUMN steam_genre text REFERENCES faction_genres(id);
+
 -- Wikidata pages followed the endpoint's internal order, so the sweep skipped about 3,600 games
--- (Minecraft among them). Start a full sweep now instead of after the next daily wait.
+-- (Minecraft among them). Start a full sweep now instead of after the next daily wait, and walk
+-- every Steam game once more so the games Wikidata already holds get their Steam genre.
 UPDATE game_catalog_sync SET cursor = '', recent = false, next_run_at = now(),
-    lease_token = NULL, lease_until = NULL;
+    lease_token = NULL, lease_until = NULL,
+    steam_cursor = 0, steam_since = 0, steam_next_run_at = now();
