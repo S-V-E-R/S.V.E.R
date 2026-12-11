@@ -313,8 +313,8 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   }, [broadcast, isOwner, path, magnetLane]);
 
   const raidBar = counting && <div className="raid-countdown" role="status">
-    {isOwner ? <>Raiding <strong>{counting.target.display_name}</strong> in {Math.max(0, Math.ceil((Date.parse(counting.execute_at) - now) / 1000))}s{counting.target.mature && <> (labeled mature: viewers under 18 stay behind)</>} <button type="button" className="small quiet" onClick={() => void send("DELETE", "/api/me/raids").then(r => { if (r.ok) setPushed(null); })}>Cancel raid</button></>
-      : <>Raiding <strong>{counting.target.display_name}</strong> in {Math.max(0, Math.ceil((Date.parse(counting.execute_at) - now) / 1000))}s <button type="button" className="small quiet" onClick={() => setStayed(counting.id)}>Stay here</button></>}
+    {isOwner ? <>Raiding <strong>{counting.target.display_name}</strong> <span aria-hidden="true">in {Math.max(0, Math.ceil((Date.parse(counting.execute_at) - now) / 1000))}s</span><span className="sr-only">within 10 seconds</span>{counting.target.mature && <> (labeled mature: viewers under 18 stay behind)</>} <button type="button" className="small quiet" onClick={() => void send("DELETE", "/api/me/raids").then(r => { if (r.ok) setPushed(null); })}>Cancel raid</button></>
+      : <>Raiding <strong>{counting.target.display_name}</strong> <span aria-hidden="true">in {Math.max(0, Math.ceil((Date.parse(counting.execute_at) - now) / 1000))}s</span><span className="sr-only">within 10 seconds</span> <button type="button" className="small quiet" onClick={() => setStayed(counting.id)}>Stay here</button></>}
   </div>;
   if (!live && unreachable) return <div className="live-player"><div className="panel" role="alert"><p>The stream couldn&apos;t be loaded.</p><button type="button" className="small" onClick={() => void load()}>Try again</button></div></div>;
   if (!live && initialLive) return <div className="live-player"><p className="panel" role="status">Loading the stream…</p></div>;
@@ -329,7 +329,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   // What's on shows whatever the player can do: title, category, LIVE and uptime.
   const meta = <div className="live-meta"><span className="live badge">Live</span>{live.mature && <> <span className="chip mature-tag">Mature</span></>} <strong>{live.title}</strong>{live.category && <span className="chip">{live.category}</span>} <span className="muted">{live.viewers.toLocaleString()} watching · <Uptime since={live.started_at} /></span> {!focused && !nested && <Link href={`/${username}/live`}>Watch with chat</Link>}</div>;
   if (live.mature_blocked) return <div className="live-player"><p className="panel" role="status">This stream is labeled mature, so it isn&apos;t available on your account.</p>{meta}{!nested && <UpNext username={username} focused={focused} />}</div>;
-  if (warning) return <div className="live-player"><div className="panel mature-warning" role="dialog" aria-label="Mature stream">
+  if (warning) return <div className="live-player"><div className="panel mature-warning" role="region" aria-label="Mature stream">
     <p><span className="chip mature-tag">Mature</span> <strong>{live.title}</strong> is labeled mature: it may include violent or horror games, strong language or mature themes.</p>
     <div className="row"><button type="button" onClick={() => acceptMature(username, !!signedIn)}>Watch</button><button type="button" className="quiet" onClick={() => history.length > 1 ? history.back() : router.push("/")}>Go back</button></div>
   </div></div>;
