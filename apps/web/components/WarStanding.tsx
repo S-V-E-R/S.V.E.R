@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Crest } from "./FactionIdentity";
 import { factions, factionInfo, type Faction } from "../lib/factions";
-import { type War, contest, utcDate, utcDay } from "../lib/war";
+import { type War, contest, inPlay, utcDate, utcDay } from "../lib/war";
 
 const utcTime = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso)) + " UTC";
 
@@ -44,7 +44,7 @@ export function FrontLine({ war, faction, signedIn, replay }: { war: War | null;
   const headline = !war ? "Three factions. One war for every category."
     : !war.season ? "The first season hasn\u2019t started yet."
       : finished ? holdsTheLight(finished.winners)
-      : !faction && lead ? `Three factions fight over every category. ${factionInfo(lead.faction).name} leads, ${lead.territories} of ${war.genres.length}.`
+      : !faction && lead ? `Three factions fight over every category. ${factionInfo(lead.faction).name} leads, ${lead.territories} of ${inPlay(war)}.`
       : lead ? `${factionInfo(lead.faction).name} leads with ${lead.territories} ${lead.territories === 1 ? "territory" : "territories"}.${contested ? ` ${contested} contested.` : ""}`
         : total ? `The war is level at ${ranked[0].territories} territories.${contested ? ` ${contested} contested.` : ""}` : "No territory has been taken yet.";
   const sub = finished ? `${seasonLine(finished.winners, faction)} Next season starts ${utcDay(finished.next_starts_at)}.`
