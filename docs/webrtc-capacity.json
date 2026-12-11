@@ -1,0 +1,53 @@
+{
+  "checked_at": "2026-10-16",
+  "scope": "isolated SRS container on the production image, synthetic publisher, WHEP receive-only load clients; production SRS and Plays untouched",
+  "srs_version": "7.0.157",
+  "srs_image": "ossrs/srs@sha256:2e96f38660211b8e8dd324bee0d3ade90f1e44ab815813a1684eb78ab2ad17d6",
+  "passed": true,
+  "input": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 60,
+    "video": "H.264, no B-frames",
+    "video_mbps": 6,
+    "keyframe_seconds": 1
+  },
+  "srs_webrtc_threads": 1,
+  "runs": [
+    {
+      "date": "2026-10-08",
+      "generator": "off-host WHEP clients, no decoding; 100 viewers was the most its link could drive",
+      "steps": [
+        { "viewers": 10, "failed_sessions": 0, "delivered_mbps": 61.7, "srs_one_core_percent": 4.7 },
+        { "viewers": 25, "failed_sessions": 0, "delivered_mbps": 155, "srs_one_core_percent": 11 },
+        { "viewers": 50, "failed_sessions": 0, "delivered_mbps": 308, "srs_one_core_percent": 21 },
+        { "viewers": 100, "failed_sessions": 0, "delivered_mbps": 617, "srs_one_core_percent": 43 }
+      ],
+      "srs_one_core_percent_per_viewer": 0.43,
+      "plays_canary_held": true
+    },
+    {
+      "date": "2026-10-16",
+      "generator": "on-host WHEP clients, no decoding, to find the single-thread ceiling",
+      "steps": [
+        { "viewers": 150, "delivered_mbps": 925, "expected_mbps": 930, "srs_one_core_percent": "80-95" },
+        { "viewers": 175, "delivered_mbps": 1060, "expected_mbps": 1085, "srs_one_core_percent": "97-99" },
+        { "viewers": 200, "delivered_mbps": 1050, "expected_mbps": 1240, "srs_one_core_percent": "99-100" },
+        { "viewers": 300, "publisher_dropped": true }
+      ],
+      "plays_canary_held": true
+    }
+  ],
+  "ceiling_viewers_per_srs_process": 170,
+  "overload_drops_publisher": true,
+  "not_established": [
+    "many simultaneous broadcasts",
+    "latency under load",
+    "CDN path under load",
+    "switching under load",
+    "raid, go-live and MAGNet bursts",
+    "chat fan-out",
+    "restreams under load",
+    "ingest and viewers together on one process"
+  ]
+}

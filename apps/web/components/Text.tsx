@@ -19,10 +19,21 @@ export function Linkified({ text }: { text: string }) {
 
 const units: [Intl.RelativeTimeFormatUnit, number][] = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]];
 const noSubscribe = () => () => {};
+/** False on the server and the first client render (so hydration matches), true once the browser has taken over. */
+export const useBrowser = () => useSyncExternalStore(noSubscribe, () => true, () => false);
+
+/** A date or time in the viewer's zone and locale. The server render (and the first client render, so hydration
+ *  matches) shows it in UTC, labeled "UTC"; the browser then switches to local time. */
+export function LocalTime({ iso, options = { dateStyle: "medium", timeStyle: "short" } }: { iso: string; options?: Intl.DateTimeFormatOptions }) {
+  const browser = useBrowser();
+  const date = new Date(iso);
+  return <time dateTime={iso}>{browser ? date.toLocaleString(undefined, options) : `${date.toLocaleString("en-US", { ...options, timeZone: "UTC" })} UTC`}</time>;
+}
+
 /** Relative time ("5 minutes ago") with the exact time in the viewer's zone as a tooltip. The server render (and the
  *  first client render, so hydration matches) shows the UTC date; the browser then switches to relative and local time. */
 export function Ago({ iso, className }: { iso: string; className?: string }) {
-  const browser = useSyncExternalStore(noSubscribe, () => true, () => false);
+  const browser = useBrowser();
   const [now] = useState(() => Date.now());
   const date = new Date(iso);
   if (!browser) {

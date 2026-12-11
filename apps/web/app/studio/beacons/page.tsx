@@ -51,6 +51,7 @@ function CropTool({ src, crop, onChange }: { src: string; crop: Crop; onChange: 
   return <div>
     <div className="beacon-crop" ref={box} style={{ aspectRatio: String(aspect) }}>
       <video src={src} muted loop autoPlay playsInline onLoadedMetadata={e => { const v = e.currentTarget; if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight); }} aria-label="Clip preview" />
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- ARIA has no role for a box you move in 2-D; it takes focus and the arrow keys move it */}
       <div className="beacon-crop-window" tabIndex={0} role="group" aria-label="9:16 crop window. Drag, or use the arrow keys to move it." onKeyDown={key}
         style={{ left: `${crop.x * 100}%`, top: `${crop.y * 100}%`, width: `${width * 100}%`, height: `${Math.min(1, height) * 100}%` }}
         onPointerDown={down} onPointerMove={moveTo} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} />

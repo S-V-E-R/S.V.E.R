@@ -11,6 +11,7 @@ import { ReportButton, TakeDownLink, type ReportTarget } from "./Report";
 import { ShareButton } from "./ShareButton";
 import { timestampParam } from "../lib/share";
 import { Crest } from "./FactionIdentity";
+import { LocalTime } from "./Text";
 
 /** The same role badges as live chat. */
 const ROLES = { owner: "Broadcaster", moderator: "Moderator", staff: "Staff" } as const;
@@ -65,7 +66,7 @@ export function VideoWatch({ id, initial = null, embed = false, credit = null }:
   return <div className="video-watch"><section>
     {player}<h1>{v.title}</h1>
     <p><Link href={`/${data.channel.username}`}>{data.channel.display_name}</Link> · {v.category} {v.faction && <>· <Link href={`/factions/${v.faction}`}>{v.faction}</Link></>}</p>
-    <p className="muted" suppressHydrationWarning>{duration(v.duration_ms)} · {v.views.toLocaleString()} views · {new Date(v.started_at).toLocaleDateString()} {v.expires_at && <>· Available until {new Date(v.expires_at).toLocaleString()}</>}</p>
+    <p className="muted">{duration(v.duration_ms)} · {v.views.toLocaleString("en-US")} views · <LocalTime iso={v.started_at} options={{ dateStyle: "medium" }} /> {v.expires_at && <>· Available until <LocalTime iso={v.expires_at} /></>}</p>
     {v.approval === "PENDING" && <p className="notice">This clip is waiting for approval.</p>}
     <div className="video-actions">
       {data.live && <Link className="button" href={`/${data.channel.username}/live`}>Watch live</Link>}
@@ -78,7 +79,8 @@ export function VideoWatch({ id, initial = null, embed = false, credit = null }:
       {data.signed_in && !data.is_owner ? <ReportButton target={target} /> : <TakeDownLink target={target} />}
       {/* Confirmed right where Delete was clicked: a panel further down the page went unseen. */}
       {data.can_delete && (deleting
-        ? <span className="row" role="group" aria-labelledby="delete-question"><span id="delete-question">{v.kind === "CLIP" ? "Delete this clip, its files and any Beacons made from it?" : "Delete this recording and its files?"} This can&apos;t be undone.</span><button className="danger" autoFocus onClick={async () => { const result = await send("DELETE", `/api/videos/${id}`); if (result.ok) router.push(`/${data.channel.username}`); else { setMessage(result.error); setDeleting(false); } }}>Delete permanently</button><button className="quiet" onClick={() => setDeleting(false)}>Cancel</button></span>
+        // eslint-disable-next-line jsx-a11y/no-autofocus -- Delete unmounts on click, so focus moves to the safe choice in the confirm that replaces it
+        ? <span className="row" role="group" aria-labelledby="delete-question"><span id="delete-question">{v.kind === "CLIP" ? "Delete this clip, its files and any Beacons made from it?" : "Delete this recording and its files?"} This can&apos;t be undone.</span><button className="danger" onClick={async () => { const result = await send("DELETE", `/api/videos/${id}`); if (result.ok) router.push(`/${data.channel.username}`); else { setMessage(result.error); setDeleting(false); } }}>Delete permanently</button><button className="quiet" autoFocus onClick={() => setDeleting(false)}>Cancel</button></span>
         : <button className="quiet" onClick={() => setDeleting(true)}>Delete</button>)}
     </div>
     {message && <p role="status">{message}</p>}

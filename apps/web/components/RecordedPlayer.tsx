@@ -85,6 +85,7 @@ export function RecordedPlayer({ id, ageAck = false, chapters = [], onTime, auto
     return () => { stopped = true; clearInterval(timer); for (const event of ["playing", "pause", "ended"]) element.removeEventListener(event, boundary); };
   }, [id, ageAck, review]);
   return <div className="recorded-player">
+    {/* eslint-disable-next-line jsx-a11y/media-has-caption -- a recording keeps the stream's in-band captions (CEA-608), which hls.js shows as a track; there is no caption file to attach */}
     <video ref={video} controls controlsList="nodownload" playsInline preload="metadata" aria-label="Recording player" onTimeUpdate={e => onTime?.(Math.floor(e.currentTarget.currentTime * 1000))} onError={() => setError("Playback was interrupted. Retry to refresh your access.")} />
     {error && <p className="notice" role="alert">{error} <button type="button" className="small quiet" onClick={() => setAttempt(n => n + 1)}>Retry</button></p>}
     {sitekey && <Turnstile sitekey={sitekey} action="playback" onToken={onToken} />}

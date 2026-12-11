@@ -9,7 +9,7 @@ import { ReportForm, TakeDownLink } from "./Report";
 import { ShareButton } from "./ShareButton";
 import { Subscribe } from "./Subscribe";
 
-/** Follow / Following, the Block and Report menu, or Edit profile and Download card (the share card, app/[username]/opengraph-image.tsx) on your own channel; Share for everyone. */
+/** Follow / Following, the Block and Report menu, or Edit profile and Download card (the share card, app/[username]/opengraph-image/route.tsx) on your own channel; Share for everyone. */
 export function ChannelActions({ username, displayName, viewer, path, credit = null }: { username: string; displayName: string; viewer: Viewer; path: string; credit?: string | null }) {
   const router = useRouter();
   const [following, setFollowing] = useState(viewer.following);
@@ -35,6 +35,7 @@ export function ChannelActions({ username, displayName, viewer, path, credit = n
     {!blocked && viewer.can_message && <Link className="button small quiet" href={`/messages?with=${encodeURIComponent(username)}`}>Message</Link>}
     {!blocked && !viewer.interaction_blocked && <Subscribe username={username} />}
     <ShareButton path={`/${username}`} title={`${displayName} (@${username}) on S.V.E.R`} credit={credit} canonical networks />
+    {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- catches Escape bubbling up from the menu's buttons; the div itself is never focused */}
     <div className="menu" onKeyDown={e => { if (e.key === "Escape" && menu) { setMenu(false); more.current?.focus(); } }}>
       <button ref={more} type="button" className="small quiet" aria-expanded={menu} onClick={() => setMenu(!menu)}>More <span aria-hidden="true">▾</span></button>
       {menu && <div className="menu-list panel">
