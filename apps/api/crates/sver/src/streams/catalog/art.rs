@@ -1,7 +1,8 @@
 //! Category cover art. A game category gets its art automatically the moment it exists: Steam's
 //! library cover for its Steam app id, else the top-rated SteamGridDB cover. Every image is copied
 //! into our own media storage, so tiles never depend on a provider or send viewers to one. A
-//! category with nothing yet is retried daily (pre-release art often appears late). Staff uploads
+//! category with nothing yet is retried daily (pre-release art often appears late), and automatic
+//! art is checked again weekly, so a pre-release cover becomes the launch cover. Staff uploads
 //! always win and are never replaced. Categories that aren't games (Art, Coding) use uploads only.
 use super::*;
 use crate::media::{self, CATEGORY_ART_WIDTHS, Kind};
@@ -39,7 +40,8 @@ pub fn art_json(app: &App, key: Option<&str>) -> Value {
     Value::Object(urls)
 }
 
-/// One category per pass, newest first: those never tried, then those due their daily retry.
+/// One category per pass: those without art first (never tried, then due their daily retry), then
+/// automatic art due its weekly check.
 pub async fn tick(app: &App) -> Res<()> {
     if !app.config.media.storage.available() {
         return Ok(());
@@ -57,24 +59,40 @@ pub async fn tick(app: &App) -> Res<()> {
     .await
 }
 pub(super) async fn tick_at(app: &App, sources: &Sources<'_>) -> Res<()> {
-    let claimed: Option<(String, String, Option<i64>)> = sqlx::query_as("UPDATE stream_categories c SET image_checked_at=now() WHERE c.id=(SELECT id FROM stream_categories k WHERE image_key IS NULL AND NOT image_manual AND (image_checked_at IS NULL OR image_checked_at<now()-interval '1 day') AND EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=k.id) ORDER BY image_checked_at NULLS FIRST,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING c.id,c.name,(SELECT max(steam_app_id) FROM game_catalog g WHERE g.category_id=c.id)")
-        .fetch_optional(&app.db).await?;
-    let Some((id, name, steam)) = claimed else {
+    let claimed: Option<(String, String, Option<String>, Option<i64>)> = sqlx::query_as("UPDATE stream_categories c SET image_checked_at=now() WHERE c.id=(SELECT id FROM stream_categories k WHERE NOT image_manual AND genre=ANY($1) AND (image_checked_at IS NULL OR image_checked_at<now()-CASE WHEN image_key IS NULL THEN interval '1 day' ELSE interval '7 days' END) AND EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=k.id) ORDER BY image_key IS NOT NULL,image_checked_at NULLS FIRST,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING c.id,c.name,c.image_key,(SELECT max(steam_app_id) FROM game_catalog g WHERE g.category_id=c.id)")
+        .bind(&GAME_GENRES[..]).fetch_optional(&app.db).await?;
+    let Some((id, name, old, steam)) = claimed else {
         return Ok(());
     };
+    // Nothing found keeps the art there is.
     let Some(bytes) = find(app, sources, &name, steam).await else {
         return Ok(());
     };
     let processed = media::process_async(bytes, Kind::CategoryArt, None).await?;
+    // Stored keys hash the source image, so an unchanged cover has the same key.
+    if old.as_deref() == Some(processed.stored.as_str()) {
+        return Ok(());
+    }
     media::store(app, &processed).await?;
     let mut tx = app.db.begin().await?;
-    // A staff upload made meanwhile wins; the stored copy then expires as an unused upload.
-    let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stream_categories WHERE id=$1 AND image_key IS NULL AND NOT image_manual FOR UPDATE)")
-        .bind(&id).fetch_one(&mut *tx).await?;
+    // A staff upload or removal made meanwhile wins; the stored copy then expires as an unused upload.
+    let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stream_categories WHERE id=$1 AND image_key IS NOT DISTINCT FROM $2 AND NOT image_manual FOR UPDATE)")
+        .bind(&id).bind(&old).fetch_one(&mut *tx).await?;
     if !open {
         return Ok(());
     }
     media::record_as(&mut tx, None, Kind::CategoryArt, &processed).await?;
+    // Two categories can hold the same cover; the old one goes once neither uses it.
+    let shared: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM stream_categories WHERE image_key=$1 AND id<>$2)",
+    )
+    .bind(&old)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !shared {
+        media::queue_delete(&mut tx, old.as_deref(), Some(&processed.stored)).await?;
+    }
     sqlx::query("UPDATE stream_categories SET image_key=$2 WHERE id=$1")
         .bind(&id)
         .bind(&processed.stored)

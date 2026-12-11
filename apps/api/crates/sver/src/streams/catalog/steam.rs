@@ -120,9 +120,9 @@ async fn import(db: &mut PgConnection, item: &Item) -> Res<()> {
     // A game another entry already covers (same Steam app or same title) keeps that entry.
     sqlx::query("INSERT INTO game_catalog(source_id,name,suggested_genre,mature,steam_app_id) SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE source_id<>$1 AND (steam_app_id=$5 OR lower(name)=lower($2))) ON CONFLICT(source_id) DO UPDATE SET name=$2,suggested_genre=$3,mature=$4,refreshed_at=now()")
         .bind(&id).bind(&name).bind(genre).bind(mature).bind(item.appid).execute(&mut *db).await?;
-    // Link a staff-created category of the same title, as Wikidata imports do.
-    sqlx::query("UPDATE game_catalog SET category_id=(SELECT id FROM stream_categories c WHERE lower(c.name)=lower($2) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id) ORDER BY id LIMIT 1) WHERE source_id=$1 AND category_id IS NULL AND NOT reviewed")
-        .bind(&id).bind(&name).execute(db).await?;
+    // Link a staff-created game category of the same title, as Wikidata imports do.
+    sqlx::query("UPDATE game_catalog SET category_id=(SELECT id FROM stream_categories c WHERE lower(c.name)=lower($2) AND c.genre=ANY($3) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id) ORDER BY id LIMIT 1) WHERE source_id=$1 AND category_id IS NULL AND NOT reviewed")
+        .bind(&id).bind(&name).bind(&GAME_GENRES[..]).execute(db).await?;
     Ok(())
 }
 

@@ -16,6 +16,20 @@ use std::collections::BTreeSet;
 
 const ENDPOINT: &str = "https://query.wikidata.org/sparql";
 const PAGE_SIZE: usize = 200;
+/// The war genres games are classified into. Other genres (Art, Coding, Music...) are never
+/// games, so a game is never linked to one of those categories by title.
+const GAME_GENRES: [&str; 10] = [
+    "fps_battle_royale",
+    "mmos_rpgs",
+    "rts_moba",
+    "strategy_4x",
+    "fighting",
+    "sports_racing",
+    "card_board",
+    "puzzle_simulation",
+    "cozy_sandbox",
+    "coop_party",
+];
 
 pub mod art;
 pub mod steam;
@@ -136,6 +150,8 @@ fn query(cursor: &str, recent: bool) -> Res<String> {
     } else {
         String::new()
     };
+    // The cursor is the text of the last id, so pages must be in text order. ORDER BY ?game
+    // follows Blazegraph's internal order instead, which skipped games between pages (Minecraft).
     Ok(format!(
         r#"SELECT ?game ?name ?description (SAMPLE(?rated) AS ?mature) (SAMPLE(?steamId) AS ?steam)
         (GROUP_CONCAT(DISTINCT ?genreName;separator="|") AS ?genres)
@@ -143,7 +159,7 @@ fn query(cursor: &str, recent: bool) -> Res<String> {
         {{ SELECT DISTINCT ?game WHERE {{ ?game wdt:P31 wd:Q7889.
             {releases}
             FILTER(STR(?game) > "http://www.wikidata.org/entity/{cursor}")
-        }} ORDER BY ?game LIMIT {PAGE_SIZE} }}
+        }} ORDER BY STR(?game) LIMIT {PAGE_SIZE} }}
         OPTIONAL {{ ?game rdfs:label ?en FILTER(LANG(?en)="en") }}
         OPTIONAL {{ ?game rdfs:label ?mul FILTER(LANG(?mul)="mul") }}
         BIND(COALESCE(?en,?mul,"") AS ?name)
@@ -152,7 +168,7 @@ fn query(cursor: &str, recent: bool) -> Res<String> {
         OPTIONAL {{ ?game skos:altLabel ?alias FILTER(LANG(?alias) IN ("en","mul")) }}
         OPTIONAL {{ ?game wdt:P1733 ?steamId }}
         BIND(EXISTS {{ ?game wdt:P852|wdt:P908 ?rating. VALUES ?rating {{ {MATURE_RATINGS} }} }} AS ?rated)
-    }} GROUP BY ?game ?name ?description ORDER BY ?game"#
+    }} GROUP BY ?game ?name ?description ORDER BY STR(?game)"#
     ))
 }
 
@@ -229,11 +245,12 @@ async fn import(db: &mut PgConnection, game: &Game) -> Res<()> {
     // The Steam entry's category for the same app, then staff-created categories (including
     // hidden ones), before considering a new row.
     let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM (SELECT category_id AS id,0 AS rank FROM game_catalog WHERE steam_app_id=$3 AND source_id<>$2 AND category_id IS NOT NULL UNION ALL SELECT id,1 FROM stream_categories c WHERE lower(name)=lower($1) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id AND g.source_id<>$2)) x ORDER BY rank,id LIMIT 1",
+        "SELECT id FROM (SELECT category_id AS id,0 AS rank FROM game_catalog WHERE steam_app_id=$3 AND source_id<>$2 AND category_id IS NOT NULL UNION ALL SELECT id,1 FROM stream_categories c WHERE lower(name)=lower($1) AND genre=ANY($4) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id AND g.source_id<>$2)) x ORDER BY rank,id LIMIT 1",
     )
     .bind(&name)
     .bind(id)
     .bind(steam)
+    .bind(&GAME_GENRES[..])
     .fetch_optional(&mut *db)
     .await?;
     sqlx::query("UPDATE game_catalog SET category_id=$2 WHERE source_id=$1")

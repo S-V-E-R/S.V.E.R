@@ -60,6 +60,12 @@ fn classifies_explicit_genres_and_rejects_ambiguous_prose() {
     assert_eq!(classify(&[], "Not a first-person shooter"), None);
     assert_eq!(classify(&[], "The Shooter's Apprentice"), None);
     assert!(query("Q12\" } UNION {", true).is_err());
+    assert!(
+        query("", false)
+            .unwrap()
+            .contains("ORDER BY STR(?game) LIMIT"),
+        "pages in cursor order"
+    );
     assert!(source_id("https://example.test/Q123").is_err());
     assert!(!valid_id("Q0"));
 }
@@ -222,9 +228,11 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
     let files = base.clone();
     let wikidata = Arc::new(Mutex::new(json!({"results":{"bindings":[]}})));
     let page = wikidata.clone();
+    let red = Arc::new(Mutex::new(1u8));
+    let shade = red.clone();
     let router = Router::new()
         .route("/IStoreService/GetAppList/v1/", get(|| async {
-            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":730}],"have_more_results":false,"last_appid":730}}))
+            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":730},{"appid":800}],"have_more_results":false,"last_appid":800}}))
         }))
         .route("/IStoreBrowseService/GetItems/v1/", get(|| async {
             Json(json!({"response":{"store_items":[
@@ -233,13 +241,17 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
                 item(500, "Synthetic Racer", &[19, 699], &[]),
                 item(600, "Synthetic Farm", &[87918], &[]),
                 item(730, "Counter-Strike 2", &[1663, 9], &[2, 5]),
+                item(800, "Art", &[87918], &[]),
             ]}}))
         }))
         .route("/sparql", get(move || {
             let body = page.lock().unwrap().clone();
             async move { Json(body) }
         }))
-        .route("/steam/apps/730/library_600x900.jpg", get(|| async { cover(1) }))
+        .route("/steam/apps/730/library_600x900.jpg", get(move || {
+            let red = *shade.lock().unwrap();
+            async move { cover(red) }
+        }))
         .route("/grid/grids/steam/500", get(move || {
             let files = files.clone();
             async move { Json(json!({"success":true,"data":[{"url":"https://elsewhere.test/x.png"},{"url":format!("{files}/files/racer.png")}]})) }
@@ -253,7 +265,10 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             ("steam500".into(), Some("sports_racing".into()), false),
             ("steam600".into(), Some("cozy_sandbox".into()), false),
             ("steam730".into(), Some("fps_battle_royale".into()), true),
+            ("steam800".into(), Some("cozy_sandbox".into()), false),
         ], "unclassifiable and adult-only games stay out");
+        let art_game: Option<String> = sqlx::query_scalar("SELECT category_id FROM game_catalog WHERE source_id='steam800'").fetch_one(&app.db).await.unwrap();
+        assert_eq!(art_game, None, "a game titled Art never joins the Art category");
         let linked: Option<String> = sqlx::query_scalar("SELECT category_id FROM game_catalog WHERE source_id='steam730'").fetch_one(&app.db).await.unwrap();
         assert_eq!(linked.as_deref(), Some("counter-strike-2"), "the seeded category is linked by title");
         let choice = choices(&app, "q=racer").await;
@@ -285,6 +300,24 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         assert_eq!(site, 4, "two sizes each, kept");
         let tried: Option<bool> = sqlx::query_scalar("SELECT image_checked_at IS NULL FROM stream_categories WHERE id='art'").fetch_one(&app.db).await.unwrap();
         assert_eq!(tried, Some(true), "non-game categories are never searched by name");
+        // Automatic art is checked again weekly: an unchanged cover stays, a new one replaces it.
+        let key = "SELECT image_key FROM stream_categories WHERE id='counter-strike-2'";
+        let week = "UPDATE stream_categories SET image_checked_at=now()-interval '8 days' WHERE id='counter-strike-2'";
+        let before: String = sqlx::query_scalar(key).fetch_one(&app.db).await.unwrap();
+        sqlx::query(week).execute(&app.db).await.unwrap();
+        art::tick_at(&app, &sources).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, String>(key).fetch_one(&app.db).await.unwrap(), before);
+        *red.lock().unwrap() = 3;
+        art::tick_at(&app, &sources).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, String>(key).fetch_one(&app.db).await.unwrap(), before, "not before a week");
+        sqlx::query(week).execute(&app.db).await.unwrap();
+        art::tick_at(&app, &sources).await.unwrap();
+        let after: String = sqlx::query_scalar(key).fetch_one(&app.db).await.unwrap();
+        assert_ne!(after, before, "the new cover replaces the old");
+        let old = format!("{}/%", before.split_once('@').unwrap().0);
+        let (gone, kept): (bool, bool) = sqlx::query_as("SELECT bool_and(delete_after IS NOT NULL),(SELECT bool_and(delete_after IS NULL) FROM media_objects WHERE key LIKE $2) FROM media_objects WHERE key LIKE $1")
+            .bind(&old).bind(format!("{}/%", after.split_once('@').unwrap().0)).fetch_one(&app.db).await.unwrap();
+        assert!(gone && kept, "the old cover is queued for deletion, the new one kept");
         let response = crate::router(app.clone())
             .oneshot(Request::builder().uri("/api/discovery/browse").body(Body::empty()).unwrap())
             .await
