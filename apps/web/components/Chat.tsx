@@ -17,8 +17,8 @@ import { GifImage, GifPicker, type Gif, type GifAccess } from "./GifPicker";
 import "../styles/teams.css";
 
 type Reply = { id: string; username: string | null; body: string | null };
-/** `protected` and `moderator` are live (the stored `role` is from send time); `arrived` is stamped here for the overlay fade. */
-export type Message = { id: string; seq: number; author: Chip; body: string; created_at: string; role: "owner" | "moderator" | "staff" | null; mentions: string[]; reply: Reply | null; origin?: string | null; tribute?: number | null; sub?: { tier: number; months: number; channel?: string } | null; highlighted?: boolean; creator_tier?: number | null; skill?: string | null; loyalty?: number; outside?: Outside | null; gif?: Gif | null; supporter?: { tier: SupporterTier; months: number; founder: number | null } | null; protected?: boolean; moderator?: boolean; arrived?: number };
+/** `protected`, `moderator` and `editor` are live (the stored `role` is from send time); `arrived` is stamped here for the overlay fade. */
+export type Message = { id: string; seq: number; author: Chip; body: string; created_at: string; role: "owner" | "moderator" | "staff" | null; mentions: string[]; reply: Reply | null; origin?: string | null; tribute?: number | null; sub?: { tier: number; months: number; channel?: string } | null; highlighted?: boolean; creator_tier?: number | null; skill?: string | null; loyalty?: number; outside?: Outside | null; gif?: Gif | null; supporter?: { tier: SupporterTier; months: number; founder: number | null } | null; protected?: boolean; moderator?: boolean; editor?: boolean; arrived?: number };
 /** A message from a linked platform (docs/LINKED_CHAT.md): always badged, never a S.V.E.R account. */
 // `channel`: in a co-stream's shared chat, the member channel the line came in on.
 type Outside = { platform: string; sender_id: string; name: string; login: string; role: string | null; url: string | null; channel?: string };
@@ -165,12 +165,13 @@ function Identity({ m, host, card = true }: { m: Message; host?: string; card?: 
     {m.author.guild && <GuildChatBadge guild={m.author.guild} />}
     {card && m.author.username ? <PlayerCardButton username={m.author.username} className="chip-button faction-name chat-name" data={data} title={`${LOYALTY[m.loyalty ?? 0]} in this channel`}><strong>{m.author.display_name}</strong></PlayerCardButton>
       : <strong className="faction-name chat-name" data-faction={data.faction} data-style={data.style} data-supporter={data.supporter}>{m.author.display_name}</strong>}
-    {m.creator_tier ? <a href="/help/creator-tiers" target="_blank" rel="noopener" className="badge tier-badge" title={`${CREATOR_TIERS[m.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[m.creator_tier]}</a> : null}
+    {m.creator_tier ? <a href="/help/creator-tiers" target="_blank" rel="noopener" className="badge tier-badge" title={`${CREATOR_TIERS[m.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[m.creator_tier]}<span className="sr-only"> creator tier</span></a> : null}
     {m.supporter && <SupporterBadge tier={m.supporter.tier} monthsSupported={m.supporter.months} />}
     {m.supporter?.founder ? <FounderMark number={m.supporter.founder} /> : null}
-    {m.sub && <span className="badge sub-badge" title={`Tier ${m.sub.tier} subscriber${m.sub.channel ? ` to ${m.sub.channel}` : ""}`}>{subBadge(m.sub.months)}{m.sub.channel && <span className="sr-only"> subscriber to {m.sub.channel}</span>}</span>}
+    {m.sub && <span className="badge sub-badge" title={`Tier ${m.sub.tier} subscriber${m.sub.channel ? ` to ${m.sub.channel}` : ""}`}><span className="sr-only">Tier {m.sub.tier} subscriber{m.sub.channel && ` to ${m.sub.channel}`}, </span>{subBadge(m.sub.months)}</span>}
     {m.origin && <span className="badge magnet-badge" title="Sent from MAGNet">MAGNet</span>}
     {m.role && <span className="badge">{m.role === "owner" && host && m.author.username?.toLowerCase() !== host.toLowerCase() ? "Co-streamer" : ROLES[m.role]}</span>}
+    {m.editor && <span className="badge" title="Can change this stream's title and category">Editor</span>}
   </>;
 }
 

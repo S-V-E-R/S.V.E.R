@@ -3,11 +3,11 @@ import { FounderMark, SupporterBadge, type SupporterMarks } from "./Supporter";
 import Link from "next/link";
 import { type CSSProperties, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { send } from "../lib/client-api";
-import { joined, platformNames, type Chip, type Sizes } from "../lib/types";
+import { CREATOR_TIERS, joined, platformNames, type Chip, type Sizes } from "../lib/types";
 import { Crest } from "./FactionIdentity";
 import { Avatar } from "./Avatar";
 
-type Card = { username: string; display_name: string; avatar: Sizes; bio: string; follower_count: number; joined_at: string; faction?: Chip["faction"]; viewer: { signed_in: boolean; is_self: boolean; following: boolean; blocked: boolean; can_message?: boolean }; live: boolean; level?: number; title?: string; frame?: number; showcase?: { key: string; name: string }[]; also_known_as?: { platform: string; handle: string; url: string | null }[]; supporter?: SupporterMarks };
+type Card = { username: string; display_name: string; avatar: Sizes; bio: string; follower_count: number; joined_at: string; faction?: Chip["faction"]; viewer: { signed_in: boolean; is_self: boolean; following: boolean; blocked: boolean; can_message?: boolean }; live: boolean; level?: number; title?: string; frame?: number; showcase?: { key: string; name: string }[]; also_known_as?: { platform: string; handle: string; url: string | null }[]; supporter?: SupporterMarks; creator_tier?: number | null; staff?: boolean };
 
 /**
  * A button that opens someone's player card (docs/PROFILES.md, "User card"): used by name chips,
@@ -71,6 +71,7 @@ export function PlayerCardButton({ username, className, title, data, children }:
           {card.live && <span className="live badge">Live</span>}
         </span>
         {(card.supporter?.tier || card.supporter?.founder) && <span className="card-supporter">{card.supporter.tier && <SupporterBadge tier={card.supporter.tier} monthsSupported={card.supporter.months ?? undefined} />}{!!card.supporter.founder && <FounderMark number={card.supporter.founder} />}</span>}
+        {(card.staff || !!card.creator_tier) && <span className="card-supporter">{card.staff && <span className="badge">Staff</span>}{card.creator_tier ? <a href="/help/creator-tiers" className="badge tier-badge" title={`${CREATOR_TIERS[card.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[card.creator_tier]}<span className="sr-only"> creator tier</span></a> : null}</span>}
         {card.level ? <span className="card-level"><span className="player-level" data-frame={card.frame ?? 0}>Level {card.level}</span>{!card.faction && card.title && ` ${card.title}`}</span> : null}
         {card.bio && <span className="card-bio">{card.bio}</span>}
         <span className="small-text">{card.follower_count.toLocaleString()} followers · Joined {joined(card.joined_at)}</span>

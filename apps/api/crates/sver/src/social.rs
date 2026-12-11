@@ -806,6 +806,9 @@ pub async fn card(
     };
     let faction = crate::factions::membership(&mut db, &me.id).await?;
     let level = crate::progression::level(crate::progression::total(&mut db, &me.id).await?);
+    // The same marks chat shows beside a name: creator tier (1-3, none below) and Staff.
+    let creator_tier = crate::tiers::tier_of(&mut db, &me.id).await?;
+    let staff = crate::safety::is_staff(&mut db, &me.id).await?;
     Ok(Json(json!({
         "username": me.username,
         "also_known_as": also_known_as,
@@ -822,5 +825,7 @@ pub async fn card(
         "frame": crate::achievements::frame(&mut db, &me.id, level).await?,
         "showcase": crate::achievements::showcase(&mut db, &me.id).await?,
         "supporter": crate::supporters::marks(&mut db, &me.id).await?,
+        "creator_tier": (creator_tier > 0).then_some(creator_tier),
+        "staff": staff,
     })))
 }

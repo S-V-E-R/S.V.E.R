@@ -88,6 +88,8 @@ export type ChatMessage = {
   created_at: string;
   author: ChatAuthor;
   role?: string | null;
+  /** Live: the author is one of this channel's editors now (the Editor badge). */
+  editor?: boolean;
   /** A Skill's name when the message played one (bought on the website). */
   skill?: string | null;
   mentions?: string[];

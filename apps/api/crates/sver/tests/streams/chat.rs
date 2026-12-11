@@ -501,16 +501,29 @@ pub async fn exercise(e: &Env) {
         (
             line["protected"].clone(),
             line["moderator"].clone(),
+            line["editor"].clone(),
             line["role"].clone(),
         )
     };
-    assert_eq!(line().await, (json!(true), json!(true), json!("moderator")));
+    assert_eq!(
+        line().await,
+        (json!(true), json!(true), json!(false), json!("moderator"))
+    );
     e.sql("DELETE FROM channel_moderators WHERE user_id='chat-mod'")
         .await;
     assert_eq!(
         line().await,
-        (json!(false), json!(false), json!("moderator"))
+        (json!(false), json!(false), json!(false), json!("moderator"))
     );
+    // An editor's lines carry the Editor badge, live, without making them protected.
+    e.sql("INSERT INTO channel_editors(channel_id,user_id) VALUES('stream-owner','chat-mod')")
+        .await;
+    assert_eq!(
+        line().await,
+        (json!(false), json!(false), json!(true), json!("moderator"))
+    );
+    e.sql("DELETE FROM channel_editors WHERE user_id='chat-mod'")
+        .await;
 
     // A slow-mode refusal says when to send again.
     e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%'")
