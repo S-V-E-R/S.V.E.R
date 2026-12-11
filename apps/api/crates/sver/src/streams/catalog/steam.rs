@@ -31,13 +31,26 @@ fn tag_genre(tag: u64) -> Option<&'static str> {
         3810 | 10235 | 87918 | 97376 | 1100689 => "cozy_sandbox",
         // Party Game, Party
         7178 | 7108 => "coop_party",
+        // Platformer, 2D/3D/Precision/Puzzle Platformer, Metroidvania
+        1625 | 5379 | 5395 | 3877 | 5537 | 1628 => "speedrunning",
+        // Rhythm (not "Music", which also marks soundtracks)
+        1752 => "music",
         _ => return None,
     })
 }
 fn classify(tags: &[Tag]) -> Option<&'static str> {
     let mut tags: Vec<&Tag> = tags.iter().collect();
     tags.sort_by_key(|t| std::cmp::Reverse(t.weight));
-    tags.iter().take(8).find_map(|t| tag_genre(t.tagid))
+    let top: Vec<_> = tags
+        .iter()
+        .take(8)
+        .filter_map(|t| tag_genre(t.tagid))
+        .collect();
+    // A platformer or rhythm tag decides only when no specific group is among the top eight.
+    top.iter()
+        .find(|g| !WEAK_GENRES.contains(*g))
+        .or(top.first())
+        .copied()
 }
 
 #[derive(Deserialize)]
@@ -117,12 +130,24 @@ async fn import(db: &mut PgConnection, item: &Item) -> Res<()> {
     }
     let id = format!("steam{}", item.appid);
     let mature = descriptors.iter().any(|d| matches!(d, 1 | 2 | 5));
+    // A Wikidata entry for the same app (or, when no entry has the app, the only one with this
+    // title) keeps Steam's genre and uses it when Wikidata's own genres settle none. Duplicate
+    // titles stay with staff, as Wikidata imports leave them. A specific Steam genre also replaces
+    // Wikidata's platformer or rhythm one.
+    sqlx::query("UPDATE game_catalog g SET steam_app_id=$1,steam_genre=$2,suggested_genre=CASE WHEN NOT reviewed AND NOT EXISTS(SELECT 1 FROM game_catalog d WHERE lower(d.name)=lower(g.name) AND d.source_id<>g.source_id) THEN CASE WHEN suggested_genre=ANY($5) AND $2<>ALL($5) THEN $2 ELSE coalesce(suggested_genre,$2) END ELSE suggested_genre END WHERE source_id<>$3 AND (steam_app_id=$1 OR (steam_app_id IS NULL AND lower(name)=lower($4) AND NOT EXISTS(SELECT 1 FROM game_catalog x WHERE x.steam_app_id=$1) AND NOT EXISTS(SELECT 1 FROM game_catalog d WHERE lower(d.name)=lower($4) AND d.source_id<>g.source_id)))")
+        .bind(item.appid).bind(genre).bind(&id).bind(&name).bind(&WEAK_GENRES[..]).execute(&mut *db).await?;
+    // A specific game takes the title from an unused platformer or rhythm entry, as it did before
+    // those had a genre, unless another entry already holds its app id (it isn't inserted then).
+    if !WEAK_GENRES.contains(&genre) {
+        sqlx::query("DELETE FROM game_catalog WHERE source_id LIKE 'steam%' AND source_id<>$1 AND lower(name)=lower($2) AND suggested_genre=ANY($3) AND category_id IS NULL AND NOT reviewed AND NOT EXISTS(SELECT 1 FROM game_catalog x WHERE x.source_id<>$1 AND x.steam_app_id=$4)")
+            .bind(&id).bind(&name).bind(&WEAK_GENRES[..]).bind(item.appid).execute(&mut *db).await?;
+    }
     // A game another entry already covers (same Steam app or same title) keeps that entry.
     sqlx::query("INSERT INTO game_catalog(source_id,name,suggested_genre,mature,steam_app_id) SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE source_id<>$1 AND (steam_app_id=$5 OR lower(name)=lower($2))) ON CONFLICT(source_id) DO UPDATE SET name=$2,suggested_genre=$3,mature=$4,refreshed_at=now()")
         .bind(&id).bind(&name).bind(genre).bind(mature).bind(item.appid).execute(&mut *db).await?;
-    // Link a staff-created category of the same title, as Wikidata imports do.
-    sqlx::query("UPDATE game_catalog SET category_id=(SELECT id FROM stream_categories c WHERE lower(c.name)=lower($2) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id) ORDER BY id LIMIT 1) WHERE source_id=$1 AND category_id IS NULL AND NOT reviewed")
-        .bind(&id).bind(&name).execute(db).await?;
+    // Link a staff-created game category of the same title, as Wikidata imports do.
+    sqlx::query("UPDATE game_catalog SET category_id=(SELECT id FROM stream_categories c WHERE lower(c.name)=lower($2) AND c.genre<>ALL($3) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id) ORDER BY id LIMIT 1) WHERE source_id=$1 AND category_id IS NULL AND NOT reviewed")
+        .bind(&id).bind(&name).bind(&NON_GAME_GENRES[..]).execute(db).await?;
     Ok(())
 }
 
@@ -264,5 +289,15 @@ mod tests {
         let mut deep: Vec<(u64, i64)> = (0..8).map(|i| (19, 100 - i)).collect();
         deep.push((1663, 1));
         assert_eq!(classify(&tags(&deep)), None);
+        // Platformer and Rhythm only fill a gap: a platform shooter stays a shooter.
+        assert_eq!(
+            classify(&tags(&[(1625, 900), (1663, 800)])),
+            Some("fps_battle_royale")
+        );
+        assert_eq!(
+            classify(&tags(&[(1625, 900), (19, 800)])),
+            Some("speedrunning")
+        );
+        assert_eq!(classify(&tags(&[(1752, 900), (1625, 800)])), Some("music"));
     }
 }

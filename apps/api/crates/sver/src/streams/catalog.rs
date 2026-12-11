@@ -16,6 +16,20 @@ use std::collections::BTreeSet;
 
 const ENDPOINT: &str = "https://query.wikidata.org/sparql";
 const PAGE_SIZE: usize = 200;
+/// Genres that are never games (migration 0199 lists the same). A game is never linked to one of
+/// these categories by title. They get automatic art only when the game linked to them is itself
+/// classified there (a rhythm game is music). Speedrunning is a game genre.
+/// Platformer (Speedrunning) and rhythm (Music) decide a game's genre only when nothing more
+/// specific does, so a game that is also a platformer keeps its group: Fall Guys stays a battle
+/// royale, LittleBigPlanet a puzzle game.
+const WEAK_GENRES: [&str; 2] = ["speedrunning", "music"];
+const NON_GAME_GENRES: [&str; 5] = [
+    "art",
+    "education_coding",
+    "music",
+    "crafting_making",
+    "community_events",
+];
 
 pub mod art;
 pub mod steam;
@@ -65,15 +79,31 @@ fn genre_label(label: &str) -> Option<&'static str> {
         | "farming simulation game"
         | "cozy game" => Some("cozy_sandbox"),
         "party video game" | "party game" => Some("coop_party"),
+        "rhythm game" | "rhythm video game" | "rhythm platformer" | "music video game"
+        | "karaoke video game" | "dance video game" => Some("music"),
+        // Every platformer label Wikidata uses (2D, puzzle-platformer, collect-a-thon, ...).
+        // "platform fighter" matched above.
+        l if l == "metroidvania" || l.ends_with("platformer") || l.ends_with("platform game") => {
+            Some("speedrunning")
+        }
         _ => None,
     }
 }
 
 fn classify(genres: &[String], description: &str) -> Option<&'static str> {
     let mapped: BTreeSet<_> = genres.iter().filter_map(|g| genre_label(g)).collect();
-    if !mapped.is_empty() {
-        return (mapped.len() == 1).then(|| *mapped.first().unwrap());
+    if mapped.iter().any(|g| !WEAK_GENRES.contains(g)) {
+        return pick(mapped);
     }
+    // Only platformer or rhythm labels (or none): a specific genre in the description still wins.
+    let prose = described(description);
+    if mapped.is_empty() || prose.is_some_and(|g| !WEAK_GENRES.contains(&g)) {
+        return prose;
+    }
+    pick(mapped)
+}
+
+fn described(description: &str) -> Option<&'static str> {
     // ponytail: exact genre phrases only; ambiguous prose stays in review instead of adding an LLM.
     let description = format!(" {} ", text::part_norm(description));
     if [" not ", " unlike ", " inspired ", " elements "]
@@ -95,13 +125,26 @@ fn classify(genres: &[String], description: &str) -> Option<&'static str> {
         "puzzle video game",
         "life simulation game",
         "party video game",
+        // Not "platform game": prose says "cross-platform game".
+        "rhythm game",
     ];
     let matches: BTreeSet<_> = phrases
         .iter()
         .filter(|p| description.contains(&format!(" {p} ")))
         .filter_map(|p| genre_label(p))
         .collect();
-    (matches.len() == 1).then(|| *matches.first().unwrap())
+    pick(matches)
+}
+
+/// One group, ignoring weak groups when a specific one is there; more than one goes to review.
+fn pick(mapped: BTreeSet<&'static str>) -> Option<&'static str> {
+    let strong: BTreeSet<_> = mapped
+        .iter()
+        .copied()
+        .filter(|g| !WEAK_GENRES.contains(g))
+        .collect();
+    let set = if strong.is_empty() { mapped } else { strong };
+    (set.len() == 1).then(|| *set.first().unwrap())
 }
 
 fn source_id(uri: &str) -> Res<&str> {
@@ -136,6 +179,8 @@ fn query(cursor: &str, recent: bool) -> Res<String> {
     } else {
         String::new()
     };
+    // The cursor is the text of the last id, so pages must be in text order. ORDER BY ?game
+    // follows Blazegraph's internal order instead, which skipped games between pages (Minecraft).
     Ok(format!(
         r#"SELECT ?game ?name ?description (SAMPLE(?rated) AS ?mature) (SAMPLE(?steamId) AS ?steam)
         (GROUP_CONCAT(DISTINCT ?genreName;separator="|") AS ?genres)
@@ -143,7 +188,7 @@ fn query(cursor: &str, recent: bool) -> Res<String> {
         {{ SELECT DISTINCT ?game WHERE {{ ?game wdt:P31 wd:Q7889.
             {releases}
             FILTER(STR(?game) > "http://www.wikidata.org/entity/{cursor}")
-        }} ORDER BY ?game LIMIT {PAGE_SIZE} }}
+        }} ORDER BY STR(?game) LIMIT {PAGE_SIZE} }}
         OPTIONAL {{ ?game rdfs:label ?en FILTER(LANG(?en)="en") }}
         OPTIONAL {{ ?game rdfs:label ?mul FILTER(LANG(?mul)="mul") }}
         BIND(COALESCE(?en,?mul,"") AS ?name)
@@ -152,7 +197,7 @@ fn query(cursor: &str, recent: bool) -> Res<String> {
         OPTIONAL {{ ?game skos:altLabel ?alias FILTER(LANG(?alias) IN ("en","mul")) }}
         OPTIONAL {{ ?game wdt:P1733 ?steamId }}
         BIND(EXISTS {{ ?game wdt:P852|wdt:P908 ?rating. VALUES ?rating {{ {MATURE_RATINGS} }} }} AS ?rated)
-    }} GROUP BY ?game ?name ?description ORDER BY ?game"#
+    }} GROUP BY ?game ?name ?description ORDER BY STR(?game)"#
     ))
 }
 
@@ -210,13 +255,17 @@ async fn import(db: &mut PgConnection, game: &Game) -> Res<()> {
         .parse::<i64>()
         .ok()
         .filter(|n| (1..10_000_000_000).contains(n));
-    // Wikidata takes over an unused Steam-feed entry for the same game, keeping its app id.
-    let adopted: Option<Option<i64>> = sqlx::query_scalar("WITH gone AS (DELETE FROM game_catalog WHERE source_id LIKE 'steam%' AND category_id IS NULL AND NOT reviewed AND (steam_app_id=$1 OR lower(name)=lower($2)) RETURNING steam_app_id) SELECT steam_app_id FROM gone ORDER BY steam_app_id=$1 DESC NULLS LAST LIMIT 1")
+    // Wikidata takes over an unused Steam-feed entry for the same game, keeping its app id and
+    // its Steam tag genre.
+    let adopted: Option<(Option<i64>, Option<String>)> = sqlx::query_as("WITH gone AS (DELETE FROM game_catalog WHERE source_id LIKE 'steam%' AND category_id IS NULL AND NOT reviewed AND (steam_app_id=$1 OR lower(name)=lower($2)) RETURNING steam_app_id,suggested_genre) SELECT steam_app_id,suggested_genre FROM gone ORDER BY steam_app_id=$1 DESC NULLS LAST LIMIT 1")
         .bind(steam).bind(&name).fetch_optional(&mut *db).await?;
-    let steam = steam.or(adopted.flatten());
+    let (adopted_steam, steam_genre) = adopted.unwrap_or_default();
+    let steam = steam.or(adopted_steam);
     // An app id still held by a Steam entry already in use stays there; this entry links to it below.
-    sqlx::query("INSERT INTO game_catalog(source_id,name,aliases,genres,description,suggested_genre,mature,steam_app_id) VALUES($1,$2,$3,$4,$5,$6,$7,(SELECT $8::bigint WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE steam_app_id=$8 AND source_id<>$1))) ON CONFLICT(source_id) DO UPDATE SET name=$2,aliases=$3,genres=$4,description=$5,suggested_genre=$6,mature=$7,steam_app_id=coalesce(EXCLUDED.steam_app_id,game_catalog.steam_app_id),refreshed_at=now()")
-        .bind(id).bind(&name).bind(&aliases).bind(&genres).bind(description).bind(genre).bind(game.mature.value == "true").bind(steam).execute(&mut *db).await?;
+    // Wikidata's genre when it settles one, else the genre Steam's player tags give the same game.
+    // A specific Steam genre beats Wikidata's platformer or rhythm one.
+    sqlx::query("INSERT INTO game_catalog(source_id,name,aliases,genres,description,suggested_genre,mature,steam_app_id,steam_genre) VALUES($1,$2,$3,$4,$5,CASE WHEN $6=ANY($10) AND $9<>ALL($10) THEN $9 ELSE coalesce($6,$9) END,$7,(SELECT $8::bigint WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE steam_app_id=$8 AND source_id<>$1)),$9) ON CONFLICT(source_id) DO UPDATE SET name=$2,aliases=$3,genres=$4,description=$5,suggested_genre=CASE WHEN $6=ANY($10) AND coalesce(EXCLUDED.steam_genre,game_catalog.steam_genre)<>ALL($10) THEN coalesce(EXCLUDED.steam_genre,game_catalog.steam_genre) ELSE coalesce($6,EXCLUDED.steam_genre,game_catalog.steam_genre) END,mature=$7,steam_app_id=coalesce(EXCLUDED.steam_app_id,game_catalog.steam_app_id),steam_genre=coalesce(EXCLUDED.steam_genre,game_catalog.steam_genre),refreshed_at=now()")
+        .bind(id).bind(&name).bind(&aliases).bind(&genres).bind(description).bind(genre).bind(game.mature.value == "true").bind(steam).bind(steam_genre).bind(&WEAK_GENRES[..]).execute(&mut *db).await?;
     let (category, reviewed): (Option<String>, bool) = sqlx::query_as(
         "SELECT category_id,reviewed FROM game_catalog WHERE source_id=$1 FOR UPDATE",
     )
@@ -229,11 +278,12 @@ async fn import(db: &mut PgConnection, game: &Game) -> Res<()> {
     // The Steam entry's category for the same app, then staff-created categories (including
     // hidden ones), before considering a new row.
     let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM (SELECT category_id AS id,0 AS rank FROM game_catalog WHERE steam_app_id=$3 AND source_id<>$2 AND category_id IS NOT NULL UNION ALL SELECT id,1 FROM stream_categories c WHERE lower(name)=lower($1) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id AND g.source_id<>$2)) x ORDER BY rank,id LIMIT 1",
+        "SELECT id FROM (SELECT category_id AS id,0 AS rank FROM game_catalog WHERE steam_app_id=$3 AND source_id<>$2 AND category_id IS NOT NULL UNION ALL SELECT id,1 FROM stream_categories c WHERE lower(name)=lower($1) AND genre<>ALL($4) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id AND g.source_id<>$2)) x ORDER BY rank,id LIMIT 1",
     )
     .bind(&name)
     .bind(id)
     .bind(steam)
+    .bind(&NON_GAME_GENRES[..])
     .fetch_optional(&mut *db)
     .await?;
     sqlx::query("UPDATE game_catalog SET category_id=$2 WHERE source_id=$1")

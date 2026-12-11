@@ -1,8 +1,10 @@
 //! Category cover art. A game category gets its art automatically the moment it exists: Steam's
 //! library cover for its Steam app id, else the top-rated SteamGridDB cover. Every image is copied
 //! into our own media storage, so tiles never depend on a provider or send viewers to one. A
-//! category with nothing yet is retried daily (pre-release art often appears late). Staff uploads
-//! always win and are never replaced. Categories that aren't games (Art, Coding) use uploads only.
+//! category with nothing yet is retried daily (pre-release art often appears late), and automatic
+//! art is checked again weekly, so a pre-release cover becomes the launch cover. Staff uploads
+//! always win and are never replaced. Categories that aren't games (Art, Coding) use uploads only; a
+//! rhythm game's own category in Music still gets its cover.
 use super::*;
 use crate::media::{self, CATEGORY_ART_WIDTHS, Kind};
 use axum::extract::Multipart;
@@ -39,7 +41,8 @@ pub fn art_json(app: &App, key: Option<&str>) -> Value {
     Value::Object(urls)
 }
 
-/// One category per pass, newest first: those never tried, then those due their daily retry.
+/// One category per pass: those without art first (never tried, then due their daily retry), then
+/// automatic art due its weekly check.
 pub async fn tick(app: &App) -> Res<()> {
     if !app.config.media.storage.available() {
         return Ok(());
@@ -57,24 +60,38 @@ pub async fn tick(app: &App) -> Res<()> {
     .await
 }
 pub(super) async fn tick_at(app: &App, sources: &Sources<'_>) -> Res<()> {
-    let claimed: Option<(String, String, Option<i64>)> = sqlx::query_as("UPDATE stream_categories c SET image_checked_at=now() WHERE c.id=(SELECT id FROM stream_categories k WHERE image_key IS NULL AND NOT image_manual AND (image_checked_at IS NULL OR image_checked_at<now()-interval '1 day') AND EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=k.id) ORDER BY image_checked_at NULLS FIRST,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING c.id,c.name,(SELECT max(steam_app_id) FROM game_catalog g WHERE g.category_id=c.id)")
-        .fetch_optional(&app.db).await?;
-    let Some((id, name, steam)) = claimed else {
+    let claimed: Option<(String, String, Option<String>, Option<i64>)> = sqlx::query_as("UPDATE stream_categories c SET image_checked_at=now() WHERE c.id=(SELECT id FROM stream_categories k WHERE NOT image_manual AND (genre<>ALL($1) OR EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=k.id AND g.suggested_genre=k.genre AND k.id=CASE WHEN g.source_id LIKE 'steam%' THEN g.source_id ELSE 'wikidata-'||lower(g.source_id) END)) AND (image_checked_at IS NULL OR image_checked_at<now()-CASE WHEN image_key IS NULL THEN interval '1 day' ELSE interval '7 days' END) AND EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=k.id) ORDER BY image_key IS NOT NULL,image_checked_at NULLS FIRST,id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING c.id,c.name,c.image_key,(SELECT max(steam_app_id) FROM game_catalog g WHERE g.category_id=c.id)")
+        .bind(&NON_GAME_GENRES[..]).fetch_optional(&app.db).await?;
+    let Some((id, name, old, steam)) = claimed else {
         return Ok(());
     };
-    let Some(bytes) = find(app, sources, &name, steam).await else {
+    // A re-check only takes Steam's own full-size cover, so a failed request falling through to a
+    // smaller file, or a community grid's changing ranking, never swaps good art. Nothing found
+    // keeps the art there is.
+    let found = match (&old, steam) {
+        (None, _) => find(app, sources, &name, steam).await,
+        (Some(_), Some(n)) => download(app, &steam_cover(sources, n, STEAM_COVERS[0])).await,
+        (Some(_), None) => None,
+    };
+    let Some(bytes) = found else {
         return Ok(());
     };
     let processed = media::process_async(bytes, Kind::CategoryArt, None).await?;
+    // Stored keys hash the source image, so an unchanged cover has the same key.
+    if old.as_deref() == Some(processed.stored.as_str()) {
+        return Ok(());
+    }
     media::store(app, &processed).await?;
     let mut tx = app.db.begin().await?;
-    // A staff upload made meanwhile wins; the stored copy then expires as an unused upload.
-    let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stream_categories WHERE id=$1 AND image_key IS NULL AND NOT image_manual FOR UPDATE)")
-        .bind(&id).fetch_one(&mut *tx).await?;
+    // A staff upload or removal made meanwhile wins; the stored copy then expires as an unused upload.
+    let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stream_categories WHERE id=$1 AND image_key IS NOT DISTINCT FROM $2 AND NOT image_manual FOR UPDATE)")
+        .bind(&id).bind(&old).fetch_one(&mut *tx).await?;
     if !open {
         return Ok(());
     }
     media::record_as(&mut tx, None, Kind::CategoryArt, &processed).await?;
+    // Cleanup keeps it while another category holds the same cover (media::in_use).
+    media::queue_delete(&mut tx, old.as_deref(), Some(&processed.stored)).await?;
     sqlx::query("UPDATE stream_categories SET image_key=$2 WHERE id=$1")
         .bind(&id)
         .bind(&processed.stored)
@@ -84,12 +101,16 @@ pub(super) async fn tick_at(app: &App, sources: &Sources<'_>) -> Res<()> {
     Ok(())
 }
 
+/// Despite its name, Steam's library_600x900 is 300x450; the _2x file is the 600x900 one.
+const STEAM_COVERS: [&str; 2] = ["library_600x900_2x.jpg", "library_600x900.jpg"];
+fn steam_cover(sources: &Sources<'_>, app_id: i64, file: &str) -> String {
+    format!("{}/steam/apps/{app_id}/{file}", sources.steam)
+}
+
 async fn find(app: &App, sources: &Sources<'_>, name: &str, steam: Option<i64>) -> Option<Vec<u8>> {
-    // Despite its name, Steam's library_600x900 is 300x450; the _2x file is the 600x900 one.
-    for file in ["library_600x900_2x.jpg", "library_600x900.jpg"] {
+    for file in STEAM_COVERS {
         if let Some(n) = steam
-            && let Some(bytes) =
-                download(app, &format!("{}/steam/apps/{n}/{file}", sources.steam)).await
+            && let Some(bytes) = download(app, &steam_cover(sources, n, file)).await
         {
             return Some(bytes);
         }

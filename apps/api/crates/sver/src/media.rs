@@ -1263,6 +1263,7 @@ pub async fn in_use(db: &mut PgConnection, key: &str) -> Res<bool> {
             SELECT avatar_key v FROM profiles UNION ALL SELECT banner_key FROM profiles UNION ALL SELECT song_thumb_key FROM profiles
             UNION ALL SELECT logo_key FROM sponsors UNION ALL SELECT image_key FROM fan_art UNION ALL SELECT image_key FROM setup_photos
             UNION ALL SELECT image_key FROM channel_skills UNION ALL SELECT audio_key FROM channel_skills UNION ALL SELECT icon_key FROM dev_apps
+            UNION ALL SELECT image_key FROM stream_categories
         ) r WHERE r.v IS NOT NULL AND ($1=r.v OR $1 LIKE split_part(r.v,'@',1)||'/%'))
         OR EXISTS(SELECT 1 FROM overlay_settings o WHERE position('\"'||$1||'\"' IN o.settings::text)>0)")
         .bind(key)
