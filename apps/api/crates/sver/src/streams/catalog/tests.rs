@@ -278,7 +278,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
     let later = late.clone();
     let router = Router::new()
         .route("/IStoreService/GetAppList/v1/", get(|| async {
-            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":610},{"appid":730},{"appid":800},{"appid":840},{"appid":850}],"have_more_results":false,"last_appid":850}}))
+            Json(json!({"response":{"apps":[{"appid":20},{"appid":99},{"appid":500},{"appid":600},{"appid":610},{"appid":730},{"appid":800},{"appid":840},{"appid":850},{"appid":860},{"appid":870}],"have_more_results":false,"last_appid":870}}))
         }))
         .route("/IStoreBrowseService/GetItems/v1/", get(move || {
             let mut items = later.lock().unwrap().clone();
@@ -292,6 +292,9 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
                 item(800, "Art", &[87918], &[]),
                 item(840, "Synthetic Beat", &[1752, 1625], &[]),
                 item(850, "Live Music", &[1752], &[]),
+                // Same title: the shooter takes it from the older platformer.
+                item(860, "Synthetic Twin", &[1625], &[]),
+                item(870, "Synthetic Twin", &[1663], &[]),
             ]);
             async move { Json(json!({"response":{"store_items":items}})) }
         }))
@@ -322,6 +325,7 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             ("steam800".into(), Some("cozy_sandbox".into()), false),
             ("steam840".into(), Some("music".into()), false),
             ("steam850".into(), Some("music".into()), false),
+            ("steam870".into(), Some("fps_battle_royale".into()), false),
         ], "unclassifiable and adult-only games stay out");
         let art_game: Option<String> = sqlx::query_scalar("SELECT category_id FROM game_catalog WHERE source_id='steam800'").fetch_one(&app.db).await.unwrap();
         assert_eq!(art_game, None, "a game titled Art never joins the Art category");

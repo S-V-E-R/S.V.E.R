@@ -136,6 +136,12 @@ async fn import(db: &mut PgConnection, item: &Item) -> Res<()> {
     // Wikidata's platformer or rhythm one.
     sqlx::query("UPDATE game_catalog g SET steam_app_id=$1,steam_genre=$2,suggested_genre=CASE WHEN NOT reviewed AND NOT EXISTS(SELECT 1 FROM game_catalog d WHERE lower(d.name)=lower(g.name) AND d.source_id<>g.source_id) THEN CASE WHEN suggested_genre=ANY($5) AND $2<>ALL($5) THEN $2 ELSE coalesce(suggested_genre,$2) END ELSE suggested_genre END WHERE source_id<>$3 AND (steam_app_id=$1 OR (steam_app_id IS NULL AND lower(name)=lower($4) AND NOT EXISTS(SELECT 1 FROM game_catalog x WHERE x.steam_app_id=$1) AND NOT EXISTS(SELECT 1 FROM game_catalog d WHERE lower(d.name)=lower($4) AND d.source_id<>g.source_id)))")
         .bind(item.appid).bind(genre).bind(&id).bind(&name).bind(&WEAK_GENRES[..]).execute(&mut *db).await?;
+    // A specific game takes the title from an unused platformer or rhythm entry, as it did before
+    // those had a genre.
+    if !WEAK_GENRES.contains(&genre) {
+        sqlx::query("DELETE FROM game_catalog WHERE source_id LIKE 'steam%' AND source_id<>$1 AND lower(name)=lower($2) AND suggested_genre=ANY($3) AND category_id IS NULL AND NOT reviewed")
+            .bind(&id).bind(&name).bind(&WEAK_GENRES[..]).execute(&mut *db).await?;
+    }
     // A game another entry already covers (same Steam app or same title) keeps that entry.
     sqlx::query("INSERT INTO game_catalog(source_id,name,suggested_genre,mature,steam_app_id) SELECT $1,$2,$3,$4,$5 WHERE NOT EXISTS(SELECT 1 FROM game_catalog WHERE source_id<>$1 AND (steam_app_id=$5 OR lower(name)=lower($2))) ON CONFLICT(source_id) DO UPDATE SET name=$2,suggested_genre=$3,mature=$4,refreshed_at=now()")
         .bind(&id).bind(&name).bind(genre).bind(mature).bind(item.appid).execute(&mut *db).await?;
