@@ -1,10 +1,26 @@
 -- Catalog games were linked by title to same-named staff categories that aren't games (Steam's
--- game "Art" to the Art category), which then looked for that game's cover. Title links now only
--- reach game genres (docs/LIVE_STREAMS.md "Automatically refreshed game catalog"); this undoes
--- the old ones. A game's own category and staff-reviewed links stay.
+-- game "Art" to the Art category), which then looked for that game's cover. Title links now never
+-- reach these genres, which never get automatic art (docs/LIVE_STREAMS.md "Automatically
+-- refreshed game catalog"; streams/catalog.rs NON_GAME_GENRES lists the same genres). This undoes
+-- the old links and any automatic art they fetched. A game's own category, staff-reviewed links
+-- and staff-uploaded art stay.
 UPDATE game_catalog g SET category_id = NULL
 FROM stream_categories c
 WHERE g.category_id = c.id AND NOT g.reviewed
-  AND c.genre NOT IN ('fps_battle_royale', 'mmos_rpgs', 'rts_moba', 'strategy_4x', 'fighting',
-    'sports_racing', 'card_board', 'puzzle_simulation', 'cozy_sandbox', 'coop_party')
+  AND c.genre IN ('art', 'education_coding', 'music', 'crafting_making', 'community_events')
   AND c.id <> CASE WHEN g.source_id LIKE 'steam%' THEN g.source_id ELSE 'wikidata-' || lower(g.source_id) END;
+
+WITH stale AS (
+    UPDATE stream_categories n SET image_key = NULL, image_checked_at = NULL
+    FROM stream_categories o
+    WHERE n.id = o.id AND NOT n.image_manual AND n.image_key IS NOT NULL
+      AND n.genre IN ('art', 'education_coding', 'music', 'crafting_making', 'community_events')
+    RETURNING o.image_key
+)
+UPDATE media_objects m SET delete_after = now()
+FROM stale WHERE m.key LIKE split_part(stale.image_key, '@', 1) || '/%';
+
+-- Wikidata pages followed the endpoint's internal order, so the sweep skipped about 3,600 games
+-- (Minecraft among them). Start a full sweep now instead of after the next daily wait.
+UPDATE game_catalog_sync SET cursor = '', recent = false, next_run_at = now(),
+    lease_token = NULL, lease_until = NULL;

@@ -60,12 +60,13 @@ fn classifies_explicit_genres_and_rejects_ambiguous_prose() {
     assert_eq!(classify(&[], "Not a first-person shooter"), None);
     assert_eq!(classify(&[], "The Shooter's Apprentice"), None);
     assert!(query("Q12\" } UNION {", true).is_err());
-    assert!(
-        query("", false)
-            .unwrap()
-            .contains("ORDER BY STR(?game) LIMIT"),
-        "pages in cursor order"
-    );
+    for recent in [false, true] {
+        let q = query("", recent).unwrap();
+        assert!(
+            q.matches("ORDER BY STR(?game)").count() == 2 && !q.contains("ORDER BY ?game"),
+            "pages in cursor order"
+        );
+    }
     assert!(source_id("https://example.test/Q123").is_err());
     assert!(!valid_id("Q0"));
 }
@@ -248,10 +249,11 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
             let body = page.lock().unwrap().clone();
             async move { Json(body) }
         }))
-        .route("/steam/apps/730/library_600x900.jpg", get(move || {
+        .route("/steam/apps/730/library_600x900_2x.jpg", get(move || {
             let red = *shade.lock().unwrap();
-            async move { cover(red) }
+            async move { if red == 0 { Err(StatusCode::SERVICE_UNAVAILABLE) } else { Ok(cover(red)) } }
         }))
+        .route("/steam/apps/730/library_600x900.jpg", get(|| async { cover(9) }))
         .route("/grid/grids/steam/500", get(move || {
             let files = files.clone();
             async move { Json(json!({"success":true,"data":[{"url":"https://elsewhere.test/x.png"},{"url":format!("{files}/files/racer.png")}]})) }
@@ -307,6 +309,11 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         sqlx::query(week).execute(&app.db).await.unwrap();
         art::tick_at(&app, &sources).await.unwrap();
         assert_eq!(sqlx::query_scalar::<_, String>(key).fetch_one(&app.db).await.unwrap(), before);
+        // A failing full-size cover never falls back to the smaller file on a re-check.
+        *red.lock().unwrap() = 0;
+        sqlx::query(week).execute(&app.db).await.unwrap();
+        art::tick_at(&app, &sources).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, String>(key).fetch_one(&app.db).await.unwrap(), before, "kept through an outage");
         *red.lock().unwrap() = 3;
         art::tick_at(&app, &sources).await.unwrap();
         assert_eq!(sqlx::query_scalar::<_, String>(key).fetch_one(&app.db).await.unwrap(), before, "not before a week");
@@ -318,6 +325,10 @@ async fn steam_games_arrive_classified_and_categories_get_stored_art() {
         let (gone, kept): (bool, bool) = sqlx::query_as("SELECT bool_and(delete_after IS NOT NULL),(SELECT bool_and(delete_after IS NULL) FROM media_objects WHERE key LIKE $2) FROM media_objects WHERE key LIKE $1")
             .bind(&old).bind(format!("{}/%", after.split_once('@').unwrap().0)).fetch_one(&app.db).await.unwrap();
         assert!(gone && kept, "the old cover is queued for deletion, the new one kept");
+        let mut conn = app.db.acquire().await.unwrap();
+        let file = |k: &str| format!("{}/600.webp", k.split_once('@').unwrap().0);
+        assert!(crate::media::in_use(&mut conn, &file(&after)).await.unwrap(), "cleanup sees category art");
+        assert!(!crate::media::in_use(&mut conn, &file(&before)).await.unwrap());
         let response = crate::router(app.clone())
             .oneshot(Request::builder().uri("/api/discovery/browse").body(Body::empty()).unwrap())
             .await

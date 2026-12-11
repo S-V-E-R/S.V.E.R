@@ -16,19 +16,14 @@ use std::collections::BTreeSet;
 
 const ENDPOINT: &str = "https://query.wikidata.org/sparql";
 const PAGE_SIZE: usize = 200;
-/// The war genres games are classified into. Other genres (Art, Coding, Music...) are never
-/// games, so a game is never linked to one of those categories by title.
-const GAME_GENRES: [&str; 10] = [
-    "fps_battle_royale",
-    "mmos_rpgs",
-    "rts_moba",
-    "strategy_4x",
-    "fighting",
-    "sports_racing",
-    "card_board",
-    "puzzle_simulation",
-    "cozy_sandbox",
-    "coop_party",
+/// Genres that are never games (migration 0199 lists the same). A game is never linked to one of
+/// these categories by title, and they never get automatic art. Speedrunning is a game genre.
+const NON_GAME_GENRES: [&str; 5] = [
+    "art",
+    "education_coding",
+    "music",
+    "crafting_making",
+    "community_events",
 ];
 
 pub mod art;
@@ -245,12 +240,12 @@ async fn import(db: &mut PgConnection, game: &Game) -> Res<()> {
     // The Steam entry's category for the same app, then staff-created categories (including
     // hidden ones), before considering a new row.
     let existing: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM (SELECT category_id AS id,0 AS rank FROM game_catalog WHERE steam_app_id=$3 AND source_id<>$2 AND category_id IS NOT NULL UNION ALL SELECT id,1 FROM stream_categories c WHERE lower(name)=lower($1) AND genre=ANY($4) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id AND g.source_id<>$2)) x ORDER BY rank,id LIMIT 1",
+        "SELECT id FROM (SELECT category_id AS id,0 AS rank FROM game_catalog WHERE steam_app_id=$3 AND source_id<>$2 AND category_id IS NOT NULL UNION ALL SELECT id,1 FROM stream_categories c WHERE lower(name)=lower($1) AND genre<>ALL($4) AND NOT EXISTS(SELECT 1 FROM game_catalog g WHERE g.category_id=c.id AND g.source_id<>$2)) x ORDER BY rank,id LIMIT 1",
     )
     .bind(&name)
     .bind(id)
     .bind(steam)
-    .bind(&GAME_GENRES[..])
+    .bind(&NON_GAME_GENRES[..])
     .fetch_optional(&mut *db)
     .await?;
     sqlx::query("UPDATE game_catalog SET category_id=$2 WHERE source_id=$1")
