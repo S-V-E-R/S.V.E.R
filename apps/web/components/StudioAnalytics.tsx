@@ -75,10 +75,12 @@ function Delta({ now, before }: { now: number | null; before: number | null | un
   return <span className={`small-text ${d > 0 ? "growth-up" : "growth-down"}`}>{d > 0 ? "▲" : "▼"} {Math.abs(d).toLocaleString()}</span>;
 }
 
+/** "Dec 11, 6:49 AM"; the year only when it isn't this one (the 12-month view spans two). */
+const streamDate = (iso: string) => { const d = new Date(iso); return d.toLocaleString(undefined, { year: d.getFullYear() === new Date().getFullYear() ? undefined : "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
 function Streams({ rows }: { rows: Stream[] }) {
   if (!rows.length) return <p className="muted">No streams in this range.</p>;
   return <div className="table-scroll"><table className="table"><thead><tr><th scope="col">Stream</th><th scope="col">Category</th><th scope="col">Watch hours</th><th scope="col">Viewers</th><th scope="col">Peak</th></tr></thead>
-    <tbody>{rows.map(b => <tr key={b.id}><th scope="row"><Link href={`/studio/analytics/streams/${b.id}`}>{new Date(b.started_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</Link></th><td>{b.category ?? "—"}</td><td>{b.watch_hours}</td><td>{num(b.viewers)}</td><td>{num(b.peak_viewers)}</td></tr>)}</tbody></table></div>;
+    <tbody>{rows.map(b => <tr key={b.id}><th scope="row"><Link href={`/studio/analytics/streams/${b.id}`}>{streamDate(b.started_at)}</Link></th><td>{b.category ?? "—"}</td><td>{b.watch_hours}</td><td>{num(b.viewers)}</td><td>{num(b.peak_viewers)}</td></tr>)}</tbody></table></div>;
 }
 
 function Loyalty({ loyalty: l }: { loyalty: Mine["loyalty"] }) {
