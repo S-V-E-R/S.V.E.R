@@ -12,6 +12,7 @@ struct Job {
     payload: Option<Vec<u8>>,
     input: Value,
     lease_token: String,
+    attempts: i32,
 }
 async fn put(app: &App, key: &str, bytes: Vec<u8>, kind: &str) -> Res<()> {
     app.config
@@ -31,7 +32,7 @@ async fn object(app: &App, key: &str) -> Res<Vec<u8>> {
 /// Deterministic destination keys and a fenced database publish make retries idempotent.
 pub async fn run_one(app: &App, segments: bool) -> Res<bool> {
     let token = profiles::new_id();
-    let job:Option<Job>=sqlx::query_as("UPDATE video_jobs SET lease_until=now()+interval '90 seconds',lease_token=$1,attempts=attempts+1 WHERE id=(SELECT id FROM video_jobs WHERE (kind='SEGMENT')=$2 AND available_at<=now() AND (lease_until IS NULL OR lease_until<=now()) ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,video_id,kind,object_key,payload,input,lease_token")
+    let job:Option<Job>=sqlx::query_as("UPDATE video_jobs SET lease_until=now()+interval '90 seconds',lease_token=$1,attempts=attempts+1 WHERE id=(SELECT id FROM video_jobs WHERE (kind='SEGMENT')=$2 AND available_at<=now() AND (lease_until IS NULL OR lease_until<=now()) ORDER BY available_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id,video_id,kind,object_key,payload,input,lease_token,attempts")
         .bind(&token).bind(segments).fetch_optional(&app.db).await?;
     let Some(job) = job else { return Ok(false) };
     let result = {
@@ -403,7 +404,9 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
         at = end + 1;
     }
     file.flush().await.map_err(|_| Fail::internal())?;
-    let probe = tokio::time::timeout(
+    // A probe or remux that outlives its limit would time out again on every retry (a crafted
+    // file), so it fails the clip instead of requeueing forever on the shared media lane.
+    let Ok(probe) = tokio::time::timeout(
         Duration::from_secs(60),
         Command::new("ffprobe")
             .args([
@@ -421,8 +424,10 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
             .output(),
     )
     .await
-    .map_err(|_| Fail::unavailable("Clip processing will retry."))?
-    .map_err(|_| Fail::unavailable("Media processing is unavailable."))?;
+    else {
+        return refuse(app, job, source, "That file isn't an MP4 clip we can read.").await;
+    };
+    let probe = probe.map_err(|_| Fail::unavailable("Media processing is unavailable."))?;
     let checked = serde_json::from_slice(&probe.stdout)
         .ok()
         .filter(|_| probe.status.success())
@@ -432,7 +437,9 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
         Ok(duration) => duration,
         Err(reason) => return refuse(app, job, source, reason).await,
     };
-    let remux = tokio::time::timeout(
+    // A copy remux is about the upload's size; -fs caps a crafted file that repeats its samples.
+    let cap = 2 * super::upload::MAX_UPLOAD_BYTES;
+    let Ok(remux) = tokio::time::timeout(
         Duration::from_secs(300),
         Command::new("ffmpeg")
             .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
@@ -450,6 +457,8 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
                 "-1",
                 "-movflags",
                 "+faststart",
+                "-fs",
+                &cap.to_string(),
                 "-f",
                 "mp4",
             ])
@@ -461,9 +470,18 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
             .status(),
     )
     .await
-    .map_err(|_| Fail::unavailable("Clip processing will retry."))?
-    .map_err(|_| Fail::unavailable("Media processing is unavailable."))?;
-    if !remux.success() {
+    else {
+        return refuse(
+            app,
+            job,
+            source,
+            "That clip couldn't be processed. Export it again.",
+        )
+        .await;
+    };
+    let remux = remux.map_err(|_| Fail::unavailable("Media processing is unavailable."))?;
+    // -fs stops writing and still exits 0, so an output that reached the cap is refused too.
+    if !remux.success() || std::fs::metadata(&output).map_or(true, |m| m.len() >= cap) {
         return refuse(
             app,
             job,
@@ -530,6 +548,9 @@ async fn refuse(app: &App, job: &Job, source: &str, reason: &str) -> Res<()> {
 /// Segments fed to the thumbnail decoder: at least 6 s of video, so keyframes up to 6 s apart
 /// still give a frame.
 const THUMBNAIL_SEGMENTS: usize = 6;
+/// An MP4 never changes, so one that keeps giving no frame (an upload with no keyframe) stops
+/// retrying here and stays without a thumbnail. Segment-fed thumbnails still wait for segments.
+const MP4_THUMBNAIL_ATTEMPTS: i32 = 20;
 async fn thumbnail(app: &App, job: &Job) -> Res<()> {
     let video = load(&mut *app.db.acquire().await?, &job.video_id).await?;
     if !matches!(video.status.as_str(), "READY" | "RECORDING") {
@@ -601,6 +622,10 @@ async fn thumbnail(app: &App, job: &Job) -> Res<()> {
     let (_, output) = tokio::join!(feed, child.wait_with_output());
     let output = output.map_err(|_| Fail::internal())?;
     if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > 1024 * 1024 {
+        if format == "mp4" && job.attempts >= MP4_THUMBNAIL_ATTEMPTS {
+            eprintln!("video_event=thumbnail outcome=gave_up");
+            return Ok(());
+        }
         return Err(Fail::unavailable("Thumbnail will retry."));
     }
     let key = format!("{}/{}.webp", video.id, job.lease_token);

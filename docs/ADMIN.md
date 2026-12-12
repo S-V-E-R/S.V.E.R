@@ -76,10 +76,11 @@ The page only reads. Every action happens on its own page.
   - Restore content: when an appeal is overturned, or a removal was a mistake.
   - Staff never set someone's email as verified, and never set a password.
 - **Take It Down** (`/admin/take-it-down`): the request queue, countdowns, removal and copy-matching tools, and the 3-year records ([TAKE_IT_DOWN.md](TAKE_IT_DOWN.md)).
-- **Child safety** (`/admin/child-safety`, admin only):
-  - **Matches:** a hash match from the matching service in [BEACONS.md](BEACONS.md) blocks the media and opens a case here.
-  - **Media stays hidden:** staff see the match details, not the media, unless viewing is unavoidable to confirm a report.
-  - **NCMEC reports:** filed from here and logged.
+- **Child safety** (`/admin/child-safety`, admin only; planned, not built). There is no in-app hash matching, case page or NCMEC filing flow yet. Today's process:
+  - **Matches:** a hash-matching scan of images served from the media domain is switched on at the CDN level. On a match it blocks the URL and emails staff.
+  - **Removal:** staff remove and quarantine the image with the Take It Down staff tools, which also block exact copies.
+  - **Media stays hidden:** staff work from the match details, not the media, unless viewing is unavoidable to confirm a report.
+  - **NCMEC reports:** staff file the CyberTipline report by hand. A Take It Down request that involves a minor cannot close until staff record a reference.
 - **Copyright** (`/admin/copyright`): notices, counter-notices, the waiting period before restoring content, and repeat-infringer counts ([VODS_CLIPS.md](VODS_CLIPS.md)).
 
 **Integrity**
@@ -95,7 +96,7 @@ The page only reads. Every action happens on its own page.
   - guild emblems ([GUILDS.md](GUILDS.md))
   - CrowdSync effect uploads ([CROWDSYNC.md](CROWDSYNC.md))
 - **CrowdSync catalog** (`/admin/catalog`): new catalog listings and changes waiting for review, then everything public ([CROWDSYNC.md](CROWDSYNC.md), "Catalog"). Approve, reject with a reason the developer sees, or remove a listing; an approved listing stays public as it was while a change waits. Each action is in the audit log, and the number waiting is on the home page.
-- **Guilds** (`/admin/guilds`): requests to verify a guild as a real organization, plus rename, reset or disband for guilds that break the rules ([GUILDS.md](GUILDS.md)).
+- **Guilds** (`/admin/guilds`): requests to verify a guild as a real organization, plus rename, reset or disband for guilds that break the rules, and reassign a guild's leader to a member who can lead (also brings back any archived guild; audited with the previous leader; another admin with 2FA must do it if you name yourself; with none, it's audited as a self-review) ([GUILDS.md](GUILDS.md)).
 - **Plays** (`/admin/plays`): start, stop and pause, the game library and rotation, and the health alerts ([PLAYS.md](PLAYS.md)). Legacy's Plays admin routes always failed their sign-in check, so this is rebuilt rather than ported.
 - **MAGNet** (`/admin/magnet`): Hype channels on and off, force a stream on and release it, emergency stop, staff spotlights, and the 7-day decision log ([MAGNET.md](MAGNET.md)).
 - **Factions** (`/admin/factions`):

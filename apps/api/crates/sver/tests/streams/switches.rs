@@ -242,11 +242,11 @@ pub async fn exercise(e: &Env) {
     );
     e.sql("DELETE FROM checkout_sessions WHERE id='cs_money'")
         .await;
-    for statement in [
-        "DELETE FROM feature_switches",
-        "DELETE FROM moderation_actions WHERE action LIKE 'switch_%' OR action LIKE 'banner_%' OR action IN ('job_retry','refund','valor_adjustment')",
-        "DELETE FROM staff_roles WHERE user_id='sw-staff'",
-    ] {
-        e.sql(statement).await;
-    }
+    e.sql("DELETE FROM feature_switches").await;
+    e.clear_audit(
+        "WHERE action LIKE 'switch_%' OR action LIKE 'banner_%' OR action IN ('job_retry','refund','valor_adjustment')",
+    )
+    .await;
+    e.sql("DELETE FROM staff_roles WHERE user_id='sw-staff'")
+        .await;
 }

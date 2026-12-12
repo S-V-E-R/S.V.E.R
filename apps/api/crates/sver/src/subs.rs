@@ -562,7 +562,8 @@ async fn cancel(
         None,
     )
     .await?;
-    sqlx::query("UPDATE channel_subs SET cancel_at_period_end=true,updated_at=now() WHERE stripe_subscription=$1")
+    // The viewer's own cancel is final: `resume_restored` must never turn it back on.
+    sqlx::query("UPDATE channel_subs SET cancel_at_period_end=true,stopped_by_deletion=false,updated_at=now() WHERE stripe_subscription=$1")
         .bind(&subscription).execute(&app.db).await?;
     Ok(Json(json!({"auto_renew": false})))
 }
@@ -821,23 +822,65 @@ pub(crate) async fn invoice_paid(app: &App, tx: &mut PgConnection, invoice: &Val
 /// Stops renewal of every card subscription a deleted account still pays for, and of those to a
 /// channel that is about to be erased, so nobody is charged with no account or channel to cancel
 /// from. Benefits run to the end of the paid month. Runs when an account is deleted and before
-/// each erasure pass; an error leaves the rest for the next pass.
+/// each erasure pass; an error leaves the rest for the next pass. A stop made only because the
+/// subscriber's account is deleted is marked, so `resume_restored` can undo it; subscribers to a
+/// channel about to be erased are told once instead.
 pub async fn stop_deleted(app: &App) -> Res<()> {
-    let due: Vec<String> = sqlx::query_scalar("SELECT s.stripe_subscription FROM channel_subs s JOIN users u ON u.id=s.user_id JOIN users c ON c.id=s.channel_id WHERE (u.deleted_at IS NOT NULL OR c.deleted_at<=now()-interval '14 days') AND s.stripe_subscription IS NOT NULL AND NOT s.cancel_at_period_end")
+    // `gone`: the channel is about to be erased. That outranks a deleted subscriber, so restoring
+    // the subscriber's account never turns such a renewal back on.
+    let due: Vec<(String, bool)> = sqlx::query_as("SELECT s.stripe_subscription,coalesce(c.deleted_at<=now()-interval '14 days',false) FROM channel_subs s JOIN users u ON u.id=s.user_id JOIN users c ON c.id=s.channel_id WHERE (u.deleted_at IS NOT NULL OR c.deleted_at<=now()-interval '14 days') AND s.stripe_subscription IS NOT NULL AND NOT s.cancel_at_period_end")
         .fetch_all(&app.db)
         .await?;
     // One subscription Stripe refuses must not hold up the rest; any failure still fails the pass,
     // so erasure waits.
     let mut outcome = Ok(());
-    for subscription in due {
+    for (subscription, gone) in due {
         let stopped: Res<()> = async {
             stripe::stop_renewal(&app.http, &app.config.stripe, &subscription).await?;
-            sqlx::query("UPDATE channel_subs SET cancel_at_period_end=true,updated_at=now() WHERE stripe_subscription=$1")
-                .bind(&subscription).execute(&app.db).await?;
+            // The mark and the notice land together: a row marked stopped is not visited again.
+            let mut tx = app.db.begin().await?;
+            sqlx::query("UPDATE channel_subs SET cancel_at_period_end=true,stopped_by_deletion=$2,updated_at=now() WHERE stripe_subscription=$1")
+                .bind(&subscription).bind(!gone).execute(&mut *tx).await?;
+            if gone {
+                // Addressed to the subscriber themself, so it outlives the channel's row.
+                sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) SELECT gen_random_uuid()::text,s.user_id,'sub_ending',s.user_id,'sub_channel_deleted:'||s.stripe_subscription,jsonb_build_object('title','Your '||coalesce(c.display_name,o.username)||' subscription won''t renew','body','The channel''s account is being deleted. Your benefits last until '||to_char(s.paid_through AT TIME ZONE 'UTC','FMMonth FMDD, YYYY')||', and you won''t be charged again.','url','/wallet') FROM channel_subs s JOIN users o ON o.id=s.channel_id LEFT JOIN channel_users c ON c.id=s.channel_id WHERE s.stripe_subscription=$1 ON CONFLICT DO NOTHING")
+                    .bind(&subscription).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
             Ok(())
         }
         .await;
         outcome = outcome.and(stopped);
+    }
+    outcome
+}
+/// Turns renewal back on where `stop_deleted` stopped it only because the subscriber's account
+/// was pending deletion, once that deletion is cancelled. A channel about to be erased stays
+/// stopped. Runs when an account is restored and on every jobs pass; an error leaves the rest for
+/// the next pass.
+pub async fn resume_restored(app: &App) -> Res<()> {
+    let due: Vec<String> = sqlx::query_scalar("SELECT s.stripe_subscription FROM channel_subs s JOIN users u ON u.id=s.user_id JOIN users c ON c.id=s.channel_id WHERE u.deleted_at IS NULL AND s.stopped_by_deletion AND s.stripe_subscription IS NOT NULL AND s.paid_through>now() AND (c.deleted_at IS NULL OR c.deleted_at>now()-interval '14 days')")
+        .fetch_all(&app.db)
+        .await?;
+    // One subscription Stripe refuses must not hold up the rest; it keeps its mark for the next
+    // pass.
+    let mut outcome = Ok(());
+    for subscription in due {
+        let resumed: Res<()> = async {
+            stripe::post(
+                &app.http,
+                &app.config.stripe,
+                &format!("subscriptions/{subscription}"),
+                &[("cancel_at_period_end", "false".into())],
+                None,
+            )
+            .await?;
+            sqlx::query("UPDATE channel_subs SET cancel_at_period_end=false,stopped_by_deletion=false,updated_at=now() WHERE stripe_subscription=$1")
+                .bind(&subscription).execute(&app.db).await?;
+            Ok(())
+        }
+        .await;
+        outcome = outcome.and(resumed);
     }
     outcome
 }

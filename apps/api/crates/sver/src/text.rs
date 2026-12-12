@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Words rejected by the shared profile text filter, matched against a compacted form.
 /// The message never names the matched word.
-const SLURS: &[&str] = &[
+pub(crate) const SLURS: &[&str] = &[
     "nigger",
     "nigga",
     "faggot",
@@ -21,7 +21,7 @@ const SLURS: &[&str] = &[
     "1488",
 ];
 
-fn is_emoji(c: char) -> bool {
+pub(crate) fn is_emoji(c: char) -> bool {
     matches!(c as u32,
         0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2300..=0x23FF | 0x2B00..=0x2BFF | 0x2190..=0x21FF
         | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139
@@ -337,7 +337,12 @@ pub fn website_url(value: &str, field: &'static str) -> Result<String, Fail> {
     {
         return Err(Fail::field(field, "That link isn't allowed."));
     }
-    Ok(url.to_string())
+    // Normalizing percent-encodes some characters, so check the stored length too.
+    let out = url.to_string();
+    if out.len() > 2048 {
+        return Err(invalid());
+    }
+    Ok(out)
 }
 
 /// Validates a social link for a platform, returning the normalized URL.
