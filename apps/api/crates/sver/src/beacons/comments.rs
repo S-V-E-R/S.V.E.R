@@ -13,10 +13,18 @@ use axum::{
 const MAX_CHARS: usize = 300;
 const LIST: i64 = 50;
 
-/// A published, visible Beacon the viewer may see, and its owner.
+/// A published, visible Beacon the viewer may see, and its owner. A clip Beacon whose source clip
+/// isn't public is there for its owner only.
 async fn visible(db: &mut PgConnection, id: &str, viewer: &str) -> Res<String> {
-    let owner: Option<String> = sqlx::query_scalar("SELECT b.owner_id FROM beacons b JOIN channel_users c ON c.id=b.owner_id AND c.eligible WHERE b.id=$1 AND b.status='PUBLISHED' AND NOT b.hidden")
-        .bind(id).fetch_optional(&mut *db).await?;
+    // Only the restriction SQL with a literal alias is interpolated; values are bound.
+    let owner: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT b.owner_id FROM beacons b JOIN channel_users c ON c.id=b.owner_id AND c.eligible WHERE b.id=$1 AND b.status='PUBLISHED' AND NOT b.hidden AND (b.owner_id=$2 OR NOT {})",
+        crate::videos::review::beacon_source_restricted_sql("b")
+    )))
+    .bind(id)
+    .bind(viewer)
+    .fetch_optional(&mut *db)
+    .await?;
     let owner = owner.ok_or_else(Fail::missing)?;
     if !viewer.is_empty() && profiles::blocked_between(db, viewer, &owner).await? {
         return Err(Fail::missing());
@@ -132,9 +140,11 @@ pub async fn target(
     id: &str,
     reporter: &str,
 ) -> Res<Option<(String, String, Value)>> {
-    Ok(sqlx::query_as("SELECT c.id,c.username,jsonb_build_object('body',m.body,'beacon',m.beacon_id) FROM beacon_comments m JOIN channel_users c ON c.id=m.author_id JOIN beacons b ON b.id=m.beacon_id
+    // Only the restriction SQL with a literal alias is interpolated; values are bound.
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT c.id,c.username,jsonb_build_object('body',m.body,'beacon',m.beacon_id) FROM beacon_comments m JOIN channel_users c ON c.id=m.author_id JOIN beacons b ON b.id=m.beacon_id
         WHERE m.id=$1 AND m.status='VISIBLE' AND m.deleted_at IS NULL AND b.status='PUBLISHED' AND NOT b.hidden AND c.deleted_at IS NULL
-        AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$2 AND k.blocked_id IN (m.author_id,b.owner_id)) OR (k.blocked_id=$2 AND k.blocker_id IN (m.author_id,b.owner_id)))")
+        AND (b.owner_id=$2 OR NOT {})
+        AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$2 AND k.blocked_id IN (m.author_id,b.owner_id)) OR (k.blocked_id=$2 AND k.blocker_id IN (m.author_id,b.owner_id)))", crate::videos::review::beacon_source_restricted_sql("b"))))
         .bind(id).bind(reporter).fetch_optional(db).await?)
 }
 

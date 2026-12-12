@@ -3,12 +3,13 @@ import { useCallback, useState } from "react";
 import Link from "next/link";
 import { Section } from "./Form";
 import { send, useLoad } from "../lib/client-api";
+import { SOURCES } from "../lib/analytics";
 
 type Totals = { visits: number; viewers: number; watch_hours: number; avg_minutes: number; median_minutes: number; new_viewers: number; returning_viewers: number;
   follower_watch_share: number; signed_in_share: number; new_follows: number; chatters: number; live_hours: number; peak_viewers: number; avg_viewers: number };
 type Source = { source: string; visits: number; viewers: number; watch_hours: number; avg_minutes: number; stayed_5_share: number; follows: number };
 type Rate = { hours: number; arrivals: number; per_hour: number | null } | null;
-type Report = {
+export type Report = {
   totals: Totals; sources: Source[]; lengths: { bucket: number; visits: number }[];
   exposure: { surface: string; shown: number; visits: number; conversion: number | null }[];
   magnet: { viewers: number; watch_hours: number; opened_channel: number };
@@ -19,22 +20,18 @@ type Report = {
   broadcasts: { id: string; started_at: string; ended_at: string | null; category: string | null; viewers: number; watch_hours: number; avg_minutes: number; peak_viewers: number; new_follows: number; top_source: string | null }[];
 };
 
-const SOURCES: Record<string, string> = {
-  home: "Home page", magnet_channel: "Watched inside MAGNet", magnet: "MAGNet → your channel", search: "Search", browse: "Browse",
-  following: "Following list", alert: "Go-live alerts", suggestion: "Suggested (Up next, stream end)", raid: "Raids", host: "Hosts",
-  beacon: "Beacons", clip: "Clips", video: "Past broadcasts", faction: "Faction pages", channel: "Your channel page",
-  external: "Other websites", direct: "Direct or typed link", other: "Other",
-};
 const SURFACES: Record<string, string> = { home: "Home page", browse: "Browse", search: "Search", following: "Following list", faction: "Faction pages", magnet: "MAGNet pages", suggestion: "Up next" };
 const LENGTHS = ["Under 1 minute", "1–5 minutes", "5–15 minutes", "15–60 minutes", "Over an hour"];
 const pct = (n: number | null | undefined) => n == null ? "—" : `${(n * 100).toFixed(n < 0.1 ? 1 : 0)}%`;
 const num = (n: number) => n.toLocaleString();
 
 /** Viewer analytics (docs/ANALYTICS.md): a streamer's own in Creator Studio, or the whole
- *  platform's in Raven's Eye (`platform`). Totals only, never a viewer. */
-export function ViewerAnalytics({ endpoint, platform = false }: { endpoint: string; platform?: boolean }) {
+ *  platform's in Raven's Eye (`platform`). Totals only, never a viewer. A `days` prop sets the range
+ *  from outside (Studio's range links) and hides the range buttons. */
+export function ViewerAnalytics({ endpoint, platform = false, days: fixed }: { endpoint: string; platform?: boolean; days?: number }) {
   const your = platform ? "streams'" : "your";
-  const [days, setDays] = useState(30);
+  const [picked, setDays] = useState(30);
+  const days = fixed ?? picked;
   const [data, setData] = useState<Report | null>(null);
   const [message, setMessage] = useState("");
   const load = useCallback(async () => {
@@ -47,7 +44,7 @@ export function ViewerAnalytics({ endpoint, platform = false }: { endpoint: stri
   const usual = data?.lift.otherwise?.per_hour ?? null;
   const lift = (rate: Rate) => !rate || !rate.hours ? "No time there yet." : <>{rate.per_hour ?? 0} new viewers an hour over {rate.hours} h{usual ? <> ({((rate.per_hour ?? 0) / usual).toFixed(1)}× {your} usual rate)</> : null}</>;
   return <>
-    <p role="group" aria-label="Time range">{[7, 30, 90].map(d => <button key={d} type="button" className={d === days ? "small" : "small quiet"} aria-pressed={d === days} onClick={() => setDays(d)}>Last {d} days</button>)}</p>
+    {fixed === undefined && <p role="group" aria-label="Time range">{[7, 30, 90].map(d => <button key={d} type="button" className={d === days ? "small" : "small quiet"} aria-pressed={d === days} onClick={() => setDays(d)}>Last {d} days</button>)}</p>}
     {message && <p role="alert" className="form-message error">{message}</p>}
     {!data || !t ? !message && <p className="loading">Loading…</p> : <>
       <Section title="Overview" intro={`Only real viewers count: sessions viewer integrity counted. Totals only; ${platform ? "no one" : "you never"} see${platform ? "s" : ""} who watched.`}>
@@ -94,7 +91,7 @@ export function ViewerAnalytics({ endpoint, platform = false }: { endpoint: stri
       </Section>}
       {!platform && <Section title="Broadcasts">
         {data.broadcasts.length === 0 ? <p className="muted">No broadcasts in this range.</p> : <div className="table-scroll"><table className="table"><thead><tr><th>Started</th><th>Category</th><th>Length</th><th>Watch hours</th><th>Viewers</th><th>Peak</th><th>Average visit</th><th>New follows</th><th>Top source</th></tr></thead>
-          <tbody>{data.broadcasts.map(b => <tr key={b.id}><th scope="row">{new Date(b.started_at).toLocaleString()}</th><td>{b.category ?? "—"}</td><td>{b.ended_at ? `${Math.round((Date.parse(b.ended_at) - Date.parse(b.started_at)) / 60000)} min` : "Live"}</td><td>{b.watch_hours}</td><td>{num(b.viewers)}</td><td>{num(b.peak_viewers)}</td><td>{b.avg_minutes} min</td><td>{num(b.new_follows)}</td><td>{b.top_source ? SOURCES[b.top_source] ?? b.top_source : "—"}</td></tr>)}</tbody></table></div>}
+          <tbody>{data.broadcasts.map(b => <tr key={b.id}><th scope="row"><Link href={`/studio/analytics/streams/${b.id}`}>{new Date(b.started_at).toLocaleString()}</Link></th><td>{b.category ?? "—"}</td><td>{b.ended_at ? `${Math.round((Date.parse(b.ended_at) - Date.parse(b.started_at)) / 60000)} min` : "Live"}</td><td>{b.watch_hours}</td><td>{num(b.viewers)}</td><td>{num(b.peak_viewers)}</td><td>{b.avg_minutes} min</td><td>{num(b.new_follows)}</td><td>{b.top_source ? SOURCES[b.top_source] ?? b.top_source : "—"}</td></tr>)}</tbody></table></div>}
       </Section>}
     </>}
   </>;

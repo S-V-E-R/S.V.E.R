@@ -1,6 +1,6 @@
 import { cache } from "react";
 import { isFaction, type Faction } from "../lib/factions";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import type { LogoStyle } from "../components/LogoStyle";
 
 export const currentAccount = cache(async (): Promise<{ username: string; faction: Faction | null; email_verified: boolean; deletion_due: string | null; logo_style: LogoStyle } | null> => {
@@ -33,4 +33,10 @@ export async function hasAlerts(): Promise<boolean> {
 /** Staff with MFA get a number for urgent removal requests; everyone else gets null. */
 export async function seesUrgentRemovals(): Promise<boolean> {
   return typeof (await meAlerts())?.urgent_take_down === "number";
+}
+/** Where a signed-in page sends a signed-out visitor: the login screen, told which page to come back to (proxy.ts sets the header). */
+export async function loginPath(): Promise<string> {
+  const path = (await headers()).get("x-sver-path") ?? "";
+  // Only a path on this site. The login screen checks `next` again before it follows it.
+  return path.startsWith("/") && !path.startsWith("//") ? `/login?${new URLSearchParams({ next: path })}` : "/login";
 }

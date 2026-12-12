@@ -112,8 +112,7 @@ pub async fn exercise(e: &Env) {
         StatusCode::NOT_FOUND
     );
 
-    for statement in ["DELETE FROM moderation_actions", "DELETE FROM staff_roles"] {
-        e.sql(statement).await;
-    }
+    e.clear_audit("").await;
+    e.sql("DELETE FROM staff_roles").await;
     e.sql("DELETE FROM users WHERE id LIKE 'win-%'").await;
 }

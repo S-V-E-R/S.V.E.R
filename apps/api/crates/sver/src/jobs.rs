@@ -82,6 +82,9 @@ pub async fn tick(app: &App) -> Result<()> {
     if crate::analytics::tick(app).await.is_err() {
         eprintln!("analytics_event=retention outcome=retry");
     }
+    if crate::analytics::rollup::tick(app).await.is_err() {
+        eprintln!("analytics_event=rollup outcome=retry");
+    }
     if crate::commands::tick(app).await.is_err() {
         eprintln!("commands_event=timers outcome=retry");
     }
@@ -125,6 +128,14 @@ pub async fn tick(app: &App) -> Result<()> {
     }
     if crate::dms::tick(app).await.is_err() {
         eprintln!("dm_event=expiry outcome=retry");
+    }
+    // Renewals stopped for a deletion that was since cancelled come back. This never holds up the
+    // pass, and runs before the stop below so that one has the last word on a channel being erased.
+    if crate::subs::resume_restored(app).await.is_err() {
+        eprintln!("subs_event=resume_restored outcome=retry");
+    }
+    if crate::supporters::resume_restored(app).await.is_err() {
+        eprintln!("supporters_event=resume_restored outcome=retry");
     }
     // Renewals a deleted account pays for stop before anything is erased; while Stripe can't be
     // reached, erasure waits for the next pass rather than orphan a subscription that still bills.
@@ -179,7 +190,7 @@ async fn deliver_mail(app: &App) -> Result<()> {
     }
     for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let mail:Option<Mail>=sqlx::query_as("SELECT * FROM mail_jobs WHERE available_at<=now() AND (attempts<10 OR retry_until_expiry) AND expires_at>now() ORDER BY retry_until_expiry DESC,available_at FOR UPDATE SKIP LOCKED LIMIT 1").fetch_optional(&mut *tx).await?;
+        let mail:Option<Mail>=sqlx::query_as("SELECT * FROM mail_jobs WHERE available_at<=now() AND (attempts<10 OR retry_until_expiry) AND expires_at>now() ORDER BY attempts,retry_until_expiry DESC,available_at FOR UPDATE SKIP LOCKED LIMIT 1").fetch_optional(&mut *tx).await?;
         let Some(mail) = mail else {
             return Ok(());
         };

@@ -95,7 +95,7 @@ function Webhooks() {
   }
   return <section className="stack">
     <h2>Webhooks</h2>
-    <p className="muted small">S.V.E.R posts each event as JSON to your HTTPS URL, signed in the <code>SVER-Signature</code> header with the webhook&apos;s secret. Failed deliveries are retried 8 times; after 50 failures in a row the webhook turns off and you&apos;re notified.</p>
+    <p className="muted small">S.V.E.R posts each event as JSON to your HTTPS URL, signed in the <code>SVER-Signature</code> header with the webhook&apos;s secret. Failed deliveries are tried up to 8 times in all; after 50 failures in a row the webhook turns off and you&apos;re notified.</p>
     {message && <p role="status" className="form-message">{message}</p>}
     {secret && <div className="panel" role="alert"><p><strong>Signing secret</strong>, shown once.</p><code className="secret">{secret}</code> <button type="button" className="small quiet" onClick={() => setSecret("")}>I&apos;ve saved it</button></div>}
     {data === null ? <p className="loading">Loading…</p> : <>

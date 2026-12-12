@@ -4,7 +4,7 @@ Thanks for helping build S.V.E.R, a live streaming platform for people who play,
 
 ## What we accept right now
 
-S.V.E.R was built one module at a time: Login, Profiles, Live streams, Factions, MAGNet, Support, CrowdSync, VODs and clips, Beacons. All nine are done. `docs/ROADMAP.md` lists them and what has shipped since, and the specs in `docs/` describe each part as built.
+S.V.E.R was built one module at a time: Foundation, Login, Profiles, Live streams, Factions, MAGNet, Support, CrowdSync, VODs and clips, Beacons. All ten are done. `docs/ROADMAP.md` lists them and what has shipped since, and the specs in `docs/` describe each part as built.
 
 - **Bug fixes:** always welcome.
 - **New features and changes to how something works:** open an issue to discuss before writing code, so two people don't build the same thing. Finished modules aren't reopened for polish, so an improvement may wait.

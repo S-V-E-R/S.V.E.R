@@ -11,16 +11,17 @@ use axum::{
 const PAGE: usize = 10;
 
 /// Filters every public list shares. $1 is the viewer id ('' signed out), $2 whether the viewer
-/// has passed the 18+ gate.
+/// has passed the 18+ gate. A clip Beacon is listed only while its source clip is public.
 fn visible(alias: &str) -> String {
     format!(
         "{a}.status='PUBLISHED' AND NOT {a}.hidden AND EXISTS(SELECT 1 FROM channel_users cu WHERE cu.id={a}.owner_id AND cu.eligible) \
-         AND ($2 OR NOT {a}.mature) AND NOT coalesce({held},false) \
+         AND ($2 OR NOT {a}.mature) AND NOT coalesce({held},false) AND NOT {restricted} \
          AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id={a}.owner_id) OR (k.blocker_id={a}.owner_id AND k.blocked_id=$1)) \
          AND NOT EXISTS(SELECT 1 FROM beacon_mutes m WHERE m.user_id=$1 AND m.muted_id={a}.owner_id) \
          AND NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id={a}.owner_id AND r.user_id=$1 AND r.kind='ban')",
         a = alias,
-        held = crate::videos::review::source_held_sql(&format!("{alias}.clip_id"))
+        held = crate::videos::review::source_held_sql(&format!("{alias}.clip_id")),
+        restricted = crate::videos::review::beacon_source_restricted_sql(alias)
     )
 }
 /// A signed-in adult sees 18+ Beacons with no prompt; a guest after confirming the 18+ gate.
