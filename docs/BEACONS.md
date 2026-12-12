@@ -127,6 +127,17 @@ Built October 10, 2026 by Joe's decision (`beacons/comments.rs`, migration 0097)
 - The author or the Beacon's owner deletes a comment. Anyone signed in can report one (`beacon_comment`); staff removal hides it and an overturned decision restores it, as for wall replies.
 - The newest 50 show, newest first. Comments never affect the feed's order.
 
+## Export for TikTok, Shorts and Reels
+
+Built December 12, 2026 at Joe's request (`beacons/export.rs`, migration 0204), so streamers can take their clips to the short-video apps where small channels find new viewers.
+
+- In Creator Studio → Beacons, a Ready or Published Beacon has **Export for TikTok, Shorts and Reels**. The creator types an optional caption (up to 80 characters, prefilled with the title) and gets a 1080×1920 H.264/AAC MP4, fast-start and stripped of metadata like every other output.
+- The caption is drawn near the top as white text on a dark band, centered, starting 13.5% down so it clears the apps' top bar and stays above the area where they put their own description and buttons. It wraps at 20 characters a line, up to four lines. Emoji and symbols are refused because the font can't draw them, and the caption goes through the channel's banned words like a title. An empty caption gives a copy with only the watermark.
+- The export carries the same moving "@username · sver.tv" mark as the public copies (same seed, same corners), so a repost still points back to the creator.
+- It's re-encoded once from the clean copy by an `EXPORT` job in `beacon_jobs` (lease, token fence, retries, and a reason shown in Studio if it fails). Each caption line is written to a file the filter reads with expansion off, so caption text never enters the filter graph. Up to 20 exports per creator per day.
+- Only the creator can download it, on an `export` ticket like the clean copy's. A new export replaces the previous file. Its hash joins the Beacon's hashes, so a legal removal blocks it too, and deleting the Beacon deletes it.
+- Not built: posting straight to TikTok, YouTube or Instagram. Each needs a developer app registered by S.V.E.R and approved by the platform (TikTok's Content Posting API audit, without which posts stay private; Google's OAuth verification for the YouTube upload scope plus YouTube's API audit, without which uploads stay private; Meta app review for Instagram publishing, which works only for Business and Creator accounts), plus each streamer linking their account. Spoken-word subtitles aren't generated either, since S.V.E.R doesn't decode audio; the apps can add their own auto captions after upload.
+
 ## Done when
 
 1. An eligible creator turns an approved clip into a 9:16 Beacon with a chosen crop, and uploads a video that the server probes, re-encodes and strips of metadata.

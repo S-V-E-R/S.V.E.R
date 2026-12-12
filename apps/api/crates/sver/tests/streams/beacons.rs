@@ -433,6 +433,193 @@ async fn beacons_publish_watermark_count_and_remove() {
         StatusCode::FORBIDDEN
     );
 
+    // Vertical export: the creator asks for a captioned copy; only they can download it.
+    let export_path = format!("/api/beacons/{id}/export");
+    assert_eq!(
+        call(
+            &e,
+            "POST",
+            &export_path,
+            Some(&viewer),
+            json!({"caption":"Mine now"})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        e.request(
+            "POST",
+            &export_path,
+            json!({"caption":"Big win 🔥"}),
+            true,
+            true,
+            false
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        e.request(
+            "POST",
+            &format!("{export_path}/download"),
+            Value::Null,
+            true,
+            true,
+            false
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST,
+        "nothing to download before an export is made"
+    );
+    e.call(
+        "POST",
+        &export_path,
+        json!({"caption":"The clutch round that won the season"}),
+    )
+    .await;
+    let studio = e.call("GET", "/api/me/beacons", Value::Null).await;
+    let mine = |studio: &Value| {
+        studio["beacons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["beacon"]["id"] == id.as_str())
+            .unwrap()["export"]
+            .clone()
+    };
+    assert_eq!(mine(&studio)["making"], true);
+    work(&e.app).await;
+    let exported = mine(&e.call("GET", "/api/me/beacons", Value::Null).await);
+    assert_eq!(exported["ready"], true, "{exported}");
+    assert_eq!(exported["making"], false);
+    assert_eq!(exported["caption"], "The clutch round that won the season");
+    let row = beacon(&e, &id).await;
+    let export = private.join(row["export_key"].as_str().unwrap());
+    let info = probe(&export);
+    let video = info["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["codec_type"] == "video")
+        .unwrap();
+    assert_eq!(
+        (video["width"].as_i64(), video["height"].as_i64()),
+        (Some(1080), Some(1920))
+    );
+    assert_eq!(video["codec_name"], "h264");
+    assert!(
+        info["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["codec_name"] == "aac")
+    );
+    let tags = info["format"]["tags"].to_string().to_lowercase();
+    assert!(
+        !tags.contains("encoder") && !tags.contains("location"),
+        "{tags}"
+    );
+    let bytes = std::fs::read(&export).unwrap();
+    let moov = bytes.windows(4).position(|w| w == b"moov").unwrap();
+    let mdat = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+    assert!(moov < mdat, "fast start");
+    // The caption band sits near the top, the middle of the frame is untouched, and the moving
+    // watermark is in the same planned corner as on the public copy.
+    let (marked, plain) = (frame(&export, 0.3), frame(&clean, 0.3));
+    let band = |y0: usize, y1: usize| {
+        let mut total = 0.0;
+        for y in y0..y1 {
+            for x in 40..176 {
+                total += (marked[y * 216 + x] as f64 - plain[y * 216 + x] as f64).abs();
+            }
+        }
+        total / ((y1 - y0) * 136) as f64
+    };
+    assert!(band(50, 96) > 20.0, "caption band: {}", band(50, 96));
+    assert!(band(160, 240) < 3.0, "middle: {}", band(160, 240));
+    let here = corner_difference(&marked, &plain, steps[0].1);
+    for elsewhere in [
+        sver::beacons::watermark::Corner::BottomLeft,
+        sver::beacons::watermark::Corner::BottomRight,
+    ]
+    .into_iter()
+    .filter(|c| *c != steps[0].1)
+    {
+        let there = corner_difference(&marked, &plain, elsewhere);
+        assert!(
+            here > there * 3.0 + 0.5,
+            "watermark not in {:?}: {here} vs {there} in {elsewhere:?}",
+            steps[0].1
+        );
+    }
+    assert!(
+        row["hashes"].as_array().unwrap().len() >= 5,
+        "the export's hash is kept"
+    );
+    let export_url = e
+        .call("POST", &format!("{export_path}/download"), Value::Null)
+        .await["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = fetch(&e.app, &export_url, Some(&e.cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, bytes);
+    assert_eq!(
+        fetch(&e.app, &export_url, Some(&viewer)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fetch(&e.app, &export_url, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    // Each ticket opens only its own file.
+    for url in [
+        export_url.replace("q=export", "q=hd"),
+        export_url.replace("q=export", "q=clean"),
+        clean_url.replace("q=clean", "q=export"),
+        hd_url.replace("q=hd", "q=export"),
+    ] {
+        assert_eq!(
+            fetch(&e.app, &url, Some(&e.cookie)).await.0,
+            StatusCode::NOT_FOUND,
+            "{url}"
+        );
+    }
+    assert_eq!(
+        call(
+            &e,
+            "POST",
+            &format!("{export_path}/download"),
+            Some(&viewer),
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    // A new export replaces the old file; an empty caption leaves only the watermark.
+    e.call("POST", &export_path, json!({"caption":""})).await;
+    work(&e.app).await;
+    let again = beacon(&e, &id).await;
+    assert_ne!(again["export_key"], row["export_key"]);
+    assert!(!export.exists(), "the previous export is deleted");
+    let plain_export = private.join(again["export_key"].as_str().unwrap());
+    let (marked, plain) = (frame(&plain_export, 0.3), frame(&clean, 0.3));
+    let mut top = 0.0;
+    for y in 50..96 {
+        for x in 40..176 {
+            top += (marked[y * 216 + x] as f64 - plain[y * 216 + x] as f64).abs();
+        }
+    }
+    assert!(
+        top / (46.0 * 136.0) < 3.0,
+        "no caption band without a caption"
+    );
+
     // Uploads: the server's own probe decides. Not a video, too long and too big never publish.
     let upload = |title: &str| json!({"source":"UPLOAD","title":title,"category_id":"art","request_id":uuid::Uuid::new_v4().to_string()});
     let fake_video = e
