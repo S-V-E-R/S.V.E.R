@@ -2,13 +2,17 @@ import { useState } from "react";
 import { Alert, Image, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { factionInfo, isFaction } from "../../web/lib/factions";
+import { send } from "../src/api";
 import { useAuth } from "../src/auth";
+import { DeleteAccount } from "../src/delete-account";
+import { erasureNote } from "../src/deletion";
 import { ArrowIcon, CloseIcon } from "../src/icons";
+import { codeField } from "../src/mfa-code";
 import { line, space } from "../src/theme";
 import { Button, Field, Frame, HeaderBar, IconButton, Notice, Page, inkMuted, type } from "../src/ui";
 import { crestUrl, webOrigin } from "../src/urls";
 
-// Signup (Turnstile), password recovery, settings and account deletion stay on the website (docs/MOBILE.md).
+// Signup (Turnstile), password recovery and settings stay on the website (docs/MOBILE.md). Account deletion is src/delete-account.tsx.
 const openSite = (path: string) => { void Linking.openURL(`${webOrigin}${path}`); };
 
 export default function SignInScreen() {
@@ -17,11 +21,14 @@ export default function SignInScreen() {
 
 /** Log in, or the signed-in account. As a modal it closes on success; as the Account tab it stays put. */
 export function Account({ tab = false }: { tab?: boolean }) {
-  const { account, colors, signIn, confirmMfa, signOut } = useAuth();
+  const { account, colors, refresh, signIn, confirmMfa, signOut } = useAuth();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [needsCode, setNeedsCode] = useState(false);
+  const [useRecovery, setUseRecovery] = useState(false);
+  // The erasure date after deletion is scheduled. Kept here because the signed-in branch unmounts on sign-out.
+  const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -38,7 +45,16 @@ export function Account({ tab = false }: { tab?: boolean }) {
       setNeedsCode(true);
       return;
     }
-    if (result.data.signed_in && !tab) router.back();
+    if (result.data.signed_in) {
+      // The Account tab never unmounts this component, so the form is emptied here and not left for the next sign-out.
+      setNeedsCode(false);
+      setCode("");
+      setPassword("");
+      setUseRecovery(false);
+      setNote("");
+      // A pending account stays here, where Keep my account is.
+      if (!tab && !result.data.pending_deletion) router.back();
+    }
   }
 
   function logOut() {
@@ -47,10 +63,21 @@ export function Account({ tab = false }: { tab?: boolean }) {
       {
         text: "Log out", style: "destructive", onPress: () => {
           setBusy(true);
+          setError("");
           void signOut().finally(() => setBusy(false));
         },
       },
     ]);
+  }
+
+  // The API allows this for five minutes after logging in. Past that it says so, and logging in again is the way back.
+  async function keep() {
+    setBusy(true);
+    setError("");
+    const result = await send("POST", "/api/auth/account/restore", {});
+    if (result.ok) await refresh();
+    else setError(result.error);
+    setBusy(false);
   }
 
   const header = tab ? undefined : <HeaderBar title={account ? "Account" : "Log in"} right={<IconButton icon={c => <CloseIcon color={c} />} label="Close" onPress={() => router.back()} />} />;
@@ -64,7 +91,11 @@ export function Account({ tab = false }: { tab?: boolean }) {
             {faction ? <Image source={{ uri: crestUrl(faction.slug) }} style={styles.crest} accessibilityIgnoresInvertColors /> : null}
             <Text style={[type.strong, styles.grow]}>{faction ? `${faction.name} · ${faction.title}` : "No faction yet"}</Text>
           </View>
-          {account.deletion_due ? <Notice>This account is pending deletion.</Notice> : null}
+          {account.deletion_due ? <>
+            <Notice>This account is pending deletion.</Notice>
+            {error ? <Notice>{error}</Notice> : null}
+            <Button label={busy ? "Please wait…" : "Keep my account"} tone="quiet" onPress={() => { void keep(); }} disabled={busy} />
+          </> : null}
           {!account.email_verified ? <Text style={[type.body, styles.muted]}>Confirm your email to chat and go live. You can browse and watch now.</Text> : null}
         </Frame>
         <View>
@@ -72,8 +103,8 @@ export function Account({ tab = false }: { tab?: boolean }) {
           <Row label="Alerts" onPress={() => router.push("/alerts")} />
           <Row label="Settings on sver.tv" link onPress={() => openSite("/settings")} />
         </View>
-        <Button label="Delete account" tone="danger" onPress={() => openSite("/account")} />
         <Button label={busy ? "Please wait…" : "Log out"} tone="quiet" onPress={logOut} disabled={busy} />
+        {account.deletion_due ? null : <Frame><DeleteAccount mfa={account.mfa_enabled} onScheduled={due => setNote(erasureNote(due))} /></Frame>}
       </Page>
     );
   }
@@ -81,11 +112,12 @@ export function Account({ tab = false }: { tab?: boolean }) {
   return (
     <Page tabbed={tab} header={header}>
       <Frame style={styles.stack}>
+        {note ? <Notice>{note}</Notice> : null}
         <Text style={[type.logo, { color: colors.accentLight }]} accessibilityRole="header">{needsCode ? "Authenticator" : "Log in"}</Text>
         <Text style={[type.body, styles.muted]}>{needsCode ? "Enter the code from your authenticator, or a recovery code." : "Welcome back."}</Text>
         {error ? <Notice>{error}</Notice> : null}
         {needsCode ? (
-          <Field label="Code" value={code} onChangeText={setCode} autoCapitalize="none" autoCorrect={false} keyboardType="number-pad" />
+          <Field {...codeField(useRecovery)} value={code} onChangeText={setCode} />
         ) : (
           <>
             <Field label="Email or username" value={identifier} onChangeText={setIdentifier} autoCapitalize="none" autoCorrect={false} autoComplete="username" />
@@ -93,7 +125,7 @@ export function Account({ tab = false }: { tab?: boolean }) {
           </>
         )}
         <Button label={busy ? "Please wait…" : needsCode ? "Confirm" : "Log in"} onPress={() => { void submit(); }} disabled={busy} />
-        {needsCode ? null : <>
+        {needsCode ? <Button label={useRecovery ? "Use an authenticator code" : "Use a recovery code"} tone="quiet" onPress={() => { setUseRecovery(!useRecovery); setCode(""); setError(""); }} disabled={busy} /> : <>
           <Button label="Create account" tone="quiet" onPress={() => openSite("/signup")} />
           <Button label="Forgot password" tone="quiet" onPress={() => openSite("/forgot")} />
           <Text style={type.small}>Signed up with Google, Twitch, Discord or Kick? Use Forgot password on the website to add a password, then log in here.</Text>

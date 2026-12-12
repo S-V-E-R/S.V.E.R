@@ -70,11 +70,12 @@ async fn held(db: &mut PgConnection, user: &str) -> Res<bool> {
     .fetch_one(db)
     .await?)
 }
-/// Whole cents payable now: earnings (rounded down only here) less payouts still pending.
+/// Whole cents payable now: earnings (rounded down only here) less payouts still pending. One
+/// statement, so one snapshot: finish() moves a run from pending to the ledger without the payout
+/// lock, and two reads could see it in neither place and pay it again.
 async fn available(db: &mut PgConnection, user: &str) -> Res<i64> {
-    let balance = ledger::balance(db, &earnings(user), "usd").await?;
-    let pending: i64 = sqlx::query_scalar("SELECT coalesce(sum(amount_cents+fee_cents),0)::bigint FROM payout_runs WHERE user_id=$1 AND status='pending'")
-        .bind(user).fetch_one(db).await?;
+    let (balance, pending): (i64, i64) = sqlx::query_as("SELECT (SELECT coalesce(sum(amount),0) FROM ledger_entries WHERE account=$1 AND unit='usd')::bigint, (SELECT coalesce(sum(amount_cents+fee_cents),0) FROM payout_runs WHERE user_id=$2 AND status='pending')::bigint")
+        .bind(earnings(user)).bind(user).fetch_one(db).await?;
     Ok((balance.div_euclid(10) - pending).max(0))
 }
 /// (Early Pay limit in cents, whether today's Early Pay is used).
@@ -348,6 +349,89 @@ pub async fn payday(app: &App, period: DateTime<Utc>) -> Res<()> {
     }
     eprintln!("payout_event=payday paid={paid}");
     Ok(())
+}
+/// Before a deleted account is erased (profile_jobs::tick): everything it is owed is paid as one
+/// `final` run, with no Early Pay limit and no fee. True only when nothing more is owed and the
+/// erasure may proceed; until then the account stays, with the rows that say what it is owed.
+pub async fn settle_before_erasure(app: &App, user: &str) -> Res<bool> {
+    const PENDING: &str =
+        "SELECT EXISTS(SELECT 1 FROM payout_runs WHERE user_id=$1 AND status='pending')";
+    let mut tx = app.db.begin().await?;
+    ledger::lock(&mut tx, &format!("payout:{user}")).await?;
+    // Erasing would delete a run Stripe may already have paid; `resume` finishes it first.
+    let pending: bool = sqlx::query_scalar(PENDING)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+    if pending {
+        return Ok(false);
+    }
+    let cents = available(&mut tx, user).await?;
+    // ponytail: a negative balance (refunds, disputes) is a debt S.V.E.R absorbs when the
+    // account is erased; recover it first if that ever matters.
+    if cents < 1 {
+        return Ok(true);
+    }
+    // Switched off or held: the money waits here, and the creator has nothing to fix.
+    let off = crate::switches::off(&mut tx, "payouts").await?;
+    if off || held(&mut tx, user).await? {
+        eprintln!(
+            "payout_event=final outcome={}",
+            if off { "switched_off" } else { "held" }
+        );
+        return Ok(false);
+    }
+    let Some(account) = account(&mut tx, user).await? else {
+        // Only the creator can fix this, so they are told, at most once every 7 days. The
+        // statement that claims the 7 days also reads the address.
+        let email: Option<String> = sqlx::query_scalar("UPDATE users SET erasure_payout_notice_at=now() WHERE id=$1 AND (erasure_payout_notice_at IS NULL OR erasure_payout_notice_at<=now()-interval '7 days') RETURNING email::text")
+            .bind(user).fetch_optional(&mut *tx).await?;
+        if let Some(email) = email {
+            let body = format!(
+                "Your S.V.E.R account is scheduled to be erased, and it still has ${}.{:02} in earnings.\n\nWe can't send them until payouts work again on your Stripe Express account. Sign in to Stripe at https://connect.stripe.com/express_login to fix it.\n\nOnce payouts work, we'll pay you and then finish erasing the account.",
+                cents / 100,
+                cents % 100
+            );
+            // jobs returns the crate-level Result, not Res, so its error isn't passed on with `?`.
+            // A notice that can't be queued leaves the transaction uncommitted, and the next
+            // pass tries again.
+            let queued = crate::jobs::queue_address(
+                app,
+                &mut tx,
+                Some(user),
+                &email,
+                "Your S.V.E.R earnings are waiting",
+                &body,
+            )
+            .await
+            .is_ok();
+            if queued {
+                tx.commit().await?;
+                eprintln!("payout_event=final outcome=notice");
+            } else {
+                eprintln!("payout_event=final outcome=notice_retry");
+            }
+        }
+        return Ok(false);
+    };
+    // A declined transfer isn't sent again on every pass: one try a day.
+    let declined: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payout_runs WHERE user_id=$1 AND kind='final' AND status='failed' AND completed_at>now()-interval '24 hours')")
+        .bind(user).fetch_one(&mut *tx).await?;
+    if declined {
+        return Ok(false);
+    }
+    let id = reserve(&mut tx, user, "final", cents, 0).await?;
+    tx.commit().await?;
+    execute(app, &id, user, &account, "final", cents, 0).await?;
+    // Stripe accepted: nothing is owed, and the account can be erased in this pass. An unknown
+    // result left the run pending, so the account waits for `resume`.
+    let mut tx = app.db.begin().await?;
+    ledger::lock(&mut tx, &format!("payout:{user}")).await?;
+    let pending: bool = sqlx::query_scalar(PENDING)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+    Ok(!pending && available(&mut tx, user).await? == 0)
 }
 
 async fn summary_json(app: &App, user: &str) -> Res<Value> {

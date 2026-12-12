@@ -14,6 +14,8 @@ export type War = {
 /** A day, for season dates: seasons end on a day, and the minute they were created means nothing to a reader. */
 export const utcDay = (iso: string) => new Date(iso).toLocaleDateString("en-US", { dateStyle: "medium", timeZone: "UTC" });
 export const utcDate = (iso: string) => new Date(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" }) + " UTC";
+/** Territories the scoreboard can add up to: every genre, plus the King of the Hill bonus once someone holds it (the API counts it as territories). */
+export const inPlay = (war: War) => war.genres.length + (war.skirmish?.hill?.holder ? war.skirmish.hill.bonus : 0);
 export function contest(genre: Genre) {
   const scores = [...genre.scores].sort((a, b) => b.score - a.score);
   const top = scores[0];

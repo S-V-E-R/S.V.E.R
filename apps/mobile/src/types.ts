@@ -115,7 +115,12 @@ export type ChatAuthor = {
   username: string | null;
   display_name: string;
   faction?: string | null;
+  guild?: { slug: string; name: string; tag: string } | null;
 };
+
+/** A line from the channel's linked Twitch, YouTube or Kick chat, or its bot (docs/LINKED_CHAT.md). Never a S.V.E.R account. */
+// `channel`: in a co-stream's shared chat, the member channel the line came in on.
+export type OutsideSender = { platform: string; name: string; role?: string | null; url?: string | null; channel?: string };
 
 export type ChatMessage = {
   id: string;
@@ -124,25 +129,37 @@ export type ChatMessage = {
   created_at: string;
   author: ChatAuthor;
   role?: string | null;
+  /** Live: the author is one of this channel's editors now (the Editor badge). */
+  editor?: boolean;
+  /** Live: the author is one of this channel's VIPs now (the VIP badge). */
+  vip?: boolean;
   /** A Skill's name when the message played one. */
   skill?: string | null;
+  mentions?: string[];
+  /** The quoted message; body and username are null once it was deleted. */
+  reply?: { id: string; username: string | null; body: string | null } | null;
+  /** In a co-stream's shared chat, `channel` names the member channel the sub is to. */
+  sub?: { tier: number; months: number; channel?: string | null } | null;
+  supporter?: { tier: string; months: number; founder: number | null } | null;
+  creator_tier?: number | null;
+  /** Set when the line was sent from a MAGNet Hype lane. */
+  origin?: string | null;
   /** Valor paid as a tribute with the message. */
   tribute?: number | null;
   /** Highlighted with the channel's Engagement Valor. */
   highlighted?: boolean;
+  outside?: OutsideSender | null;
 };
 
-/**
- * GET /api/channels/{username}/chat, and the socket's `snapshot`. A `pin` socket event carries `pinned` again.
- * `followers_only_until` is set only while followers-only chat is on.
- */
-export type ChatRoom = { messages: ChatMessage[]; pinned?: ChatMessage | null; followers_only_until?: string | null; subs_only?: boolean };
+/** The channel's co-stream, as `GET /api/channels/{username}/squad` returns it. */
+export type Squad = { id: string; mode: "SEPARATE" | "MERGED"; ended: boolean; members: { username: string | null; host: boolean }[] };
 
 export type Account = {
   id: string;
   username: string;
   faction: string | null;
   email_verified: boolean;
+  mfa_enabled: boolean;
   deletion_due: string | null;
 };
 

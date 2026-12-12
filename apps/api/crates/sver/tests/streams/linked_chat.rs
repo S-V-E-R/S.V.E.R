@@ -90,6 +90,8 @@ pub async fn exercise(e: &Env) {
             .fetch_one(&e.app.db).await.unwrap()
     };
     let before = counts().await;
+    // Outside chat shows only while the S.V.E.R broadcast is live.
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('lc-live','stream-owner','lc-live',1,'LIVE','s','v','c',now(),now(),now())").await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = sver::router(e.app.clone());
@@ -274,6 +276,11 @@ pub async fn exercise(e: &Env) {
     let mine = e.call("GET", "/api/me/linked-chat", Value::Null).await;
     assert_eq!(mine["accounts"][0]["handle"], "streamer_tw");
     assert_eq!(mine["mutes"][0]["name"], "Name tw-y");
+    // The name is kept with the mute, so it outlives their messages.
+    e.sql("DELETE FROM outside_chat_messages WHERE sender_id='tw-y'")
+        .await;
+    let mine = e.call("GET", "/api/me/linked-chat", Value::Null).await;
+    assert_eq!(mine["mutes"][0]["name"], "Name tw-y");
     assert!(
         !mine.to_string().contains("synthetic-access"),
         "tokens are never returned"
@@ -286,6 +293,18 @@ pub async fn exercise(e: &Env) {
     .await;
     webhook(e, "notification", chat("m6", "tw-y", "back"), true).await;
     assert_eq!(outside(e).await.len(), 1);
+
+    // Nothing shows while the S.V.E.R broadcast is off, even from a subscription Twitch kept.
+    let live: Vec<String> = sqlx::query_scalar("UPDATE broadcasts SET state='STARTING' WHERE owner_id='stream-owner' AND state='LIVE' RETURNING id")
+        .fetch_all(&e.app.db).await.unwrap();
+    assert_eq!(live.len(), 1);
+    webhook(e, "notification", chat("m7a", "tw-v", "offline"), true).await;
+    assert_eq!(outside(e).await.len(), 1, "dropped while offline");
+    sqlx::query("UPDATE broadcasts SET state='LIVE' WHERE id=$1")
+        .bind(&live[0])
+        .execute(&e.app.db)
+        .await
+        .unwrap();
 
     // A ban or timeout on Twitch clears that chatter's messages here too, and /clear clears all.
     webhook(e, "notification", chat("m8", "tw-z", "spam"), true).await;
@@ -309,6 +328,10 @@ pub async fn exercise(e: &Env) {
         .map(|m| m["id"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(left, ["twitch:m6", "twitch:m10"]);
+    // A clear hides everything in the database, however long the stream; only the newest go out
+    // as deletes.
+    e.sql("INSERT INTO outside_chat_messages(id,seq,channel_id,platform,sender_id,sender_name,sender_login,sender_role,body)
+        SELECT 'bulk-'||n,nextval(pg_get_serial_sequence('chat_messages','seq')),'stream-owner','twitch','tw-bulk','Bulk','bulk',NULL,'old' FROM generate_series(1,250) n").await;
     webhook(
         e,
         "notification",
@@ -320,6 +343,9 @@ pub async fn exercise(e: &Env) {
     )
     .await;
     assert!(outside(e).await.is_empty(), "a clear there clears here");
+    let visible: i64 = sqlx::query_scalar("SELECT count(*) FROM outside_chat_messages WHERE channel_id='stream-owner' AND hidden_at IS NULL")
+        .fetch_one(&e.app.db).await.unwrap();
+    assert_eq!(visible, 0);
 
     // Viewers report outside messages to staff; the sender isn't a S.V.E.R account, so staff
     // remove the message (or dismiss) but can't strike anyone for it.
@@ -371,9 +397,17 @@ pub async fn exercise(e: &Env) {
     assert_eq!(status, StatusCode::OK, "{done}");
     assert!(outside(e).await.is_empty(), "staff removal hides it here");
     // The bot's lines are the channel's own, not outside messages.
-    sver::linked_chat::post_system(&e.app, "stream-owner", "bot", "bot", "PYRE", "Welcome")
-        .await
-        .unwrap();
+    sver::linked_chat::post_system(
+        &e.app,
+        "stream-owner",
+        None,
+        "bot",
+        "bot",
+        "PYRE",
+        "Welcome",
+    )
+    .await
+    .unwrap();
     let bot: String =
         sqlx::query_scalar("SELECT id FROM outside_chat_messages WHERE platform='bot'")
             .fetch_one(&e.app.db)
@@ -415,6 +449,33 @@ pub async fn exercise(e: &Env) {
         status["accounts"][0],
         json!({"platform":"twitch","enabled":true,"status":"reconnecting","detail":"Twitch chat disconnected, reconnecting."})
     );
+    // It also reports a link Twitch never confirmed, and a platform S.V.E.R switched off.
+    e.sql("UPDATE linked_chat_accounts SET status='connecting',detail=NULL,status_at=now()-interval '2 minutes' WHERE owner_id='stream-owner'").await;
+    let status = e
+        .call("GET", "/api/me/linked-chat/status", Value::Null)
+        .await;
+    assert_eq!(
+        (
+            &status["accounts"][0]["status"],
+            &status["accounts"][0]["detail"]
+        ),
+        (
+            &json!("reconnecting"),
+            &json!("Twitch hasn't confirmed your chat yet.")
+        )
+    );
+    e.sql("INSERT INTO feature_switches(name,off) VALUES('linked_chat_twitch',true)")
+        .await;
+    let mine = e.call("GET", "/api/me/linked-chat", Value::Null).await;
+    assert_eq!(
+        (
+            &mine["accounts"][0]["status"],
+            &mine["accounts"][0]["detail"]
+        ),
+        (&json!("reconnecting"), &json!("Paused by S.V.E.R for now."))
+    );
+    e.sql("DELETE FROM feature_switches WHERE name='linked_chat_twitch'")
+        .await;
     e.sql("UPDATE linked_chat_accounts SET status='connected',subscriptions=ARRAY['sub-new'] WHERE owner_id='stream-owner'").await;
     webhook(
         e,
@@ -436,6 +497,24 @@ pub async fn exercise(e: &Env) {
     )
     .await;
     assert_eq!(account().await, ("revoked".into(), vec![]));
+    // Chat still arriving, or a verification, doesn't undo it: only linking again does.
+    webhook(
+        e,
+        "notification",
+        chat("m7b", "tw-v", "still flowing"),
+        true,
+    )
+    .await;
+    webhook(
+        e,
+        "webhook_callback_verification",
+        json!({"challenge":"c","subscription":{"condition":{"broadcaster_user_id":"tw-owner"}}}),
+        true,
+    )
+    .await;
+    assert_eq!(account().await.0, "revoked");
+    e.sql("DELETE FROM outside_chat_messages WHERE id='twitch:m7b'")
+        .await;
 
     // Unlinking deletes the tokens; messages for an unlinked account are ignored.
     e.call("DELETE", "/api/me/linked-chat/twitch", Value::Null)
@@ -506,4 +585,167 @@ pub async fn exercise(e: &Env) {
         .await;
     e.sql("DELETE FROM outside_chat_messages").await;
     e.sql("DELETE FROM outside_chat_mutes").await;
+    e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now() WHERE id='lc-live'")
+        .await;
+    co_stream(e).await;
+}
+
+/// A merged co-stream's shared chat shows each member's linked-platform lines from their time in
+/// it, named by their channel and stored once; only that channel's owner, moderators and staff
+/// hide them there, and hides (one line or a clear) leave the shared chat too.
+async fn co_stream(e: &Env) {
+    use super::chat::{call, next_of, person};
+    person(e, "lc-partner", "LcPartner", true).await;
+    let partner_mod = person(e, "lc-pmod", "LcPmod", true).await;
+    person(e, "lc-out", "LcOut", true).await;
+    let outsider_mod = person(e, "lc-omod", "LcOmod", true).await;
+    e.sql("INSERT INTO channel_moderators(channel_id,user_id) VALUES('lc-partner','lc-pmod'),('lc-out','lc-omod')").await;
+    let sealed = sver::security::seal(&e.app, "linked-chat", "synthetic-access").unwrap();
+    sqlx::query("INSERT INTO linked_chat_accounts(owner_id,platform,subject,handle,access_sealed) VALUES('lc-partner','twitch','tw-partner','partner_tw',$1)")
+        .bind(sealed).execute(&e.app.db).await.unwrap();
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('lc-sq-host','stream-owner','lc-sq-host',1,'LIVE','s','v','c',now(),now(),now()),('lc-sq-guest','lc-partner','lc-sq-guest',1,'LIVE','s','v','c2',now(),now(),now())").await;
+    // Said before the partner joined: it stays in their own chat only.
+    e.sql("INSERT INTO outside_chat_messages(id,seq,channel_id,platform,sender_id,sender_name,sender_login,body,created_at) VALUES('twitch:early',nextval(pg_get_serial_sequence('chat_messages','seq')),'lc-partner','twitch','tw-a','A','a','before',now()-interval '1 hour')").await;
+    e.sql("INSERT INTO squads(id,host_id,mode) VALUES('lc-sq','stream-owner','MERGED')")
+        .await;
+    e.sql("INSERT INTO squad_members(squad_id,user_id,broadcast_id) VALUES('lc-sq','stream-owner','lc-sq-host'),('lc-sq','lc-partner','lc-sq-guest')").await;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = sver::router(e.app.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let mut request = format!("ws://{address}/api/chat/ws?squad=lc-sq")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("origin", e.app.config.origin.parse().unwrap());
+    let (mut shared, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let snapshot = next_of(&mut shared, "snapshot").await;
+    assert!(!snapshot.to_string().contains("twitch:early"), "{snapshot}");
+
+    let partner_chat = |id: &str, text: &str| {
+        json!({"subscription":{"type":"channel.chat.message","condition":{"broadcaster_user_id":"tw-partner","user_id":"tw-partner"}},
+        "event":{"broadcaster_user_id":"tw-partner","chatter_user_id":"tw-fan","chatter_user_login":"fan","chatter_user_name":"Fan","message_id":id,"message":{"text":text},"badges":[]}})
+    };
+    webhook(e, "notification", partner_chat("p1", "hi both"), true).await;
+    let live = next_of(&mut shared, "message").await;
+    assert_eq!(
+        (
+            &live["message"]["id"],
+            &live["message"]["outside"]["platform"],
+            &live["message"]["outside"]["channel"]
+        ),
+        (&json!("twitch:p1"), &json!("twitch"), &json!("LcPartner")),
+        "{live}"
+    );
+    let read = e.call("GET", "/api/squads/lc-sq/chat", Value::Null).await;
+    let lines: Vec<&Value> = read["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| !m["outside"].is_null())
+        .collect();
+    assert_eq!(lines.len(), 1, "{read}");
+    assert_eq!(
+        (&lines[0]["id"], &lines[0]["outside"]["channel"]),
+        (&json!("twitch:p1"), &json!("LcPartner"))
+    );
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM outside_chat_messages WHERE channel_id='lc-partner'",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(stored, 2, "stored once, in the partner's channel");
+    // The host's banned words apply to the partner's lines while merged.
+    e.sql("INSERT INTO chat_settings(channel_id,banned_words) VALUES('stream-owner','{lcforbid}') ON CONFLICT(channel_id) DO UPDATE SET banned_words=array_append(chat_settings.banned_words,'lcforbid')").await;
+    webhook(
+        e,
+        "notification",
+        partner_chat("p-bad", "say lcforbid"),
+        true,
+    )
+    .await;
+    webhook(e, "notification", partner_chat("p-ok", "fine"), true).await;
+    assert_eq!(
+        next_of(&mut shared, "message").await["message"]["id"],
+        "twitch:p-ok",
+        "the refused line never shows"
+    );
+    e.sql("UPDATE chat_settings SET banned_words=array_remove(banned_words,'lcforbid') WHERE channel_id='stream-owner'").await;
+    e.sql("DELETE FROM outside_chat_messages WHERE id='twitch:p-ok'")
+        .await;
+    let refused: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM outside_chat_messages WHERE id='twitch:p-bad'")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+    assert_eq!(refused, 0, "nor is it stored");
+
+    // The partner's moderator may hide it; the host and a non-member's moderator may not.
+    let (_, view) = call(
+        e,
+        "GET",
+        "/api/squads/lc-sq/chat/moderation",
+        Some(&partner_mod),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(view["moderates"], json!(["LcPartner"]), "{view}");
+    let hide = "/api/channels/LcPartner/chat/outside/twitch:p1/hide";
+    assert_eq!(
+        call(e, "POST", hide, Some(&outsider_mod), Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _) = e
+        .request("POST", hide, Value::Null, true, true, false)
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the host doesn't moderate the partner's channel"
+    );
+    assert_eq!(
+        call(e, "POST", hide, Some(&partner_mod), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        next_of(&mut shared, "delete").await,
+        json!({"type":"delete","id":"twitch:p1"})
+    );
+    // A clear on the partner's Twitch leaves the shared chat too.
+    webhook(e, "notification", partner_chat("p2", "again"), true).await;
+    assert_eq!(
+        next_of(&mut shared, "message").await["message"]["id"],
+        "twitch:p2"
+    );
+    webhook(e, "notification", json!({"subscription":{"type":"channel.chat.clear","condition":{"broadcaster_user_id":"tw-partner","user_id":"tw-partner"}},"event":{"broadcaster_user_id":"tw-partner"}}), true).await;
+    assert_eq!(
+        next_of(&mut shared, "delete").await,
+        json!({"type":"delete","id":"twitch:p2"})
+    );
+    let read = e.call("GET", "/api/squads/lc-sq/chat", Value::Null).await;
+    assert!(!read.to_string().contains("\"outside\":{"), "{read}");
+
+    drop(shared);
+    server.abort();
+    e.sql("DELETE FROM squads WHERE id='lc-sq'").await;
+    e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now() WHERE id LIKE 'lc-sq-%'")
+        .await;
+    e.sql("DELETE FROM linked_chat_accounts").await;
+    e.sql("DELETE FROM outside_chat_messages").await;
+    e.sql("DELETE FROM channel_moderators WHERE user_id IN ('lc-pmod','lc-omod')")
+        .await;
 }

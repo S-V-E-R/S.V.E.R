@@ -50,6 +50,8 @@ pub struct Stream {
     pub mature: bool,
     /// ISO 639-1 code or "other"; None until the streamer picks one.
     pub language: Option<String>,
+    /// The streamer's tags (docs/CHANNEL_ADDITIONS.md "Stream tags"), lowercase.
+    pub tags: Vec<String>,
     /// Started within 30 minutes of the owner's previous broadcast ending: a restart, not a new
     /// stream, so it doesn't count as "just went live".
     pub restarted: bool,
@@ -65,7 +67,7 @@ pub async fn live_streams(db: &mut PgConnection) -> Res<Vec<Stream>> {
           NOT EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=b.owner_id AND p.id<>b.id AND p.started_at<b.started_at) AS first_stream,
           coalesce((SELECT max(p.ended_at) FROM broadcasts p WHERE p.owner_id=b.owner_id AND p.id<>b.id AND p.started_at<b.started_at)<b.started_at-interval '30 days',false) AS returning,
           (SELECT cs.charity_name FROM charity_streams cs WHERE cs.broadcast_id=b.id AND EXISTS(SELECT 1 FROM charity_links k WHERE k.url=cs.donate_url AND k.status='approved')) AS charity,
-          coalesce(s.mature,false) AS mature, s.language,
+          coalesce(s.mature,false) AS mature, s.language, coalesce(s.tags,'{}') AS tags,
           EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=b.owner_id AND p.id<>b.id AND p.ended_at>b.started_at-interval '30 minutes' AND p.started_at<b.started_at) AS restarted
          FROM broadcasts b JOIN channel_users cu ON cu.id=b.owner_id AND cu.eligible
          LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id
@@ -233,7 +235,7 @@ pub fn card(app: &App, s: &Stream, now: DateTime<Utc>) -> Value {
         "avatar":profiles::avatar_json(app,s.avatar_key.as_deref()),"faction":s.faction,"title":s.title,
         "category":s.category,"category_id":s.category_id,"genre":s.genre,"started_at":s.started_at,"viewers":s.viewers,
         "thumbnail":format!("/api/discovery/thumbnails/{}",s.broadcast_id),"label":label,"charity":s.charity,
-        "fresh":!s.restarted && now-s.started_at<Duration::minutes(FRESH_MINUTES),"mature":s.mature,"language":s.language})
+        "fresh":!s.restarted && now-s.started_at<Duration::minutes(FRESH_MINUTES),"mature":s.mature,"language":s.language,"tags":s.tags})
 }
 
 /// Resolve at image-load time: a lazy card must not point at a still already replaced by capture.
@@ -434,6 +436,8 @@ struct LiveFilter {
     language: Option<String>,
     /// The browser's languages, for "mine" when the viewer hasn't chosen any.
     fallback: Option<String>,
+    /// One stream tag; only streams carrying it.
+    tag: Option<String>,
 }
 /// The viewer's chosen languages ("Languages I watch in") and whether home shows only those.
 async fn viewer_languages(db: &mut PgConnection, viewer: Option<&str>) -> Res<(Vec<String>, bool)> {
@@ -455,7 +459,8 @@ fn codes(list: &str) -> Vec<String> {
         .map(str::to_owned)
         .collect()
 }
-/// GET /api/discovery/live?genre=&category=&faction=: one browse list, in fair rotation.
+/// GET /api/discovery/live?genre=&category=&faction=&language=&tag=: one browse list, in fair
+/// rotation.
 async fn live(
     State(app): State<App>,
     jar: CookieJar,
@@ -488,6 +493,12 @@ async fn live(
     }
     // Nothing to filter by (no languages saved and none sent) means no filter, not an empty list.
     .filter(|l| !l.is_empty());
+    // A tag that can't exist matches nothing rather than being ignored.
+    let tag = filter
+        .tag
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| crate::streams::tag(t).unwrap_or_default());
     let items: Vec<Value> = rotation
         .iter()
         .filter(|s| {
@@ -498,6 +509,7 @@ async fn live(
         .filter(|s| filter.genre.is_none() || s.genre == filter.genre)
         .filter(|s| filter.category.is_none() || s.category_id == filter.category)
         .filter(|s| filter.faction.is_none() || s.faction == filter.faction)
+        .filter(|s| tag.as_ref().is_none_or(|t| s.tags.contains(t)))
         .map(|s| card(&app, s, now))
         .collect();
     let mut db = app.db.acquire().await?;
@@ -548,7 +560,8 @@ fn like(text: &str) -> String {
     out.push('%');
     out
 }
-/// GET /api/search?q=: channels (live first) and categories by name.
+/// GET /api/search?q=: channels (live first) and categories by name, and the tags on live streams
+/// that contain the query (each with how many streams carry it, for the Browse tag filter).
 async fn search(
     State(app): State<App>,
     jar: CookieJar,
@@ -591,9 +604,39 @@ async fn search(
         .fetch_all(&mut *db)
         .await?;
     let beacons = crate::beacons::search(&app, &mut db, viewer.as_ref(), &pattern).await?;
+    let mut unseen = mature.clone();
+    unseen.extend(hidden(&mut db, viewer.as_ref().map(|v| v.id.as_str())).await?);
+    let tags = live_tags(&live_streams(&mut db).await?, &unseen, q);
     Ok(Json(
-        json!({"query":q,"channels":channels,"categories":categories,"beacons":beacons}),
+        json!({"query":q,"channels":channels,"categories":categories,"tags":tags,"beacons":beacons}),
     ))
+}
+
+/// Tags on live streams (streams in `hidden` left out) that contain `query` once folded the way
+/// tags are stored: an exact match first, then by how many streams carry it, then by name; at most 10.
+fn live_tags(live: &[Stream], hidden: &HashSet<String>, query: &str) -> Vec<Value> {
+    let folded = crate::text::unmasked(query).to_lowercase();
+    let query = folded.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for s in live.iter().filter(|s| !hidden.contains(&s.owner_id)) {
+        for t in s.tags.iter().filter(|t| t.contains(&query)) {
+            match counts.iter_mut().find(|(name, _)| *name == t.as_str()) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((t.as_str(), 1)),
+            }
+        }
+    }
+    counts.sort_by(|a, b| {
+        (b.0 == query)
+            .cmp(&(a.0 == query))
+            .then(b.1.cmp(&a.1))
+            .then(a.0.cmp(b.0))
+    });
+    counts.truncate(10);
+    counts
+        .into_iter()
+        .map(|(tag, live)| json!({"tag":tag,"live":live}))
+        .collect()
 }
 
 /// Ordered suggestions while watching `current`: same genre, then same faction, then anything
@@ -652,6 +695,7 @@ async fn suggestions(
         charity: None,
         mature: false,
         language: None,
+        tags: Vec::new(),
         restarted: false,
     };
     // Plays is offered only after every live creator, whatever its genre.
@@ -814,6 +858,7 @@ mod tests {
             charity: None,
             mature: false,
             language: None,
+            tags: Vec::new(),
             restarted: false,
         }
     }

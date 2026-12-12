@@ -4,6 +4,7 @@
 //! `bot`), so they keep their place in history and count toward nothing.
 use crate::{
     App, auth,
+    bot::Event,
     profiles::{self, Fail, Res},
 };
 use axum::{
@@ -38,21 +39,53 @@ pub async fn bot(app: &App, channel: &str) -> Res<(&'static str, &'static str)> 
         .find(|b| b.0 == key)
         .unwrap_or(("volk", "VOLK")))
 }
-/// The bot says `text` in the channel's chat, unless the channel's banned words or link rule
-/// would refuse it.
-pub async fn say(app: &App, channel: &str, text: &str) -> Res<()> {
-    let rules: Option<(Vec<String>, bool)> =
+/// The channel's banned words and link rule, which the bot obeys like everyone else.
+pub(crate) async fn rules(app: &App, channel: &str) -> Res<(Vec<String>, bool)> {
+    Ok(
         sqlx::query_as("SELECT banned_words,block_links FROM chat_settings WHERE channel_id=$1")
             .bind(channel)
             .fetch_optional(&app.db)
-            .await?;
-    if let Some((words, links)) = rules
-        && crate::moderation::check_content(text, &words, links, false).is_err()
-    {
-        return Ok(());
+            .await?
+            .unwrap_or_default(),
+    )
+}
+/// Whether the channel's rules would stop the bot saying `text`.
+pub(crate) fn blocked(rules: &(Vec<String>, bool), text: &str) -> bool {
+    crate::moderation::check_content(text, &rules.0, rules.1, false).is_err()
+}
+/// Refuses a command reply or timed message the bot could never say, instead of saving it.
+async fn sayable(app: &App, channel: &str, field: &'static str, text: &str) -> Res<()> {
+    if blocked(&rules(app, channel).await?, text) {
+        return Err(Fail::field(
+            field,
+            "Your chat's link rule or banned words would stop the bot saying this.",
+        ));
+    }
+    Ok(())
+}
+/// The bot says `text` in the channel's chat, unless the channel's banned words or link rule
+/// would refuse it.
+pub async fn say(app: &App, channel: &str, text: &str) -> Res<()> {
+    say_in(app, channel, None, text).await
+}
+/// `say`, or in a merged co-stream's shared chat (`shared`: the squad and its members, whose
+/// rules all apply) into that room instead of the channel's own.
+pub async fn say_in(
+    app: &App,
+    channel: &str,
+    shared: Option<(&str, &[String])>,
+    text: &str,
+) -> Res<()> {
+    let owners = shared.map_or(vec![channel], |(_, m)| {
+        m.iter().map(String::as_str).collect()
+    });
+    for owner in owners {
+        if blocked(&rules(app, owner).await?, text) {
+            return Ok(());
+        }
     }
     let (key, name) = bot(app, channel).await?;
-    crate::linked_chat::post_system(app, channel, "bot", key, name, text).await
+    crate::linked_chat::post_system(app, channel, shared.map(|s| s.0), "bot", key, name, text).await
 }
 
 /// `{user}`, `{channel}`, `{uptime}`, `{game}` and `{followers}`, filled in.
@@ -85,17 +118,32 @@ async fn fill(app: &App, channel: &str, user: Option<&str>, text: &str) -> Res<S
 }
 
 /// After a chat message is published: a `!name` matching a custom command gets the bot's reply,
-/// within the command's permission and cooldown. Never fails the sender's message.
-pub async fn respond(app: &App, channel: &str, user: &auth::User, body: &str) {
-    if let Err(error) = try_respond(app, channel, user, body).await {
+/// within the command's permission and cooldown. `members` is the chat's channel, or a merged
+/// co-stream's members (host first) with `squad` set: the host's command runs, else the first
+/// member's that has it, and the reply goes into the shared chat. Never fails the sender's message.
+pub async fn respond(
+    app: &App,
+    members: &[String],
+    squad: Option<&str>,
+    user: &auth::User,
+    body: &str,
+) {
+    if let Err(error) = try_respond(app, members, squad, user, body).await {
         eprintln!(
             "commands_event=respond outcome=error status={}",
             error.status.as_u16()
         );
     }
 }
-async fn try_respond(app: &App, channel: &str, user: &auth::User, body: &str) -> Res<()> {
-    if crate::bot::giveaway(app, channel, user, body).await? {
+async fn try_respond(
+    app: &App,
+    members: &[String],
+    squad: Option<&str>,
+    user: &auth::User,
+    body: &str,
+) -> Res<()> {
+    let shared = squad.map(|s| (s, members));
+    if crate::bot::giveaway(app, members, shared, user, body).await? {
         return Ok(());
     }
     let Some(name) = body
@@ -106,16 +154,18 @@ async fn try_respond(app: &App, channel: &str, user: &auth::User, body: &str) ->
     else {
         return Ok(());
     };
-    let command: Option<(String, String, i32)> = sqlx::query_as(
-        "SELECT reply,access,cooldown_seconds FROM chat_commands WHERE channel_id=$1 AND name=$2",
+    let mut found: Vec<(String, String, String, i32)> = sqlx::query_as(
+        "SELECT channel_id,reply,access,cooldown_seconds FROM chat_commands WHERE channel_id=ANY($1) AND name=$2",
     )
-    .bind(channel)
+    .bind(members)
     .bind(&name)
-    .fetch_optional(&app.db)
+    .fetch_all(&app.db)
     .await?;
-    let Some((reply, access, cooldown)) = command else {
+    found.sort_by_key(|c| members.iter().position(|m| *m == c.0));
+    let Some((channel, reply, access, cooldown)) = found.into_iter().next() else {
         return Ok(());
     };
+    let channel = channel.as_str();
     let staff = crate::moderation::role_of(app, channel, user)
         .await?
         .is_some();
@@ -167,12 +217,21 @@ async fn try_respond(app: &App, channel: &str, user: &auth::User, body: &str) ->
         &reply,
     )
     .await?;
-    say(app, channel, &text).await
+    say_in(app, channel, shared, &text).await
 }
 
 /// Every jobs tick: each live channel's due timed message is posted when chat has been active
 /// since its last one (and at least `every_minutes` after the stream started).
 pub async fn tick(app: &App) -> Res<()> {
+    // AutoMod reads only the last hour of strikes; older ones go in batches. A failure here never
+    // holds up the timers.
+    if sqlx::query("DELETE FROM automod_strikes WHERE ctid IN (SELECT ctid FROM automod_strikes WHERE at<now()-interval '1 hour' LIMIT 1000)")
+        .execute(&app.db)
+        .await
+        .is_err()
+    {
+        eprintln!("commands_event=automod_prune outcome=retry");
+    }
     let due: Vec<(String, String)> = sqlx::query_as("UPDATE chat_timers t SET last_sent_at=now() FROM broadcasts b
         WHERE b.owner_id=t.channel_id AND b.state='LIVE' AND t.enabled
           AND greatest(t.last_sent_at, b.started_at) <= now()-make_interval(mins=>t.every_minutes)
@@ -220,21 +279,49 @@ async fn list(State(app): State<App>, Path(name): Path<String>) -> Res<Json<Valu
 // ---- Creator Studio ----
 
 async fn view(app: &App, owner: &str) -> Res<Json<Value>> {
-    let commands: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('name',name,'reply',reply,'access',access,'cooldown_seconds',cooldown_seconds,'uses',uses) FROM chat_commands WHERE channel_id=$1 ORDER BY name")
+    let mut commands: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('name',name,'reply',reply,'access',access,'cooldown_seconds',cooldown_seconds,'uses',uses) FROM chat_commands WHERE channel_id=$1 ORDER BY name")
         .bind(owner).fetch_all(&app.db).await?;
-    let timers: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'body',body,'every_minutes',every_minutes,'enabled',enabled,'last_sent_at',last_sent_at) FROM chat_timers WHERE channel_id=$1 ORDER BY created_at")
+    let mut timers: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'body',body,'every_minutes',every_minutes,'enabled',enabled,'last_sent_at',last_sent_at) FROM chat_timers WHERE channel_id=$1 ORDER BY created_at")
         .bind(owner).fetch_all(&app.db).await?;
-    let chosen: Option<(Option<String>, String, bool, bool)> = sqlx::query_as(
-        "SELECT bot,bot_personality,bot_rivalry,bot_quips FROM chat_settings WHERE channel_id=$1",
+    // Rules change after saving: flag what the bot would now refuse to say.
+    let rules = rules(app, owner).await?;
+    for (item, field) in commands
+        .iter_mut()
+        .map(|c| (c, "reply"))
+        .chain(timers.iter_mut().map(|t| (t, "body")))
+    {
+        item["blocked"] = blocked(&rules, item[field].as_str().unwrap_or_default()).into();
+    }
+    type Chosen = (Option<String>, String, bool, bool, Vec<String>, Value);
+    let chosen: Option<Chosen> = sqlx::query_as(
+        "SELECT bot,bot_personality,bot_rivalry,bot_quips,bot_off,bot_lines FROM chat_settings WHERE channel_id=$1",
     )
     .bind(owner)
     .fetch_optional(&app.db)
     .await?;
-    let (chosen, personality, rivalry, quips) =
-        chosen.unwrap_or((None, "chill".into(), false, false));
+    let (chosen, personality, rivalry, quips, off, lines) =
+        chosen.unwrap_or((None, "chill".into(), false, false, Vec::new(), json!({})));
     let (key, name) = bot(app, owner).await?;
+    // Each event: whether it's on, the streamer's own line, and the bot's lines as examples.
+    let events: Vec<Value> = crate::bot::EVENTS
+        .iter()
+        .zip([
+            Event::Follow,
+            Event::Sub,
+            Event::Raid,
+            Event::Timeout,
+            Event::Surge,
+            Event::Milestone,
+        ])
+        .map(|(kind, event)| {
+            let own = lines[kind].as_str();
+            json!({"kind": kind, "on": !off.iter().any(|o| o == kind), "line": own,
+                "blocked": own.is_some_and(|l| blocked(&rules, l)),
+                "defaults": crate::bot::lines(key, &personality, event)})
+        })
+        .collect();
     Ok(Json(
-        json!({"commands": commands, "timers": timers, "bot": {"key": key, "name": name, "chosen": chosen, "personality": personality, "rivalry": rivalry, "quips": quips}, "max_timers": MAX_TIMERS, "automod": crate::bot::settings(app, owner).await?}),
+        json!({"commands": commands, "timers": timers, "bot": {"key": key, "name": name, "chosen": chosen, "personality": personality, "rivalry": rivalry, "quips": quips, "events": events}, "max_timers": MAX_TIMERS, "automod": crate::bot::settings(app, owner).await?}),
     ))
 }
 /// GET /api/me/commands
@@ -253,6 +340,11 @@ pub struct BotSettings {
     /// Occasional quips while live (off by default).
     #[serde(default)]
     quips: bool,
+    /// The events the bot stays quiet about (`bot::EVENTS`); left out keeps the saved ones.
+    off: Option<Vec<String>>,
+    /// The streamer's own line per event, `{user}` and `{count}` filled in; blank uses the bot's.
+    /// Left out keeps the saved ones.
+    lines: Option<std::collections::HashMap<String, String>>,
 }
 /// PUT /api/me/commands/bot: which bot speaks, and its personality.
 async fn set_bot(
@@ -269,8 +361,32 @@ async fn set_bot(
     {
         return Err(Fail::bad("Choose a bot and a personality."));
     }
-    sqlx::query("INSERT INTO chat_settings(channel_id,bot,bot_personality,bot_rivalry,bot_quips) VALUES($1,$2,$3,$4,$5) ON CONFLICT(channel_id) DO UPDATE SET bot=EXCLUDED.bot,bot_personality=EXCLUDED.bot_personality,bot_rivalry=EXCLUDED.bot_rivalry,bot_quips=EXCLUDED.bot_quips")
-        .bind(&user.id).bind(&input.bot).bind(&input.personality).bind(input.rivalry).bind(input.quips).execute(&app.db).await?;
+    let known = |e: &String| crate::bot::EVENTS.contains(&e.as_str());
+    if let Some(off) = &input.off
+        && !off.iter().all(known)
+    {
+        return Err(Fail::field("off", "Choose events the bot announces."));
+    }
+    let mut lines = serde_json::Map::new();
+    for (kind, text) in input.lines.iter().flatten() {
+        if !known(kind) {
+            return Err(Fail::field("lines", "Choose events the bot announces."));
+        }
+        let text = crate::text::clean(text, "lines", false)?;
+        if text.is_empty() {
+            continue;
+        }
+        if text.chars().count() > 200 {
+            return Err(Fail::field("lines", "Keep each line to 200 characters."));
+        }
+        sayable(&app, &user.id, "lines", &text).await?;
+        lines.insert(kind.clone(), json!(text));
+    }
+    let lines = input.lines.is_some().then_some(Value::Object(lines));
+    sqlx::query("INSERT INTO chat_settings(channel_id,bot,bot_personality,bot_rivalry,bot_quips,bot_off,bot_lines) VALUES($1,$2,$3,$4,$5,coalesce($6,'{}'),coalesce($7,'{}'))
+        ON CONFLICT(channel_id) DO UPDATE SET bot=EXCLUDED.bot,bot_personality=EXCLUDED.bot_personality,bot_rivalry=EXCLUDED.bot_rivalry,bot_quips=EXCLUDED.bot_quips,
+            bot_off=coalesce($6,chat_settings.bot_off),bot_lines=coalesce($7,chat_settings.bot_lines)")
+        .bind(&user.id).bind(&input.bot).bind(&input.personality).bind(input.rivalry).bind(input.quips).bind(&input.off).bind(&lines).execute(&app.db).await?;
     view(&app, &user.id).await
 }
 #[derive(Deserialize)]
@@ -337,6 +453,7 @@ pub async fn store(
             "Choose who can use it and a cooldown of 0–3600 seconds.",
         ));
     }
+    sayable(app, owner, "reply", reply).await?;
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM chat_commands WHERE channel_id=$1 AND name<>$2")
             .bind(owner)
@@ -407,6 +524,7 @@ async fn add_timer(
     if count >= MAX_TIMERS {
         return Err(Fail::bad("A channel can have up to 5 timed messages."));
     }
+    sayable(&app, &user.id, "body", body).await?;
     sqlx::query("INSERT INTO chat_timers(id,channel_id,body,every_minutes) VALUES($1,$2,$3,$4)")
         .bind(profiles::new_id())
         .bind(&user.id)
@@ -425,6 +543,9 @@ async fn change_timer(
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     check_timer(&input)?;
+    if let Some(body) = &input.body {
+        sayable(&app, &user.id, "body", body).await?;
+    }
     sqlx::query("UPDATE chat_timers SET body=coalesce($3,body),every_minutes=coalesce($4,every_minutes),enabled=coalesce($5,enabled) WHERE id=$1 AND channel_id=$2")
         .bind(&id).bind(&user.id).bind(input.body.as_deref().map(str::trim)).bind(input.every_minutes).bind(input.enabled)
         .execute(&app.db).await?;
@@ -458,7 +579,8 @@ async fn starter(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         "Welcome to the {channel} chat! Be kind, keep it on topic, and have fun. Follow so you know when we're live.".to_string(),
         30,
     )];
-    if !links.is_empty() {
+    // With links blocked the bot could never post the links timer.
+    if !links.is_empty() && !rules(&app, &user.id).await?.1 {
         starters.push((
             format!("Find {{channel}} elsewhere: {}", links.join(" · ")),
             45,
