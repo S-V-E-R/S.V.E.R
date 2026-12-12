@@ -120,6 +120,16 @@ Each step is its own PR and release.
 6. **Moderation**: automod, escalation, manual moderation, anti-raid, new-account filter, ban trap, safety, tickets, mod log.
 7. **Switch-over**: stop the legacy bot, run the final import, start the Gateway on the home server, check every feature live, then retire the legacy backend and archive its database read-only.
 
+## As built (step 7)
+
+Switched over on October 21, 2026:
+
+- The legacy bot was stopped and its final database frozen and archived read-only. The final import was rehearsed in a rolled-back transaction after a verified database backup, then applied: members and their XP, the 22-rank ladder, quests and progress, achievements, warnings, stream accounts and sessions, streamer profiles, spotlights, onboarding state, birthdays, managed threads and free games already posted.
+- The Gateway runs inside the API (`DISCORD_GATEWAY=1`): connected, the home server in its guilds, commands registered, events flowing.
+- The GitHub changelog and WoW/Chromely webhooks moved to the rebuild's `/api/integrations/*`, with their secrets in the private environment. The legacy bot's old address forwards only those two webhooks and returns 410 for everything else.
+- The legacy backend was retired: its database and cache were dumped, verified and archived read-only, and its services stopped.
+- Not yet recorded as observed live: the "Done when" checks below, which need a staff member in Discord.
+
 ## Done when
 
 On the home server, for one test member and the real community: XP and ranks match the imported totals and promote with the right faction role; a linked member gets their level, faction and supporter roles and their Discord rank shows on S.V.E.R; Discord chat in a mapped channel adds capped influence for a verified linked member and none for others; a S.V.E.R and a Twitch go-live each post and clear; a free game, a birthday and a welcome post; an automod hit, an escalation approval, a ticket and a raid lockdown work end to end; and the legacy bot and backend are stopped with nothing lost.
