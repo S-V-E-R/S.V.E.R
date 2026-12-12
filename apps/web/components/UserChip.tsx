@@ -6,6 +6,7 @@ import { send } from "../lib/client-api";
 import { CREATOR_TIERS, joined, platformNames, subBadge, type Chip, type Sizes } from "../lib/types";
 import { Crest } from "./FactionIdentity";
 import { Avatar } from "./Avatar";
+import { useDialogFocus } from "../lib/dialog-focus";
 
 type Card = { username: string; display_name: string; avatar: Sizes; bio: string; follower_count: number; joined_at: string; faction?: Chip["faction"]; viewer: { signed_in: boolean; is_self: boolean; following: boolean; blocked: boolean; can_message?: boolean }; live: boolean; level?: number; title?: string; frame?: number; showcase?: { key: string; name: string }[]; also_known_as?: { platform: string; handle: string; url: string | null }[]; supporter?: SupporterMarks; creator_tier?: number | null; staff?: boolean; in_channel?: InChannel | null };
 /** The person's role in the channel whose chat opened the card. Broadcaster is the owner only. */
@@ -23,6 +24,8 @@ export function PlayerCardButton({ username, channel, className, title, data, ch
   const [error, setError] = useState("");
   const [place, setPlace] = useState<CSSProperties>({});
   const root = useRef<HTMLSpanElement>(null);
+  const panel = useRef<HTMLSpanElement>(null);
+  useDialogFocus(panel, open, () => setOpen(false));
   useEffect(() => {
     if (!open) return;
     const close = (event: Event) => {
@@ -62,7 +65,7 @@ export function PlayerCardButton({ username, channel, className, title, data, ch
   const attributes = Object.fromEntries(Object.entries(data ?? {}).filter(([, v]) => v !== undefined).map(([k, v]) => [`data-${k}`, v]));
   return <span className="chip" ref={root}>
     <button type="button" className={className ?? "chip-button"} title={title} aria-expanded={open} aria-haspopup="dialog" onClick={toggle} {...attributes}>{children}</button>
-    {open && <span className="user-card panel frame" style={place} role="dialog" aria-label={`@${username}`}>
+    {open && <span ref={panel} tabIndex={-1} className="user-card panel frame" style={place} role="dialog" aria-label={`@${username}`}>
       {error ? <span className="muted">{error}</span> : !card ? <span className="muted">Loading…</span> : <>
         <span className="card-head">
           <Avatar sizes={card.avatar} name={card.display_name} size={64} />
