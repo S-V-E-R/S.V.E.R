@@ -19,6 +19,7 @@ The server sets `data-theme` on `<html>` from the signed-in user's faction: `myr
 | `--accent-dark` | `#5A606C` | `#8A4A06` | `#4B2A9A` | `#7E5F14` | Bevel shadow, progress start |
 | `--accent-deep` | `#12151C` | `#2A1604` | `#1C1038` | `#0A1A3C` | Top-of-page tint behind the content |
 | `--line` | accent at 32% opacity | | | | Panel borders, rules |
+| `--field-line` | accent at 65% opacity | | | | Form field and search box borders (at least 3:1 against the page, WCAG 1.4.11) |
 | `--tint` | accent at 7% opacity | | | | Panel fill tint |
 
 Shared tokens, the same in every theme:
@@ -66,7 +67,7 @@ Load fonts with `next/font/google` so they're self-hosted and subset. No `@impor
 
 **Section heading.** Cinzel 800, `--accent-light`, followed by a small `--accent` diamond (8 px square rotated 45°), a short `--ink-dim` description, and a 1 px `--line` rule filling the rest of the row, with a "View all" link at the end in Barlow Condensed.
 
-**Primary button (beveled).** Background `linear-gradient(180deg, var(--accent-light) 0%, var(--accent) 45%, var(--accent-dark) 100%)`, 1 px `--accent-light` border, `box-shadow: inset 0 1px 0 rgba(255,255,255,.4), inset 0 -2px 0 rgba(0,0,0,.35)`, text `#0A0A0C` in Cinzel. Minimum 44 px tall.
+**Primary button (beveled).** Background `linear-gradient(180deg, var(--accent-light) 0%, var(--accent) 45%, var(--accent) 72%, var(--accent-dark) 100%)`, so the label always sits on plain accent (at least 6.9:1), 1 px `--accent-light` border, `box-shadow: inset 0 1px 0 rgba(255,255,255,.4), inset 0 -2px 0 rgba(0,0,0,.35)`, text `#0A0A0C` in Cinzel. Minimum 44 px tall.
 
 **Outline button.** Transparent dark fill (`rgba(0,0,0,.35)`), 1 px `--accent` border, `--accent-light` Cinzel text. Pressed or selected state fills with `--accent`.
 
@@ -81,6 +82,8 @@ Load fonts with `next/font/google` so they're self-hosted and subset. No `@impor
 **Progress bar.** Dark track, fill `linear-gradient(90deg, var(--accent-dark), var(--accent))`, no glow.
 
 **Motion.** CSS transitions everywhere, honoring reduced motion. Two signature moments, the welcome ceremony and the season reveal, use Motion (MIT) loaded only on those screens ([MOTION.md](MOTION.md)). No Three.js or canvas effects: the video player owns the GPU.
+
+**Charts.** Inline SVG or CSS from the shared chart components, theme tokens only, no chart library and no canvas. One `--accent` series; `--ink-dim` for a secondary or previous series; a part of a whole (the discovery share of watch hours) is hatched in the same color. Every chart has an `aria-label` that sums it up in words and a "Show as a table" fallback. Motion only through CSS transitions, off under reduced motion.
 
 **Icons.** Inline SVG strokes (`currentColor`), about 18 px. No emoji and no Unicode symbol glyphs (◈ ✦ ⌁) as icons.
 
@@ -104,7 +107,7 @@ Every page uses the same shell (top bar, sidebar, main column) unless noted. Uti
 
 **Landing (home, signed out).** The homepage above, with the signed-out variations: theme `neutral`, sidebar shows "Picked for you", and the front-line banner shows the season standing (a three-part bar), the three crests and an "Enlist" button. Clicking a crest goes to sign-up with that faction preselected. No separate marketing page: the first thing a visitor sees is live streams.
 
-**Sign up, log in, verify, reset, 2FA, OAuth sign-up.** One centered framed panel, 440 px wide, Cinzel title, no sidebar; the top bar shows only the logo and a "Log in" or "Enlist" link. Sign-up is five steps shown as hex-numbered markers (Account, Your side, Profile, Follow, Ready; the onboarding wizard at `/welcome` runs steps 2 to 5). Step 1: provider buttons (Google, Twitch, Discord) as full-width outline buttons, then email, username (with the "sver.tv/username" preview), password (10+ characters), date of birth (13+, never shown) and the Turnstile check. Step 2, "Choose your side", widens to about 1000 px: three crest cards side by side, each with the faction name, epithet, creed and belief; the chosen faction's story appears below them (lore, who belongs, what it rejects, home turf, values). The button reads "Enlist in Myria", and the one-free-switch-in-7-days rule is stated under the cards. It can't be skipped. After enlisting, "Welcome to Myria": crest, title and creed, lore, and what changes now (colors, crest, the factions page, the switch rule). Only real, built benefits are listed. Step 3, Profile: avatar, display name and bio, skippable. Step 4, Follow: up to 8 channels, live first, then the viewer's faction, never ranked by counts, skippable. Step 5, Ready: faction and follow chips, the confirm-email message when unconfirmed (browse and watch now; chat and going live unlock after confirming), quick links, and "Enter S.V.E.R". Log in errors appear as a framed notice with a `--live` left bar and the remaining attempts.
+**Sign up, log in, verify, reset, 2FA, OAuth sign-up.** One centered framed panel, 440 px wide, Cinzel title, no sidebar; the top bar shows only the logo and a "Log in" or "Enlist" link. Sign-up is five steps shown as hex-numbered markers (Account, Your side, Profile, Follow, Ready; the onboarding wizard at `/welcome` runs steps 2 to 5). Step 1: provider buttons (Google, Twitch, Discord) as full-width outline buttons, then email, username (with the "sver.tv/username" preview), password (10+ characters), date of birth (13+, never shown) and the Turnstile check. After an email sign-up the same panel becomes "Check your email": the address the link went to, that the link works for 24 hours, a "Continue to your side" button and an outline "Resend email" button; provider sign-ups skip it. Step 2, "Choose your side", widens to about 1000 px: three crest cards side by side, each with the faction name, epithet, creed and belief; the chosen faction's story appears below them (lore, who belongs, what it rejects, home turf, values). The button reads "Enlist in Myria", and the one-free-switch-in-7-days rule is stated under the cards. It can't be skipped. After enlisting, "Welcome to Myria": crest, title and creed, lore, and what changes now (colors, crest, the factions page, the switch rule). Only real, built benefits are listed. Step 3, Profile: avatar, display name and bio, skippable. Step 4, Follow: up to 8 channels, live first, then the viewer's faction, never ranked by counts, skippable. Step 5, Ready: faction and follow chips, the confirm-email message when unconfirmed (browse and watch now; chat and going live unlock after confirming), quick links, and "Enter S.V.E.R". Log in errors appear as a framed notice with a `--live` left bar and the remaining attempts.
 
 **Channel page (`/username`).**
 - Header: a wide banner (16:5) inside a framed panel; avatar (96 px) overlapping its bottom-left edge with the owner's crest beside it; display name in Cinzel, `@username` beneath, faction tag, mood/status line, social links, and Follow (primary) on the right with the follower count.
@@ -122,7 +125,7 @@ Every page uses the same shell (top bar, sidebar, main column) unless noted. Uti
 
 **Following.** Live channels first as stream cards, then offline channels as a compact list (crest, name, last live).
 
-**Settings, account, Creator Studio.** Two columns: a section list on the left in a framed panel, forms on the right. Inputs: dark fill, 1 px `--line` border, `--accent` border on focus, labels in Barlow Condensed above the field. Destructive actions (delete account, regenerate stream key) use an outline button in `--live` and a confirm step. Studio shows the stream key behind 2FA, the recommended OBS settings, and warnings (bitrate too high, B-frames on) as framed notices with a `--live` left bar.
+**Settings, account, Creator Studio.** Two columns: a section list on the left in a framed panel, forms on the right. Inputs: dark fill, 1 px `--field-line` border, a 2 px `--accent` outline on focus, labels in Barlow Condensed above the field. Destructive actions (delete account, regenerate stream key) use an outline button in `--live` and a confirm step. Studio shows the stream key behind 2FA, the recommended OBS settings, and warnings (bitrate too high, B-frames on) as framed notices with a `--live` left bar.
 
 **Faction hub (`/factions/{faction}`).** The one place a crest is shown large (up to 160 px). Header with crest, name, epithet and creed in that faction's theme regardless of the viewer's; season standing; contribution leaderboard as player cards (rank, crest, name, influence); live streams from the faction; territories it holds.
 

@@ -3,12 +3,13 @@ import { useCallback, useState } from "react";
 import { send, useLoad } from "../lib/client-api";
 import { LANGUAGES } from "../lib/languages";
 import { GamePicker } from "./GamePicker";
+import { TagsField } from "./TagsField";
 
-type Info = { title: string; category_id: string | null; revision: number; mature: boolean; language: string | null };
+type Info = { title: string; category_id: string | null; revision: number; mature: boolean; language: string | null; tags?: string[] };
 
 /**
  * "Edit stream info" on the watch page for the channel's editors (docs/CHANNEL_ADDITIONS.md
- * "Channel editors"): title, category, language, and switching the Mature label on. Hidden for
+ * "Channel editors"): title, category, language, tags, and switching the Mature label on. Hidden for
  * everyone else (the API answers 404).
  */
 export function EditStreamInfo({ username }: { username: string }) {
@@ -40,6 +41,7 @@ export function EditStreamInfo({ username }: { username: string }) {
       <label className="field narrow"><span>Language</span><select value={info.language ?? "other"} onChange={e => setInfo({ ...info, language: e.target.value })}>
         {LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
       </select></label>
+      <TagsField key={info.revision} value={info.tags ?? []} disabled={busy} onChange={tags => setInfo({ ...info, tags })} />
       <label className="checkbox"><input type="checkbox" checked={info.mature} disabled={info.mature} onChange={e => setInfo({ ...info, mature: e.target.checked })} /> Mature{info.mature && " (only the streamer can turn this off)"}</label>
       <button className="small" disabled={busy}>Save</button>
       {note && <p role="status" className="form-message">{note}</p>}

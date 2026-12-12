@@ -1,8 +1,7 @@
 "use client";
-/* eslint-disable @next/next/no-img-element -- already-sized, immutable media bucket variants */
 import { useRef, useState } from "react";
 import { Crest } from "./Crest";
-import type { ChannelEmote } from "./Emote";
+import { EmoteImage, type ChannelEmote } from "./Emote";
 import { factionOf } from "../lib/factions";
 
 const CARD_WIDTH = 220;
@@ -25,7 +24,7 @@ export function SignatureEmote({ emote, owner, focusable = true }: { emote: Chan
     setAt({ left: Math.max(8, Math.min(r.left, window.innerWidth - CARD_WIDTH - 8)), top: below ? r.bottom + 6 : r.top - 6, below });
   };
   return <span ref={ref} className="signature-emote" tabIndex={focusable ? 0 : undefined} onMouseEnter={show} onMouseLeave={() => setAt(null)} onFocus={show} onBlur={() => setAt(null)}>
-    <img className="chat-emote" src={emote.image[28]} srcSet={`${emote.image["56"]} 2x, ${emote.image["112"]} 4x`} width={28} height={28} alt={label} loading="lazy" />
+    <EmoteImage emote={emote} alt={label} />
     {at && <span className="signature-card" data-below={at.below || undefined} style={{ left: at.left, top: at.top, maxWidth: CARD_WIDTH }} aria-hidden="true">
       <Crest faction={emote.faction ?? null} initial={owner.slice(0, 1).toUpperCase()} size={24} />
       <span><strong>{emote.code.split("/")[1]}</strong><span className="muted">@{owner}&apos;s signature</span></span>

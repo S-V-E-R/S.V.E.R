@@ -426,7 +426,7 @@ async fn send(
     let (unread, muted): (i64, bool) = sqlx::query_as("SELECT (SELECT count(*) FROM dm_messages m WHERE m.conversation_id=$1 AND m.sender_id<>$2 AND m.deleted_at IS NULL AND m.seq>greatest(s.read_seq,s.cleared_seq)),s.muted FROM dm_state s WHERE s.conversation_id=$1 AND s.user_id=$2")
         .bind(&id).bind(&other.id).fetch_one(&mut *tx).await?;
     if unread == 1 && !muted {
-        crate::alerts::community(&mut tx, &other.id, &me.id, "dm", &id, None,
+        crate::alerts::community(&mut tx, &other.id, Some(&me.id), "dm", &id, None,
             &json!({"title": "New message", "body": format!("{} sent you a message.", me.username), "url": format!("/messages?with={}", me.username), "seq": row.1})).await?;
     }
     // Sending reads everything before it.

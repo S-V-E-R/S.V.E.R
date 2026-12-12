@@ -411,6 +411,38 @@ fn identity(mock: &Mock, code: &str, subject: &str, email: &str, verified: bool)
     mock.profiles.lock().unwrap().insert(code.into(),json!({"id":subject,"sub":subject,"email":email,"verified":verified,"email_verified":verified}));
 }
 
+/// Production refuses to start without TRUSTED_PROXY_IP: behind the same-host proxy every client
+/// would otherwise share one per-IP rate-limit bucket.
+#[test]
+fn production_requires_trusted_proxy() {
+    let run = |proxy: Option<&str>| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_sver"));
+        cmd.env_clear()
+            .env("APP_ENV", "production")
+            .env("APP_ORIGIN", "https://example.test")
+            .env("ENCRYPTION_KEY", format!("{}=", "A".repeat(43)))
+            .env("TURNSTILE_SITE_KEY", "synthetic-site-key")
+            .env("TURNSTILE_SECRET", "synthetic-secret")
+            .env("RESEND_API_KEY", "re_synthetic")
+            .env("MAIL_FROM", "mail@example.test");
+        if let Some(root) = std::env::var_os("SYSTEMROOT") {
+            cmd.env("SYSTEMROOT", root);
+        }
+        if let Some(proxy) = proxy {
+            cmd.env("TRUSTED_PROXY_IP", proxy);
+        }
+        let out = cmd.output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    let (ok, stderr) = run(None);
+    assert!(!ok && stderr.contains("TRUSTED_PROXY_IP"), "{stderr}");
+    let (_, stderr) = run(Some("127.0.0.1"));
+    assert!(!stderr.contains("TRUSTED_PROXY_IP"), "{stderr}");
+}
+
 #[tokio::test]
 async fn login_lifecycle_and_security_boundaries() {
     let database_url = std::env::var("DATABASE_URL")
@@ -672,6 +704,45 @@ async fn exercise_mail(mut app: App, mock: Mock) {
         .await
         .unwrap();
     assert_eq!(remaining, 0);
+    // Notices the provider keeps refusing (anonymous receipts retry for 7 days) must not hold up a
+    // fresh reset link: a pass takes at most 20 rows, and untried mail goes first.
+    let mut tx = app.db.begin().await.unwrap();
+    for i in 0..20 {
+        sver::jobs::queue_address(
+            &app,
+            &mut tx,
+            None,
+            &format!("x{i}@[127.0.0.1]"),
+            "Copyright notice received",
+            "receipt",
+        )
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE mail_jobs SET attempts=3,available_at=now()-interval '1 minute'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sver::jobs::queue_email(&app, &mut tx, &user, "reset")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    *mock.mail_fails.lock().unwrap() = true;
+    sver::jobs::tick(&app).await.unwrap();
+    let reset_attempts: i32 =
+        sqlx::query_scalar("SELECT attempts FROM mail_jobs WHERE NOT retry_until_expiry")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        reset_attempts, 1,
+        "a fresh reset email is tried before notices that keep failing"
+    );
+    sqlx::query("DELETE FROM mail_jobs")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    *mock.mail_fails.lock().unwrap() = false;
     println!(
         "Passed: mail encryption, disabled delivery, retry scheduling, idempotency, success cleanup, retry caps and expiry."
     );
@@ -985,6 +1056,20 @@ async fn exercise(app: App, mock: Mock) {
         a.ok("GET", "/api/auth/me", Value::Null).await["recovery_codes_remaining"],
         8
     );
+    // A recovery code typed with spaces, in lower case, still works.
+    b.ok("POST", "/api/auth/logout", json!({})).await;
+    b.login("first@example.invalid", password).await;
+    let spaced = recovery[9]
+        .as_str()
+        .unwrap()
+        .replace('-', " ")
+        .to_lowercase();
+    b.ok(
+        "POST",
+        "/api/auth/mfa/login",
+        json!({ "code": format!(" {spaced} ") }),
+    )
+    .await;
 
     let mut recovery_client = Browser::new(router.clone(), 3);
     recovery_client
@@ -1343,6 +1428,35 @@ async fn exercise(app: App, mock: Mock) {
             browser
                 .ok("POST", "/api/auth/email/verify", json!({"token":token}))
                 .await;
+            // Clicking the verify link proves who owns the address, not that they added this
+            // provider: the owner's later reset still removes a provider attached before then.
+            browser
+                .ok(
+                    "POST",
+                    "/api/auth/password/forgot",
+                    json!({"email":email,"turnstile_token":"recovery-ok"}),
+                )
+                .await;
+            let reset = mail_token(&app, &email, "reset").await;
+            browser
+                .ok(
+                    "POST",
+                    "/api/auth/password/reset",
+                    json!({"token":reset,"password":"Synthetic-only:owner recovery 5520!"}),
+                )
+                .await;
+            let kept: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM identities WHERE provider=$1 AND subject=$2)",
+            )
+            .bind(*p)
+            .bind(&subject)
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+            assert!(
+                !kept,
+                "{p}: a provider attached while unverified survived verify-then-reset"
+            );
         }
     }
     assert!(
@@ -1650,18 +1764,62 @@ async fn exercise(app: App, mock: Mock) {
             .0,
         StatusCode::FORBIDDEN
     );
-    a.ok("POST", "/api/auth/account/delete", json!({})).await;
+    a.ok(
+        "POST",
+        "/api/me/push/expo",
+        json!({"token":"ExponentPushToken[deletion000000000001]"}),
+    )
+    .await;
+    let delete_reply = a.ok("POST", "/api/auth/account/delete", json!({})).await;
+    assert!(delete_reply["deletion_due"].is_string());
+    // A phone can't unregister once its session is gone, so scheduling drops it.
+    let phones: i64 = sqlx::query_scalar("SELECT count(*) FROM expo_devices WHERE user_id=$1")
+        .bind(&user_id)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(phones, 0);
+    // Mail queued for this account, unsealed.
+    let deletion_mails = || async {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT payload FROM mail_jobs WHERE user_id=$1 ORDER BY created_at DESC",
+        )
+        .bind(&user_id)
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+        rows.iter()
+            .map(|r| sec::unseal(&app, "mail", r).unwrap())
+            .map(|m| serde_json::from_str::<Value>(&m).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let queued_mails = deletion_mails().await;
+    let scheduled_mail = queued_mails
+        .iter()
+        .find(|m| m["subject"] == "Your S.V.E.R account is scheduled for deletion")
+        .unwrap();
+    let scheduled_text = scheduled_mail["text"].as_str().unwrap();
+    assert!(scheduled_text.contains("Keep my account"));
     assert_eq!(
         a.call("GET", "/api/auth/me", Value::Null).await.0,
         StatusCode::UNAUTHORIZED
     );
     a.login("first@example.invalid", new_password).await;
-    assert!(a.ok("GET", "/api/auth/me", Value::Null).await["deletion_due"].is_string());
+    // The date the deletion reply gave is the one the grace period shows.
+    assert_eq!(
+        a.ok("GET", "/api/auth/me", Value::Null).await["deletion_due"],
+        delete_reply["deletion_due"]
+    );
     assert_eq!(
         a.call("GET", "/api/auth/sessions", Value::Null).await.0,
         StatusCode::FORBIDDEN
     );
     a.ok("POST", "/api/auth/account/restore", json!({})).await;
+    let queued_mails = deletion_mails().await;
+    let cancelled = queued_mails
+        .iter()
+        .any(|m| m["subject"] == "Your S.V.E.R account will not be deleted");
+    assert!(cancelled);
     assert!(a.ok("GET", "/api/auth/me", Value::Null).await["deletion_due"].is_null());
     exercise_account_changes(&app, &mut a, &router, new_password).await;
     assert_eq!(

@@ -14,17 +14,17 @@ Beacons are short vertical videos that lead people to creators and their live st
 
 ## Sources
 
-- **From a clip:** the creator picks one of their channel's approved clips ([VODS_CLIPS.md](VODS_CLIPS.md)), then drags a 9:16 crop window over it. The crop they last used is remembered. A clip from a VOD or Highlight works the same way. The Beacon links back to its clip and broadcast.
-- **Automatically from approved clips** (October 25, 2026; migration 0148): with "Make Beacons from clips I approve" on in Creator Studio → Videos & clips (off by default), each clip the streamer approves there, including automatic suggestions, is posted as a Beacon in their last crop, or a centered 9:16 window the first time. It applies the same rules as posting by hand (has streamed, not restricted or copyright-restricted, the daily limit, one Beacon per clip) and is skipped quietly when one fails; the approval always stands. With it off, an approval offers "Make a Beacon", which opens the crop tool on that clip.
+- **From a clip:** the creator picks one of their channel's approved clips ([VODS_CLIPS.md](VODS_CLIPS.md)), then drags a 9:16 crop window over it. The crop they last used is remembered. A clip from a VOD or Highlight works the same way. The Beacon links back to its clip and broadcast. Only a public clip can be used, and the Beacon is shown to other people only while its clip stays public; the creator still sees it in Creator Studio, marked as hidden.
+- **Automatically from approved clips** (October 25, 2026; migration 0148): with "Make Beacons from clips I approve" on in Creator Studio → Videos & clips (off by default), each clip the streamer approves there, including automatic suggestions, is posted as a Beacon in their last crop, or a centered 9:16 window the first time. It applies the same rules as posting by hand (has streamed, the clip is public, not restricted or copyright-restricted, the daily limit, one Beacon per clip) and is skipped quietly when one fails; the approval always stands. With it off, an approval offers "Make a Beacon", which opens the crop tool on that clip.
 - **Upload:** MP4, MOV or WebM, up to 200 MB, 5–60 seconds.
   - The upload goes straight to private storage through a signed upload URL, then the creator marks it complete.
   - The server probes the file itself. File type, length and size come from the probe, never from the browser, and anything that isn't a real video in an allowed format is rejected.
 - **Title:** up to 120 characters, and goes through automod.
 - **Category:** chosen from the same list as streams. A Beacon from a clip inherits the clip's category.
 
-## Processing (the one re-encode)
+## Processing (a re-encode)
 
-- Beacons are S.V.E.R's only re-encode ([AGENTS.md](../AGENTS.md)). It's cheap at 60 seconds or less.
+- Beacons and advertiser videos ([ADVERTISERS.md](ADVERTISERS.md)) are S.V.E.R's only re-encodes; streams, recordings and clips are transmuxed. A Beacon is cheap to encode at 60 seconds or less.
 - **One job per Beacon** in the Postgres job queue, with a processing lease, so it runs exactly once and recovers after a crash.
 - **Output:** 9:16 H.264 and AAC MP4s at 1080×1920 and 720×1280, each set up for fast playback start, plus a thumbnail.
   - If the source isn't 9:16, it's framed by the creator's crop.
@@ -127,6 +127,17 @@ Built October 10, 2026 by Joe's decision (`beacons/comments.rs`, migration 0097)
 - The author or the Beacon's owner deletes a comment. Anyone signed in can report one (`beacon_comment`); staff removal hides it and an overturned decision restores it, as for wall replies.
 - The newest 50 show, newest first. Comments never affect the feed's order.
 
+## Export for TikTok, Shorts and Reels
+
+Built December 12, 2026 at Joe's request (`beacons/export.rs`, migration 0204), so streamers can take their clips to the short-video apps where small channels find new viewers.
+
+- In Creator Studio → Beacons, a Ready or Published Beacon has **Export for TikTok, Shorts and Reels**. The creator types an optional caption (up to 80 characters, prefilled with the title) and gets a 1080×1920 H.264/AAC MP4, fast-start and stripped of metadata like every other output.
+- The caption is drawn near the top as white text on a dark band, centered, starting 13.5% down so it clears the apps' top bar and stays above the area where they put their own description and buttons. It wraps at 20 characters a line, up to four lines. Emoji and symbols are refused because the font can't draw them, and the caption goes through the channel's banned words like a title. An empty caption gives a copy with only the watermark.
+- The export carries the same moving "@username · sver.tv" mark as the public copies (same seed, same corners), so a repost still points back to the creator.
+- It's re-encoded once from the clean copy by an `EXPORT` job in `beacon_jobs` (lease, token fence, retries, and a reason shown in Studio if it fails). Each caption line is written to a file the filter reads with expansion off, so caption text never enters the filter graph. Up to 20 exports per creator per day.
+- Only the creator can download it, on an `export` ticket like the clean copy's. A new export replaces the previous file. Its hash joins the Beacon's hashes, so a legal removal blocks it too, and deleting the Beacon deletes it.
+- Not built: posting straight to TikTok, YouTube or Instagram. Each needs a developer app registered by S.V.E.R and approved by the platform (TikTok's Content Posting API audit, without which posts stay private; Google's OAuth verification for the YouTube upload scope plus YouTube's API audit, without which uploads stay private; Meta app review for Instagram publishing, which works only for Business and Creator accounts), plus each streamer linking their account. Spoken-word subtitles aren't generated either, since S.V.E.R doesn't decode audio; the apps can add their own auto captions after upload.
+
 ## Done when
 
 1. An eligible creator turns an approved clip into a 9:16 Beacon with a chosen crop, and uploads a video that the server probes, re-encodes and strips of metadata.
@@ -140,7 +151,7 @@ Built October 10, 2026 by Joe's decision (`beacons/comments.rs`, migration 0097)
 
 ## Implementation and activation
 
-Module 9 is in development (started October 7, 2026). The backend lives in `apps/api/crates/sver/src/beacons/` with migration `0045_beacons`, and the web pages are `/beacons`, `/beacons/{id}`, `/{username}/beacons` and `/studio/beacons`. Production activation and the full acceptance run remain open.
+Module 9 started October 7, 2026 and closed October 15 for Beacons made from clips (see the top of this spec). The backend lives in `apps/api/crates/sver/src/beacons/` with migration `0045_beacons`, and the web pages are `/beacons`, `/beacons/{id}`, `/{username}/beacons` and `/studio/beacons`. Video uploads stay off in production (see Uploads below).
 
 - **Storage.** Beacons share the private recording store from [VODS_CLIPS.md](VODS_CLIPS.md) (`VOD_STORAGE`), under the `beacons/` key prefix. Every file plays through a five-minute ticket and `no-store`; link-preview tags (`/share`) get a 7-day ticket because Discord, X and Reddit cache them, which still stops working the moment the Beacon is hidden, removed or changed. The clean copy is served only on a `clean` ticket issued to its creator.
 - **Processing.** One `PROCESS` job per Beacon in `beacon_jobs`, with a 90-second renewed lease and a token fence before anything is published. Attempts back off, and after six the Beacon fails with a reason the creator can retry. A single FFmpeg pass crops or pads to 9:16 and writes the 1080×1920 and 720×1280 watermarked H.264/AAC renditions plus the clean 1080×1920 copy. Every output is fast-start, with global, stream and chapter metadata and the encoder's SEI units removed. A WebP thumbnail is taken from the watermarked copy. FFprobe reads every source; the container, codec, length, size and rotation come from the probe.
