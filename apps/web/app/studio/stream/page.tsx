@@ -8,6 +8,7 @@ import { GamePicker } from "../../../components/GamePicker";
 import { TagsField } from "../../../components/TagsField";
 import { onAir as airState } from "../../../lib/obs";
 import { StudioAds } from "../../../components/Ads";
+import { StudioPreview } from "../../../components/StudioPreview";
 
 /** A new channel's language defaults to the browser's (then "other"). */
 const defaultLanguage = () => fromBrowser(typeof navigator === "undefined" ? [] : navigator.languages)[0] ?? "other";
@@ -20,7 +21,7 @@ type Stream = {
   credential: { created_at: string; revoked: boolean } | null;
   broadcast: { state: string; started_at: string; reconnect_deadline: string | null; observed_at: string | null; end_reason?: string | null; health: Health; scouts?: number } | null;
 };
-type Account = { has_password: boolean; reauthenticated: boolean };
+type Account = { username: string; has_password: boolean; reauthenticated: boolean };
 type Key = { server: string; key: string; whip?: { url: string; token: string } | null; srt?: string | null; disconnect_pending: boolean };
 
 export default function StreamStudio() {
@@ -219,6 +220,7 @@ export default function StreamStudio() {
       <p role="status"><strong>{plain}</strong>{broadcast?.state === "RECONNECTING" && broadcast.reconnect_deadline && <> — reconnect OBS before {new Date(broadcast.reconnect_deadline).toLocaleTimeString()} to continue this broadcast.</>}</p>
       {broadcast?.state !== "LIVE" && broadcast?.state !== "RECONNECTING" && data.last_broadcast && data.last_broadcast.not_counted > 0 && <p className="muted">Last stream: {data.last_broadcast.not_counted.toLocaleString()} {data.last_broadcast.not_counted === 1 ? "viewer was" : "viewers were"} not counted. Viewer counts only include people whose playback passes our checks; automated or suspicious traffic is left out and never counts against you.</p>}
       <p>Your stream starts when OBS connects. A dropped connection has 60 seconds to resume the same broadcast.</p>
+      {broadcast?.state === "LIVE" && account && <StudioPreview username={account.username} startedAt={broadcast.started_at} />}
       {staleSignal && <p role="status">Fresh media has not been confirmed. Check the OBS connection; the last measurements below may be out of date.</p>}
       {broadcast?.end_reason === "startup_timeout" && <p role="alert">Compatible media was not confirmed within 15 seconds. Check your OBS encoder settings and connection before trying again.</p>}
       {data.credential && !data.credential.revoked && <button type="button" className="quiet danger-text" disabled={busy} onClick={stop}>Stop stream and revoke key</button>}

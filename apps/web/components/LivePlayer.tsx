@@ -68,7 +68,7 @@ function setCaptionsPreferred(on: boolean) {
 }
 function onCaptions(listener: () => void) { captionListeners.add(listener); return () => { captionListeners.delete(listener); }; }
 
-async function startWebRtc(video: HTMLVideoElement, url: string, onFatal: () => void): Promise<() => void> {
+export async function startWebRtc(video: HTMLVideoElement, url: string, onFatal: () => void): Promise<() => void> {
   const pc = new RTCPeerConnection();
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("audio", { direction: "recvonly" });
@@ -108,7 +108,7 @@ export async function startHls(video: HTMLVideoElement, url: string, onFatal: ()
 }
 
 /** Resolves when media is actually playing, rejects after `ms` (the WebRTC startup timeout). */
-function playingWithin(video: HTMLVideoElement, ms: number) {
+export function playingWithin(video: HTMLVideoElement, ms: number) {
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => { video.removeEventListener("playing", done); reject(new Error("timeout")); }, ms);
     function done() { clearTimeout(timer); resolve(); }
