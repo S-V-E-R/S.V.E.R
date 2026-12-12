@@ -92,10 +92,10 @@ export function CaptionOverlay({ video, on, channel, isOwner }: { video: RefObje
   }
 
   return <div className="caption-layer" style={box}>
-    {(lines.length > 0 || held) && <div
+    {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- ARIA has no role for a box you move in 2-D; it takes focus and the arrow keys move it */}
+    {(lines.length > 0 || held) && <div tabIndex={0}
       className={`caption-box caption-${style.size}`}
       style={{ left: `${style.x * 100}%`, top: `${style.y * 100}%` }}
-      tabIndex={0}
       role="group"
       aria-label="Captions. Drag them, or use the arrow keys, to move them."
       onPointerDown={event => { setHeld(true); event.currentTarget.setPointerCapture(event.pointerId); }}

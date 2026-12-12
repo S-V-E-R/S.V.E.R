@@ -43,7 +43,7 @@
   {
    "kind": "npm",
    "name": "@babel/code-frame",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-code-frame",
    "text": "8f08c824b2bb54ed"
@@ -51,7 +51,7 @@
   {
    "kind": "npm",
    "name": "@babel/compat-data",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://github.com/babel/babel#readme",
    "text": "8f08c824b2bb54ed"
@@ -59,7 +59,7 @@
   {
    "kind": "npm",
    "name": "@babel/core",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-core",
    "text": "8f08c824b2bb54ed"
@@ -67,7 +67,7 @@
   {
    "kind": "npm",
    "name": "@babel/generator",
-   "version": "7.29.17",
+   "version": "7.29.12",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-generator",
    "text": "8f08c824b2bb54ed"
@@ -75,7 +75,7 @@
   {
    "kind": "npm",
    "name": "@babel/helper-compilation-targets",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://github.com/babel/babel#readme",
    "text": "8f08c824b2bb54ed"
@@ -83,7 +83,7 @@
   {
    "kind": "npm",
    "name": "@babel/helper-globals",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://github.com/babel/babel#readme",
    "text": "8f08c824b2bb54ed"
@@ -91,7 +91,7 @@
   {
    "kind": "npm",
    "name": "@babel/helper-module-imports",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-helper-module-imports",
    "text": "8f08c824b2bb54ed"
@@ -99,7 +99,7 @@
   {
    "kind": "npm",
    "name": "@babel/helper-module-transforms",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-helper-module-transforms",
    "text": "8f08c824b2bb54ed"
@@ -107,7 +107,7 @@
   {
    "kind": "npm",
    "name": "@babel/helper-string-parser",
-   "version": "7.29.17",
+   "version": "7.29.11",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-helper-string-parser",
    "text": "8f08c824b2bb54ed"
@@ -115,7 +115,7 @@
   {
    "kind": "npm",
    "name": "@babel/helper-validator-identifier",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://github.com/babel/babel#readme",
    "text": "8f08c824b2bb54ed"
@@ -123,7 +123,7 @@
   {
    "kind": "npm",
    "name": "@babel/helper-validator-option",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://github.com/babel/babel#readme",
    "text": "8f08c824b2bb54ed"
@@ -131,7 +131,7 @@
   {
    "kind": "npm",
    "name": "@babel/helpers",
-   "version": "7.29.17",
+   "version": "7.29.10",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-helpers",
    "text": "4218cdef25d1564b"
@@ -139,7 +139,7 @@
   {
    "kind": "npm",
    "name": "@babel/parser",
-   "version": "7.29.18",
+   "version": "7.29.12",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-parser",
    "text": "5937a76954e9322b"
@@ -147,7 +147,7 @@
   {
    "kind": "npm",
    "name": "@babel/template",
-   "version": "7.29.17",
+   "version": "7.29.7",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-template",
    "text": "8f08c824b2bb54ed"
@@ -155,7 +155,7 @@
   {
    "kind": "npm",
    "name": "@babel/traverse",
-   "version": "7.29.18",
+   "version": "7.29.12",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-traverse",
    "text": "8f08c824b2bb54ed"
@@ -163,7 +163,7 @@
   {
    "kind": "npm",
    "name": "@babel/types",
-   "version": "7.29.18",
+   "version": "7.29.11",
    "license": "MIT",
    "url": "https://babel.dev/docs/en/next/babel-types",
    "text": "8f08c824b2bb54ed"
@@ -195,7 +195,7 @@
   {
    "kind": "npm",
    "name": "@jridgewell/resolve-uri",
-   "version": "3.1.3",
+   "version": "3.1.2",
    "license": "MIT",
    "url": "https://github.com/jridgewell/resolve-uri#readme",
    "text": "b8778b155bfde5a2"
@@ -243,7 +243,7 @@
   {
    "kind": "npm",
    "name": "@types/node",
-   "version": "24.19.4",
+   "version": "24.19.5",
    "license": "MIT",
    "url": "https://github.com/DefinitelyTyped/DefinitelyTyped/tree/master/types/node",
    "text": "ff82c90f84945c60"
@@ -251,7 +251,7 @@
   {
    "kind": "npm",
    "name": "baseline-browser-mapping",
-   "version": "2.11.43",
+   "version": "2.11.35",
    "license": "Apache-2.0",
    "url": "https://github.com/web-platform-dx/baseline-browser-mapping#readme",
    "text": "283ea6cc2997a1a7"
@@ -259,7 +259,7 @@
   {
    "kind": "npm",
    "name": "browserslist",
-   "version": "4.29.6",
+   "version": "4.29.5",
    "license": "MIT",
    "url": "https://github.com/browserslist/browserslist#readme",
    "text": "2bccca04141ded40"
@@ -267,7 +267,7 @@
   {
    "kind": "npm",
    "name": "caniuse-lite",
-   "version": "1.0.30001832",
+   "version": "1.0.30001820",
    "license": "CC-BY-4.0",
    "url": "https://github.com/browserslist/caniuse-lite#readme",
    "text": "7183ef9749eb9b75"
@@ -307,7 +307,7 @@
   {
    "kind": "npm",
    "name": "electron-to-chromium",
-   "version": "1.5.504",
+   "version": "1.5.476",
    "license": "ISC",
    "url": "https://github.com/Kilian/electron-to-chromium#readme",
    "text": "94e2d6f90264f1e3"
@@ -427,7 +427,7 @@
   {
    "kind": "npm",
    "name": "node-releases",
-   "version": "2.0.67",
+   "version": "2.0.63",
    "license": "MIT",
    "url": "https://github.com/chicoxyzzy/node-releases#readme",
    "text": "b02a61dfa2f1ba35"
@@ -499,7 +499,7 @@
   {
    "kind": "npm",
    "name": "source-map-js",
-   "version": "1.3.0",
+   "version": "1.2.2",
    "license": "BSD-3-Clause",
    "url": "https://github.com/7rulnik/source-map-js",
    "text": "6ead954f96723337"
@@ -531,7 +531,7 @@
   {
    "kind": "npm",
    "name": "update-browserslist-db",
-   "version": "1.4.0",
+   "version": "1.3.4",
    "license": "MIT",
    "url": "https://github.com/browserslist/update-db#readme",
    "text": "1017334f27eb7332"
