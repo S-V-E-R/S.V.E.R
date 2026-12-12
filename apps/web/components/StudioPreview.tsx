@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { send } from "../lib/client-api";
 import { playingWithin, startHls, startWebRtc } from "./LivePlayer";
+import { startPlaying } from "../lib/playback-start";
 
 type Live = { live: boolean; playback?: { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls" } | null };
 
@@ -60,8 +61,10 @@ export function StudioPreview({ username, startedAt }: { username: string; start
           if (cancelled) break;
           const started = playingWithin(element, 8000);
           started.catch(() => {});
-          await element.play().catch(() => {});
-          await Promise.race([started, dropped]);
+          // Bounded by the startup timeout: a play() still waiting for a first frame (a WebRTC
+          // connection that never gets through) moves on to HLS instead of loading forever.
+          const allowed = await startPlaying(element, started, dropped, () => {});
+          if (!allowed) await Promise.race([started, dropped]);
           if (cancelled) break;
           playing = true;
           setPhase("playing");
