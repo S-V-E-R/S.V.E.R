@@ -109,7 +109,7 @@ export function AdBreak({ username, endsAt, muted, signedIn, captioned, onActive
   return <>
     <AdFrame ad={ad} className="ad-break" muted={muted} onEnd={() => { setDone(true); onActive(false); }} />
     <div className="ad-break-note" role="status">
-      <p><strong>Ad break</strong> · back to full size in {left} s. {captioned ? "The stream keeps going, muted, with captions on." : "The stream keeps going, muted."}</p>
+      <p><strong>Ad break</strong> · <span aria-hidden="true">back to full size in {left} s.</span><span className="sr-only">back to full size when the ad ends.</span> {captioned ? "The stream keeps going, muted, with captions on." : "The stream keeps going, muted."}</p>
       {asking
         ? <p className="ad-off-ask">{ADS_OFF_WARNING} <button type="button" className="small" onClick={() => void off()}>Turn off ads</button> <button type="button" className="small quiet" onClick={() => setAsking(false)}>Keep them</button></p>
         : <button type="button" className="link-button" onClick={() => setAsking(true)}>Turn off ads</button>}

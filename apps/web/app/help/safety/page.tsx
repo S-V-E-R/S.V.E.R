@@ -17,7 +17,7 @@ export default function SafetyPage() {
       <ul>
         <li><strong>Moderators.</strong> Appoint people you trust. They can delete messages, time out and ban chatters, and change chat settings. They can&apos;t act on you, each other or staff.</li>
         <li><strong>Timeouts and bans</strong> with a reason. A channel ban stops chat and signed-in watching.</li>
-        <li><strong>Slow mode, link blocking and banned words</strong> (up to 200 words or phrases, matched regardless of case).</li>
+        <li><strong>Slow mode, link blocking and banned words</strong> (up to 200 words or phrases of up to 64 characters). Banned words match whole words, regardless of case; add * to match more, so ass* also blocks assassin. Spaced-out letters, stretched letters and swaps like a$$ are caught.</li>
         <li><strong>Minimum account age</strong> for chatters: 1, 7, 30 or 90 days.</li>
         <li><strong>Raids only from channels you follow</strong>, if you turn it on.</li>
         <li><strong>Blocks.</strong> Someone you block can&apos;t chat in your channel.</li>
