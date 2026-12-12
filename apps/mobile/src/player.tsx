@@ -31,7 +31,11 @@ export function HlsPlayer(props: Props) {
     return (
       <View style={styles.center}>
         <Text style={[type.body, styles.centerText]}>The stream couldn’t be played.</Text>
-        <View style={styles.row}><Button label="Retry" onPress={() => { setFailed(false); setAttempt(n => n + 1); }} /></View>
+        <View style={styles.row}>
+          <Button label="Retry" onPress={() => { setFailed(false); setAttempt(n => n + 1); }} />
+          {/* Sideways, the 480p control lives in the player chrome this view replaces, so offer the way back here. */}
+          {props.quality?.low ? <Button label="Source quality" tone="quiet" onPress={props.quality.toggle} /> : null}
+        </View>
       </View>
     );
   }
