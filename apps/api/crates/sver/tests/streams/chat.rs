@@ -528,7 +528,7 @@ pub async fn exercise(e: &Env) {
     let editor_card = card("/api/users/ChatMod/card?channel=streamer").await;
     assert_eq!(
         editor_card["in_channel"],
-        json!({"channel": "Streamer", "role": null, "editor": true, "sub": null}),
+        json!({"channel": "Streamer", "role": null, "editor": true, "vip": false, "sub": null}),
         "{editor_card}"
     );
     let owner_card = card("/api/users/streamer/card?channel=streamer").await;
