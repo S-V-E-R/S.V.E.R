@@ -11,7 +11,8 @@ import { SearchIcon } from "../../src/icons";
 import { rotationOrder } from "../../src/streams";
 import { space } from "../../src/theme";
 import { isHomeFeed, isStreamCard, streamCards, type MagnetLane, type RecentChannel, type Spotlight, type StreamCard as Card } from "../../src/types";
-import { Button, CardSkeleton, EmptyState, Frame, IconButton, MagnetMark, Notice, Page, SectionHead, Tag, type } from "../../src/ui";
+import { Button, CardSkeleton, EmptyState, Frame, IconButton, MagnetMark, Notice, Page, SectionHead, Tag, TextLink, type } from "../../src/ui";
+import { takeItDownUrl } from "../../src/urls";
 
 type Spot = Spotlight & { stream: Card };
 type Recent = RecentChannel & { user: { username: string } };
@@ -167,6 +168,8 @@ export default function MagnetScreen() {
           ) : null}
         </>
       )}
+      {/* The website keeps this link in every page's footer, homepage included (docs/DESIGN.md "Footer"). */}
+      <TextLink label="Take It Down requests" url={takeItDownUrl()} />
     </Page>
   );
 }

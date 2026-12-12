@@ -9,8 +9,8 @@ import { erasureNote } from "../src/deletion";
 import { ArrowIcon, CloseIcon } from "../src/icons";
 import { codeField } from "../src/mfa-code";
 import { line, space } from "../src/theme";
-import { Button, Field, Frame, HeaderBar, IconButton, Notice, Page, inkMuted, type } from "../src/ui";
-import { crestUrl, webOrigin } from "../src/urls";
+import { Button, Field, Frame, HeaderBar, IconButton, Notice, Page, TextLink, inkMuted, type } from "../src/ui";
+import { crestUrl, takeItDownUrl, webOrigin } from "../src/urls";
 
 // Signup (Turnstile), password recovery and settings stay on the website (docs/MOBILE.md). Account deletion is src/delete-account.tsx.
 const openSite = (path: string) => { void Linking.openURL(`${webOrigin}${path}`); };
@@ -104,6 +104,7 @@ export function Account({ tab = false }: { tab?: boolean }) {
         </View>
         <Button label={busy ? "Please wait…" : "Log out"} tone="quiet" onPress={logOut} disabled={busy} />
         {account.deletion_due ? null : <Frame><DeleteAccount mfa={account.mfa_enabled} onScheduled={due => setNote(erasureNote(due))} /></Frame>}
+        <TextLink label="Take It Down requests" url={takeItDownUrl()} />
       </Page>
     );
   }
@@ -130,6 +131,7 @@ export function Account({ tab = false }: { tab?: boolean }) {
           <Text style={type.small}>Signed up with Google, Twitch, Discord or Kick? Use Forgot password on the website to add a password, then log in here.</Text>
         </>}
       </Frame>
+      <TextLink label="Take It Down requests" url={takeItDownUrl()} />
     </Page>
   );
 }
