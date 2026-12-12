@@ -133,7 +133,7 @@ export type ChatMessage = {
   editor?: boolean;
   /** Live: the author is one of this channel's VIPs now (the VIP badge). */
   vip?: boolean;
-  /** A Skill's name when the message played one (bought on the website). */
+  /** A Skill's name when the message played one. */
   skill?: string | null;
   mentions?: string[];
   /** The quoted message; body and username are null once it was deleted. */
@@ -144,7 +144,9 @@ export type ChatMessage = {
   creator_tier?: number | null;
   /** Set when the line was sent from a MAGNet Hype lane. */
   origin?: string | null;
+  /** Valor paid as a tribute with the message. */
   tribute?: number | null;
+  /** Highlighted with the channel's Engagement Valor. */
   highlighted?: boolean;
   outside?: OutsideSender | null;
 };

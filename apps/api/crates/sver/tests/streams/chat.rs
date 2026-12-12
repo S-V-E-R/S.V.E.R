@@ -41,10 +41,14 @@ pub async fn call(
     if let Some(token) = token {
         request = request.header("cookie", format!("sver_dev={token}"));
     }
-    let response = sver::router(e.app.clone())
-        .oneshot(request.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    // Its own task, as a server would run it: the handler's stack doesn't stack on the test's, which
+    // is already deep in `exercise` (the lifecycle test overflowed a worker's stack without this).
+    let response = tokio::spawn(
+        sver::router(e.app.clone()).oneshot(request.body(Body::from(body.to_string())).unwrap()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     (

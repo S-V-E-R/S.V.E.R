@@ -11,10 +11,13 @@ import { cookieHeader } from "./cookies";
 import { SendIcon } from "./icons";
 import { SafetySheet, type SafetyTarget } from "./safety";
 import { loadJar, newId } from "./session";
+import { SkillsSheet } from "./skills";
+import { Attempt, parseTribute } from "./spend";
 import { fill, font, hexAlpha, ink, inkDim, inkMuted, line, onAccent, space } from "./theme";
 import { isChatMessage, type ChatMessage } from "./types";
 import { Button, Notice, Panel, Skeleton, type } from "./ui";
 import { appOrigin, chatSocketUrl } from "./urls";
+import { GetValorSheet } from "./valor";
 
 /** What a chat read and the socket snapshot carry besides the messages (chat.rs `read`). */
 type Room = { messages?: unknown; pinned?: unknown; followers_only_until?: unknown; subs_only?: unknown };
@@ -223,10 +226,9 @@ export function Chat({ username, squad, host, onRoomGone, active, onUnread, read
   // Newest first for the inverted list.
   const shown = useMemo(() => messages.filter(message => !message.author.username || !blocked.has(message.author.username)).reverse(), [messages, blocked]);
   const report = useCallback((target: SafetyTarget) => setReporting(target), []);
-  const highlight = hexAlpha(colors.accent, 0.14);
   const me = account?.username;
   const coHost = squad ? host ?? null : null;
-  const renderItem = useCallback(({ item }: ListRenderItemInfo<ChatMessage>) => <Row message={item} host={coHost} me={me} highlight={highlight} onReport={report} />, [coHost, me, highlight, report]);
+  const renderItem = useCallback(({ item }: ListRenderItemInfo<ChatMessage>) => <Row message={item} host={coHost} me={me} onReport={report} />, [coHost, me, report]);
   const border = line(colors.accent);
 
   return (
@@ -277,7 +279,7 @@ export function Chat({ username, squad, host, onRoomGone, active, onUnread, read
           {followersOnly ? <Text style={type.small}>Shield mode until {time(followersOnly)}: only followers of at least 10 minutes with accounts 7+ days old can chat, links are off and slow mode is on.</Text> : null}
           {subsOnly ? <Text style={type.small}>Subscriber-only chat</Text> : null}
           {account ? (
-            <Composer path={path} border={border} onRoomGone={onRoomGone} onSent={(failure, sent) => {
+            <Composer username={username} path={path} border={border} onRoomGone={onRoomGone} onSent={(failure, sent) => {
               setError(failure);
               if (failure) return;
               if (sent) setMessages(current => merge(current, [sent]));
@@ -292,14 +294,21 @@ export function Chat({ username, squad, host, onRoomGone, active, onUnread, read
   );
 }
 
-/** The input row. Typing re-renders only this, not the message list. `onSent` gets "" (and the stored line, when returned) or the error. */
-function Composer({ path, border, onRoomGone, onSent }: { path: string; border: string; onRoomGone?: () => unknown; onSent: (error: string, sent?: ChatMessage) => void }) {
+/**
+ * The input row, then Tribute and Skills. Typing re-renders only this, not the message list. `onSent`
+ * gets "" (and the stored line, when returned) or the error. A tribute is paid with the message over
+ * HTTP, so a refusal shows before any Valor moves; "Pay tribute" is the confirmation, as on the website.
+ */
+function Composer({ username, path, border, onRoomGone, onSent }: { username: string; path: string; border: string; onRoomGone?: () => unknown; onSent: (error: string, sent?: ChatMessage) => void }) {
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
+  // The tribute field's text while Tribute is on; null when off.
+  const [tribute, setTribute] = useState<string | null>(null);
+  const [skills, setSkills] = useState(false);
+  const [getValor, setGetValor] = useState(false);
+  const [attempt] = useState(() => new Attempt(newId));
   const [retryAt, setRetryAt] = useState(0);
   const [now, setNow] = useState(0);
-  // The id of a send that may have reached the server; resending the same text reuses it, so a retry never posts twice.
-  const pending = useRef<{ id: string; text: string } | null>(null);
 
   useEffect(() => {
     const left = retryAt - Date.now();
@@ -319,31 +328,33 @@ function Composer({ path, border, onRoomGone, onSent }: { path: string; border: 
   async function submit() {
     const text = body.trim();
     if (!text || busy || wait > 0) return;
-    const id = pending.current?.text === text ? pending.current.id : newId();
-    pending.current = { id, text };
+    const valor = tribute === null ? null : parseTribute(tribute);
+    if (tribute !== null && valor === null) { onSent("A tribute is at least 10 Valor."); return; }
     setBusy(true);
-    const result = await send<{ message?: unknown }>("POST", path, { id, body: text });
+    // A lost answer keeps the id, so trying again can't post or pay twice. Only the amount starts a new tribute.
+    const id = attempt.take(valor ? `tribute:${valor}` : `message:${text}`);
+    const result = await send<{ message?: unknown }>("POST", path, { id, body: text, ...(valor ? { tribute: valor } : {}) });
+    // A retry whose first try went through: the server already has this message, charged once.
+    const sent = result.ok || (attempt.reused && result.status === 409);
+    attempt.settle(result);
     setBusy(false);
-    if (!result.ok) {
-      // A refusal (4xx) is final, so an edited or later send gets a new id. A network failure or
-      // server error keeps it: the message may have been stored, and the server acks a repeated id.
-      if (result.status >= 400 && result.status < 500) pending.current = null;
-      if (result.retry) {
+    if (!sent) {
+      if (!result.ok && result.retry) {
         const t = Date.now();
         setNow(t);
         setRetryAt(t + result.retry * 1000);
       }
-      if (result.status === 409) onRoomGone?.();
-      onSent(result.error);
+      if (!result.ok && result.status === 409) onRoomGone?.();
+      onSent(result.ok ? "" : result.error);
       return;
     }
-    pending.current = null;
     setBody("");
-    const sent = result.data.message;
-    onSent("", isChatMessage(sent) ? sent : undefined);
+    setTribute(null);
+    const line = result.ok ? result.data.message : undefined;
+    onSent("", isChatMessage(line) ? line : undefined);
   }
   return (
-    <>
+    <View style={styles.gapS}>
       {wait > 0 ? <Text style={type.small}>You can send again in {wait}s.</Text> : null}
       <View style={styles.inputRow}>
         <TextInput
@@ -358,9 +369,25 @@ function Composer({ path, border, onRoomGone, onSent }: { path: string; border: 
           onSubmitEditing={() => { void submit(); }}
           style={[styles.input, { borderColor: border }]}
         />
-        <Button compact label="Send" icon={c => <SendIcon color={c} />} tone={ready ? "primary" : "quiet"} disabled={busy || !ready} onPress={() => { void submit(); }} />
+        <Button compact label={tribute === null ? "Send" : "Pay tribute"} icon={c => <SendIcon color={c} />} tone={ready ? "primary" : "quiet"} disabled={busy || !ready} onPress={() => { void submit(); }} />
       </View>
-    </>
+      {tribute === null ? (
+        <View style={styles.tools}>
+          <Button compact tone="quiet" label="Tribute" disabled={busy} onPress={() => setTribute("10")} />
+          <Button compact tone="quiet" label="Skills" onPress={() => setSkills(true)} />
+        </View>
+      ) : (
+        <View style={styles.tools}>
+          <Text style={type.label}>Valor</Text>
+          <TextInput accessibilityLabel="Tribute in Valor" value={tribute} onChangeText={t => setTribute(t.replace(/[^0-9]/g, ""))} keyboardType="number-pad" maxLength={7}
+            style={[styles.input, styles.amount, { borderColor: border }]} />
+          <Button compact tone="quiet" label="No tribute" onPress={() => setTribute(null)} />
+          <Button compact tone="quiet" label="Get Valor" onPress={() => setGetValor(true)} />
+        </View>
+      )}
+      <SkillsSheet username={username} visible={skills} onClose={() => setSkills(false)} />
+      <GetValorSheet visible={getValor} onClose={() => setGetValor(false)} />
+    </View>
   );
 }
 
@@ -402,20 +429,25 @@ function badges(message: ChatMessage, host: string | null): Badge[] {
 }
 
 /** One dense row: badges, the name in the author's faction color, then the message. Press and hold to report (and block a S.V.E.R account). */
-const Row = memo(function Row({ message, host, me, highlight, onReport }: { message: ChatMessage; host: string | null; me?: string; highlight: string; onReport: (target: SafetyTarget) => void }) {
+const Row = memo(function Row({ message, host, me, onReport }: { message: ChatMessage; host: string | null; me?: string; onReport: (target: SafetyTarget) => void }) {
+  const { colors } = useAuth();
   const outside = message.outside;
   const mine = mentions(message, me);
-  const style = [styles.row, message.tribute || message.highlighted || mine ? { backgroundColor: highlight } : null];
+  // The website's chat-tribute and chat-highlight rows, and a line that mentions you.
+  const marked = message.tribute ? { borderLeftWidth: 3, borderLeftColor: colors.accent, backgroundColor: hexAlpha(colors.accent, 0.1) }
+    : message.highlighted ? { backgroundColor: hexAlpha(colors.accentLight, 0.16) }
+    : mine ? { backgroundColor: hexAlpha(colors.accent, 0.14) } : null;
+  const style = [styles.row, marked];
   const content = (
     <>
       {message.reply ? (
         <Text style={styles.quote} numberOfLines={2}>{message.reply.body === null ? "Message deleted" : `${message.reply.username ? `@${message.reply.username}: ` : ""}${message.reply.body}`}</Text>
       ) : null}
       <Text style={styles.text}>
-        {message.tribute ? <Text style={styles.dim}>{message.tribute.toLocaleString()} Valor · </Text> : null}
+        {message.tribute ? <Text style={[styles.role, { color: colors.accentLight }]}>{message.tribute.toLocaleString()} Valor </Text> : null}
         {badges(message, host).map((badge, i) => <Text key={i} style={styles.role} accessibilityLabel={badge.label}>{badge.text} </Text>)}
         <Name message={message} />
-        {/* Skills are bought and sent on the website; the app only shows them (docs/MOBILE.md). */}
+        {/* A Skill played from the app or the website. */}
         {message.skill ? <Text style={styles.dim}> played {message.skill}</Text> : null}
         {message.body ? `: ${message.body}` : ""}
       </Text>
@@ -454,5 +486,8 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.85 },
   composer: { borderTopWidth: 1, paddingTop: space.s, paddingHorizontal: space.m, gap: space.s },
   inputRow: { flexDirection: "row", gap: space.s },
+  gapS: { gap: space.s },
+  tools: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.s },
+  amount: { flex: 0, width: 96 },
   input: { flex: 1, minHeight: 44, borderWidth: 1, color: ink, backgroundColor: fill, paddingHorizontal: space.m, fontFamily: font.body, fontSize: 15 },
 });

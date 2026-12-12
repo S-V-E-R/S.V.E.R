@@ -18,6 +18,7 @@ pub mod ads;
 pub mod adserve;
 pub mod alerts;
 pub mod analytics;
+pub mod app_store;
 pub mod auth;
 pub mod bans;
 pub mod beacons;
@@ -159,6 +160,8 @@ pub struct Config {
     /// Expo push service. Fixed; device tokens never choose the URL.
     pub expo_push_url: String,
     pub stripe: stripe::Config,
+    /// App Store and Google Play packs (app_store.rs).
+    pub app_store: app_store::Config,
     pub videos: videos::Config,
     pub beacons: beacons::Config,
     /// ClamAV's clamd (`host:port`) for store uploads. Production refuses uploads without it.
@@ -249,6 +252,7 @@ impl Config {
             expo_access_token: env("EXPO_ACCESS_TOKEN"),
             expo_push_url: "https://exp.host/--/api/v2/push/send".into(),
             stripe: stripe::Config::from_env(production)?,
+            app_store: app_store::Config::from_env()?,
             videos: videos::Config::from_env(production)?,
             beacons: beacons::Config::from_env(production)?,
             store_clamd: Some(env("STORE_CLAMD_ADDR")).filter(|a| !a.is_empty()),
@@ -405,6 +409,10 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
         && req.uri().path() != "/api/notifications/unsubscribe"
         // Stripe posts webhooks without an Origin; the signature is checked in support::webhook.
         && req.uri().path() != "/api/stripe/webhook"
+        // App Store and Google Play notifications post without an Origin; they sit behind a secret
+        // path segment, and app_store.rs only re-reads the purchase from the store's API.
+        && !req.uri().path().starts_with("/api/store/apple/notifications/")
+        && !req.uri().path().starts_with("/api/store/google/notifications/")
         // Twitch EventSub posts without an Origin; its HMAC signature is checked in linked_chat.
         && req.uri().path() != "/api/integrations/twitch/eventsub"
         // Kick posts chat webhooks without an Origin; its RSA signature is checked in linked_chat.
@@ -577,6 +585,7 @@ pub fn router(app: App) -> Router {
         .merge(take_down::routes())
         .merge(staff_push::routes())
         .merge(support::routes())
+        .merge(app_store::routes())
         .merge(subs::routes())
         .merge(open_data::routes())
         .merge(progression::routes())
