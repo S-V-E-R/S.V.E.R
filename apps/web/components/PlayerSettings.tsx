@@ -49,6 +49,7 @@ export function PlayerSettings({ username, broadcast, video, transport, browserI
     setMessage(result.ok ? "Thanks. Staff can see this report with what your player measured." : result.error);
   }
   return <>
+    {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- catches Escape bubbling up from the menu's buttons; the span itself is never focused */}
     <span className="menu player-menu" onKeyDown={e => { if (e.key === "Escape" && open) { setOpen(false); toggle.current?.focus(); } }}>
       <button ref={toggle} type="button" className="small quiet" aria-expanded={open} onClick={() => setOpen(!open)}>Settings <span aria-hidden="true">▾</span></button>
       {open && <span className="menu-list panel">
