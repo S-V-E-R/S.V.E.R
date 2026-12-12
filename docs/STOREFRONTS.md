@@ -115,7 +115,12 @@ Before launch: Joe signs Fourthwall's terms, and a lawyer updates the Terms of S
 - `store_product` reports, with staff removal and restore.
 - The "Store sales" switch, seeded off.
 
-**Next:** the Studio → Store page and the booth and item pages (with `store` in `proxy.ts`); cart, Checkout and the ledger; Library downloads; line refunds; the official store link.
+**Built (web):**
+- Studio → Store (`/studio/store`, under Earnings): open or close the booth, create listings, edit them, add preview images, upload file versions with progress, watch the checks finish, and delete a listing.
+- The booth page `/store/{username}` and the item page `/store/{username}/{slug}`. Both wear the owner's faction, have share links and previews, and the item page has a report button. They say checkout isn't open yet.
+- `store` is in `STATIC` in `proxy.ts`, and a `store` branch sends old or miscased names to the current booth (302 during a rename hold, 308 for casing).
+
+**Next:** cart, Checkout and the ledger; Library downloads; line refunds; the official store link. The `/store` mall page and booth sitemap entries need their own API reads; product JSON-LD comes with Checkout, once there is an offer to describe.
 
 **Server setup before uploads open:** install ClamAV's `clamd` and `freshclam` on the API host, set `StreamMaxLength 100M` and `TCPAddr 127.0.0.1`, and set `STORE_CLAMD_ADDR=127.0.0.1:3310`. Until then, production refuses store uploads (503). On S3, add a bucket lifecycle rule that expires `store-uploads/` after 2 days, for uploads that were started and never finished.
 

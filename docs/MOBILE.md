@@ -1,12 +1,27 @@
 # Mobile app
 
-The S.V.E.R app for iOS and Android (`apps/mobile`): a viewer app on the same Rust API as the website. Streaming, Creator Studio, the wallet and settings stay on sver.tv. Setup and push credentials are in `apps/mobile/README.md`; the store release steps are in [STORE_RELEASE.md](STORE_RELEASE.md).
+The S.V.E.R app for iOS and Android (`apps/mobile`): a viewer app on the same Rust API as the website. Streaming, Creator Studio and settings stay on sver.tv. Setup and push credentials are in `apps/mobile/README.md`; the store release steps are in [STORE_RELEASE.md](STORE_RELEASE.md).
 
 Decided by Joe on October 21, 2026:
 
 - **Expo (React Native, TypeScript)**, one codebase for iOS and Android, built with EAS. Bundle ID `tv.sver.app`. This is the only addition to the locked stack.
 - **Viewer app first.** Going live from a phone isn't built yet; the WHIP and SRT ingest it would use already exist (`docs/DEVELOPER_PLATFORM.md`).
-- **No purchases in the app.** Subscriptions, Valor, tributes, supporters and Wall seats may be shown if the viewer already has them, but there are no buy buttons and no links to buy. Buying stays on sver.tv, which keeps the app clear of store billing and out of the money ledgers.
+
+On November 18, 2026 Joe replaced the October rule "no purchases in the app" with the section below.
+
+## Decided by Joe on November 18, 2026: full payments in the app
+
+- **Buying Valor.** The app sells Valor packs through the App Store and Google Play, at the same prices as the website and at a flat 100 Valor per 99¢: no bonus Valor and no upcharge. Bonus Valor stays a website perk. Packs, prices and economics are in `docs/SUPPORT.md` "Store packs".
+- **Spending Valor.** Tributes, Skills, Valor subscription months and gift subs work in the app, paid with Purchased Valor. Cards are never charged from the app: subscribing, upgrading or keeping a gifted subscription by card, and platform supporter subscriptions, stay on sver.tv. So do the gift setting and the list of your subscriptions.
+- **One link to sver.tv, United States only.** In the US storefront the Buy Valor section has one quiet line, "Bonus Valor packs are on sver.tv.", which opens the sver.tv wallet in the browser. The app reads the storefront from the store (the App Store storefront `USA`, the Google Play country `US`) and never shows the line anywhere else. On Android the line also needs the server switch `STORE_GOOGLE_US_LINK` (default off), which is turned on only after Joe enrolls in Google's US program for external links and the app makes the calls that program requires.
+- **Storefronts at launch.** Packs go on sale first in the US and in storefronts with no VAT or low tax. Joe picks the list in App Store Connect and Play Console (`docs/STORE_SETUP.md`); nothing in the code chooses it. Where the store returns no packs, the app says the packs couldn't load and offers Try again.
+- **Minors.** The same $50 a month cap and parent or guardian consent as the website, shared with card purchases. The app asks the server before it opens the store's purchase sheet. A purchase that still lands over the cap (for example Ask to Buy approved days later) has already been paid, so it is credited and flagged for staff, never dropped.
+
+How it works:
+
+- **The store's own server API is the only authority.** The app sends the server a transaction id (Apple) or purchase token (Google). The server asks Apple's or Google's API for that purchase with S.V.E.R's own credentials and credits only what the store reports as paid. It never trusts what the phone or a notification says. Notifications from the stores only tell the server to look again.
+- **One idempotent credit.** Every claim, notification and refund check goes through one function, under a lock, keyed on the store's purchase id. A replayed or doubled claim credits once. Credits and refunds post to the existing double-entry ledger.
+- **The purchase finishes only after the credit.** The app tells the store a purchase is done only once the server has credited it (or found nothing to credit). Anything else leaves it unfinished, so the store hands it back on the next launch.
 
 ## How it talks to the API
 
@@ -16,19 +31,36 @@ Decided by Joe on October 21, 2026:
 - Signup (it needs Turnstile) and password recovery open sver.tv. Account deletion is in the app, as the stores require: the Account screen lists what deletion affects, asks for the password (and an authenticator or recovery code when two-factor is on), and schedules it. Logging in during the 14-day grace period offers Keep my account.
 - Go-live and existing push kinds reach the phone through Expo push, under the same switches as browser push (`docs/NOTIFICATIONS.md`).
 
+## Reports and Take It Down
+
+- Every live stream, Beacon and chat message has Report, plus Block for a S.V.E.R account's content, which both stores require for chat and video. Reports go to the same staff queue as the website's.
+- Each report sheet starts with "Report an intimate image" in small dim text, as on the website. It opens the Take It Down request form on sver.tv ([TAKE_IT_DOWN.md](TAKE_IT_DOWN.md)) with the item filled in, using the same link as the website's report form, so the API hides the item while staff review the request. It shows when signed out too, since the form needs no account.
+- "Take It Down requests" sits at the bottom of Home and of the Account (or Log in) screen, standing in for the website's footer link.
+
 ## v1 screens
 
 1. **Log in**: password, then the authenticator code, with a button to type a recovery code instead. Links to create an account and recover a password. Signed in, the same screen is the account: Alerts, Log out, Delete your account, and Keep my account while deletion is pending.
 2. **MAGNet**: the live rotation in API order, the featured stream, search, and recently live channels when nothing is on.
-3. **Watch**: player, title, category, viewers, mature warning, hosting, and chat (read for everyone, send when signed in). Below the player: the SVER Plays controller on Plays channels, and CrowdSync (`docs/CROWDSYNC.md`): the channel's board, polls, predictions, counters, Faction Rally and Surge, with board effects over the video timed to this phone's distance from live. Board presses and predictions spend earned Engagement Valor only. **Skills are not offered in the app**: they spend Purchased Valor, which the stores treat as an in-app purchase. Chat shows a Skill when someone plays one from the website, and the same badges as the website (sub, supporter, Founder, guild, creator tier, MAGNet, tribute, linked Twitch/YouTube/Kick and bot lines), reply quotes, the pinned message and the shield-mode and subscriber-only notices. During a merged co-stream the app follows the shared chat as it starts and ends. Chat reconnects on its own and polls only while the socket is down and the app is in front. **Moderation (December 12, 2026):** the channel's owner, its moderators and staff press and hold a chat line to delete it, time its author out (1 minute, 10 minutes, 1 hour, 24 hours or 7 days), ban them (after a confirmation) or make or remove a VIP, and open **Chat modes** for shield mode (10, 30 or 60 minutes, or end it), subscriber-only chat and slow mode. The same endpoints and the same who-can-act-on-whom rules as the website's chat; timeouts and bans go in without a reason and wait for one in Studio → Chat, as on the website. Not in the app: appointing moderators (it can ask for a fresh sign-in check), a co-stream's shared-chat restrictions, Linked chat lines from Twitch, YouTube or Kick, and CrowdSync tools (starting polls, resolving, counters, panic), which stay on the website.
+3. **Watch**: player, title, category, viewers, mature warning, hosting, and chat (read for everyone, send when signed in). Below the player: the SVER Plays controller on Plays channels, and CrowdSync (`docs/CROWDSYNC.md`): the channel's board, polls, predictions, counters, Faction Rally and Surge, with board effects over the video timed to this phone's distance from live. Board presses and predictions spend earned Engagement Valor only. Skills are played from the chat's Skills sheet with Purchased Valor (November 18, 2026, above). Chat shows the same badges as the website (sub, supporter, Founder, guild, creator tier, MAGNet, tribute, linked Twitch/YouTube/Kick and bot lines), reply quotes, the pinned message and the shield-mode and subscriber-only notices. During a merged co-stream the app follows the shared chat as it starts and ends. Chat reconnects on its own and polls only while the socket is down and the app is in front. Owner and moderator tools (starting polls, resolving, counters, panic) stay on the website. When the stream offers the 480p option (`docs/LIVE_STREAMS.md`), a 480p toggle in the streamer bar switches to it for that visit (December 12, 2026).
 4. **Alerts**: the go-live push switch and this phone's registration.
+
+## Screens now (November 2026 redesign)
+
+The tab bar holds Home, Browse, Beacons, Following (signed in) and Log in or Account. `apps/mobile/README.md` lists the endpoints each one reads.
+
+- **Home**: the featured stream with its reason and what is up next, MAGNet's spotlights, live channels you follow, and Live now in API order. It reads `/api/discovery/home`, which applies the viewer's language setting.
+- **Browse**: genres of category tiles, live ones first, plus search for channels and categories. A category opens its live streams.
+- **Beacons**: the short-video feed, with like, follow and report.
+- **Following**: followed channels, live first, with Unfollow.
+- **Watch**: player, streamer bar (with Subscribe), a Play / Chat switch and the chosen pane (chat has Tribute and Skills), the order in `docs/DESIGN.md` "Phones". The app is upright everywhere else; Watch may turn sideways, where chat becomes a panel beside the video.
+- **Account**: crest and side, Valor (the balance and Buy Valor), Alerts, settings on sver.tv, Log out, and account deletion in the app (Keep my account while it is pending).
 
 ## After v1
 
-- Following list, Beacons feed, channel pages and follow from the app.
+- Channel pages.
 - Provider sign-in (Google, Twitch, Discord, Kick): an app-intent OAuth start whose callback returns `sver://auth?code=…` with a one-time code, exchanged by `POST /api/auth/app-exchange` for a session. Until then a provider account adds a password through Forgot password on the website. Apple requires Sign in with Apple once Google sign-in is offered in the app.
 - Emotes, raids and the up-next countdown.
 
 ## Done when
 
-An iOS and an Android build installed from EAS can: log in with a password and with 2FA, browse MAGNet and search, open a live stream and play it under 10 seconds behind live, count as a viewer when signed in, read and send chat, receive a go-live push for a followed channel and open it, and log out. No screen has a buy button or a link to buy. `corepack pnpm typecheck`, `lint`, `test` and `bundle` pass in `apps/mobile`.
+An iOS and an Android build installed from EAS can: log in with a password and with 2FA, browse MAGNet and search, open a live stream and play it under 10 seconds behind live, count as a viewer when signed in, read and send chat, receive a go-live push for a followed channel and open it, and log out. Valor packs are bought through the App Store and Google Play only; credits happen only after the server verifies them with the store. `corepack pnpm typecheck`, `lint`, `test` and `bundle` pass in `apps/mobile`.

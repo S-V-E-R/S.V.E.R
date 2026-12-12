@@ -28,6 +28,8 @@ mod ads;
 mod alerts;
 #[path = "streams/analytics.rs"]
 mod analytics;
+#[path = "streams/app_store.rs"]
+mod app_store;
 #[path = "streams/bans.rs"]
 mod bans;
 #[path = "streams/beacons.rs"]
@@ -710,6 +712,20 @@ async fn kick_linked_chat() {
     admin.close().await;
     result.unwrap();
 }
+/// App Store and Google Play packs (docs/SUPPORT.md "Store packs") against synthetic stores, with
+/// development, production and unconfigured servers sharing one database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn store_purchases() {
+    let (admin, db, schema) = isolated_database().await;
+    let result = tokio::spawn(app_store::exercise(db.clone())).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn third_party_emotes() {
     let (admin, db, schema) = isolated_database().await;
@@ -756,6 +772,38 @@ async fn guilds_and_squads() {
         .unwrap();
     admin.close().await;
     std::fs::remove_dir_all(media_dir).unwrap();
+    result.unwrap();
+}
+/// Paid support earning faction influence (tests/streams/subs.rs), against the synthetic Stripe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn support_influence() {
+    let (admin, db, schema) = isolated_database().await;
+    let fake: Fake = Arc::new(Mutex::new(Media::default()));
+    let api = Router::new()
+        .route("/v1/checkout/sessions", post(stripe))
+        .route("/v1/invoice_payments", get(stripe))
+        .route("/v1/subscriptions/{id}", get(stripe).post(stripe))
+        .with_state(fake.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    config.stripe = sver::stripe::Config {
+        secret_key: "sk_test_synthetic".into(),
+        webhook_secret: "whsec_synthetic".into(),
+        api_url: format!("http://{address}"),
+    };
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, fake).await;
+    let result = tokio::spawn(async move { subs::influence(&env).await }).await;
+    upstream.abort();
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
     result.unwrap();
 }
 async fn exercise(e: &Env) {

@@ -12,12 +12,15 @@ const config: ExpoConfig = {
   slug: "sver",
   scheme: "sver",
   version: "0.1.0",
-  orientation: "portrait",
+  // The root layout locks portrait; Watch unlocks it for landscape (expo-screen-orientation).
+  orientation: "default",
   userInterfaceStyle: "dark",
   icon: "./assets/icon.png",
   backgroundColor: "#07080B",
   ios: {
     supportsTablet: true,
+    // iPad ignores orientation locks unless the app runs full screen.
+    requireFullScreen: true,
     bundleIdentifier: "tv.sver.app",
     buildNumber: String(build),
     // Only HTTPS through the system's own libraries, which is exempt from export reporting; this
@@ -37,6 +40,9 @@ const config: ExpoConfig = {
     "expo-video",
     "expo-secure-store",
     "expo-font",
+    // Valor packs through StoreKit 2 and Play Billing (src/valor.tsx). Not in Expo Go.
+    "expo-iap",
+    ["expo-screen-orientation", { initialOrientation: "PORTRAIT_UP" }],
     [
       "expo-notifications",
       { color: "#F2F0EA", defaultChannel: "live" },
