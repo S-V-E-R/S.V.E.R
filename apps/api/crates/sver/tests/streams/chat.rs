@@ -545,7 +545,108 @@ pub async fn exercise(e: &Env) {
     let (status, slowed) = say(e, &plain, "slow two").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert!(slowed["retry"].as_u64().is_some_and(|s| s > 0), "{slowed}");
-    e.sql("UPDATE chat_settings SET slow_mode_seconds=0 WHERE channel_id='stream-owner'")
+
+    // VIPs (docs/LIVE_STREAMS.md "VIPs"): a moderator makes the slowed chatter a VIP, who then
+    // skips slow mode, the link block and subscribers-only chat, but not banned words. Ordinary
+    // chatters can't hand it out, and it needs a verified account.
+    let vip_path = "/api/channels/streamer/vips";
+    assert_eq!(
+        call(
+            e,
+            "POST",
+            vip_path,
+            Some(&plain),
+            json!({"username":"ChatTroll"})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    e.sql("INSERT INTO channel_moderators(channel_id,user_id) VALUES('stream-owner','chat-mod')")
+        .await;
+    assert_eq!(
+        call(
+            e,
+            "POST",
+            vip_path,
+            Some(&moderator),
+            json!({"username":"Unverified"})
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, added) = call(
+        e,
+        "POST",
+        vip_path,
+        Some(&moderator),
+        json!({"username":"ChatPlain"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let (status, view) = call(
+        e,
+        "GET",
+        "/api/channels/streamer/chat/moderation",
+        Some(&moderator),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["vips"][0]["username"], "ChatPlain", "{view}");
+    assert!(
+        view["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["action"] == "add_vip")
+    );
+    let (status, sent) = say(e, &plain, "vip skips slow mode").await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    e.sql("UPDATE chat_settings SET block_links=true, subs_only=true, banned_words='{zorp}' WHERE channel_id='stream-owner'").await;
+    assert_eq!(
+        say(e, &plain, "vip link example.com").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(say(e, &plain, "zorp").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        say(e, &troll, "troll in subs-only").await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, history) = call(e, "GET", "/api/channels/streamer/chat", None, Value::Null).await;
+    let vip_line = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["body"] == "vip link example.com")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (vip_line["vip"].clone(), vip_line["protected"].clone()),
+        (json!(true), json!(false)),
+        "a VIP badge protects nobody"
+    );
+    let vip_card = card("/api/users/ChatPlain/card?channel=streamer").await;
+    assert_eq!(vip_card["in_channel"]["vip"], true, "{vip_card}");
+    // Removed, they're back under the rules.
+    let removed = call(
+        e,
+        "DELETE",
+        &format!("{vip_path}/ChatPlain"),
+        Some(&moderator),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
+    assert_eq!(
+        say(e, &plain, "no longer a vip").await.0,
+        StatusCode::FORBIDDEN
+    );
+    e.sql("UPDATE chat_settings SET slow_mode_seconds=0, block_links=false, subs_only=false, banned_words='{}' WHERE channel_id='stream-owner'").await;
+    e.sql("DELETE FROM channel_moderators WHERE user_id='chat-mod'")
+        .await;
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%'")
         .await;
 
     // MAGNet merged with this channel: its linked-platform lines stay in the channel's own chat.

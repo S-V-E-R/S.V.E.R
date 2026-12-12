@@ -301,6 +301,7 @@ function Message({ message, host, mentioned, highlight, onReport }: { message: C
             {message.origin ? <Text style={styles.dim}> · MAGNet</Text> : null}
             {role ? <Text style={styles.dim}> · {role}</Text> : null}
             {message.editor ? <Text style={styles.dim}> · Editor</Text> : null}
+            {message.vip ? <Text style={styles.dim} accessibilityLabel="VIP of this channel"> · VIP</Text> : null}
           </>
         )}
         {/* Skills are bought and sent on the website; the app only shows them (docs/MOBILE.md). */}

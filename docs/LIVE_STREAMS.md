@@ -250,6 +250,7 @@ Correlate WebRTC leases with actual SRS sessions where possible. CDN playback he
 | Timeout/ban ordinary chatter | Yes | Yes | Yes, audited |
 | Change slow mode, link block, banned words | Yes | Yes | Yes, audited |
 | Appoint/remove channel moderators | Yes, step-up | No | Remove for safety, audited; owner manages appointments |
+| Add/remove channel VIPs | Yes | Yes | Remove for safety, audited |
 | Stop stream or restrict channel | Own stream | No | Yes, staff step-up |
 | Reveal/rotate stream key | Own key, step-up | No | No access to another account's secret |
 | Platform ban, strike, username reset | No | No | Yes, staff step-up |
@@ -264,6 +265,7 @@ A moderator cannot sanction the owner, themselves, another appointed moderator o
 - **Proposed banned words:** up to 200 entries of 1–64 characters; Unicode case-folded literal phrase matching with whitespace normalization, no user regex. Reject matching sends before fanout and return a generic rules error. No role exemption for banned words unless the owner changes the list.
 - Reuse Module 2's block relationship. A block with the channel owner prevents sending in that channel. Between ordinary chatters, hide each other's messages/history in their own view without muting them for everyone. Moderation reviewers can still inspect reported content under staff permissions. A user blocking a moderator does not defeat moderation.
 - All moderation UI uses confirmation for destructive actions, clear duration/reason fields, and accessible focus restoration. Server authorization remains authoritative even when controls are hidden.
+- **VIPs** (December 12, 2026; migration 0203): regulars the owner or a moderator picks out (`POST /api/channels/{name}/vips`, `DELETE /api/channels/{name}/vips/{username}`, or `/vip name` and `/unvip name` in chat), up to 100 per channel, each a verified account in good standing and not banned here. A VIP gets a VIP badge in chat and on the player card, and skips slow mode, the link block, subscribers-only chat, shield mode's followers-only gate and floors, the account-age limit and the loyalty rank gate. Banned words and AutoMod still apply, subscriber emotes stay for subscribers, and a VIP moderates nothing and isn't protected: moderators can time out or ban one. The sweep after a raid leaves VIPs out. Adds and removals go in the moderation log (`add_vip`, `remove_vip`).
 
 ### Hate-raid defenses
 Added October 22, 2026, on top of verified followers (docs/PROFILES.md) and spike protection.
