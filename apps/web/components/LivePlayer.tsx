@@ -13,6 +13,7 @@ import { PlayerSettings, Uptime } from "./PlayerSettings";
 import { CaptionOverlay, type CaptionStyle } from "./CaptionOverlay";
 import { AdBreak } from "./Ads";
 import { takeSource } from "../lib/view-source";
+import { startPlaying } from "../lib/playback-start";
 
 type Playback = { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls" };
 type Raid = { id: string; status: "countdown" | "cancelled" | "moved" | "failed"; execute_at: string; target: { username: string; display_name: string; mature?: boolean } };
@@ -257,16 +258,11 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
           if (cancelled) break;
           const started = playingWithin(element, 8000);
           started.catch(() => {});
-          // Browsers may refuse autoplay with sound: start muted with an Unmute button instead. If
-          // even muted autoplay is refused, keep the stream loaded behind a Play button (no
-          // startup timeout tears it down while the viewer decides).
-          const allowed = await Promise.race([dropped, element.play().then(() => true, async () => {
-            if (element.muted) return false;
-            element.muted = true;
-            return element.play().then(() => { if (!cancelled) setAutoMuted(true); return true; }, () => false);
-          })]);
+          // Muted autoplay if sound is refused; behind a Play button if even that is refused. The
+          // 8-second timeout also covers a play() still waiting for a first frame, so a direct
+          // connection that never gets through moves on to HLS instead of loading forever.
+          const allowed = await startPlaying(element, started, dropped, () => { if (!cancelled) setAutoMuted(true); });
           if (!allowed) { playing = true; if (!cancelled) { setPhase("blocked"); setTransport(url === webrtc ? "webrtc" : "hls"); } return; }
-          await Promise.race([dropped, started]);
           playing = true;
           if (!cancelled) { setPhase("playing"); setTransport(url === webrtc ? "webrtc" : "hls"); }
           return;
