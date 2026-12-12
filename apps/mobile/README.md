@@ -64,6 +64,10 @@ The release key comes from four repository secrets: `ANDROID_KEYSTORE_BASE64`, `
 
 To build the same APK locally (JDK 21, Android SDK): `corepack pnpm exec expo prebuild --platform android`, then `./gradlew assembleRelease` in `android/`. On Windows, build from a short path (`subst S: <repo>`); the native C++ steps fail on long paths.
 
+## Store builds
+
+`eas.json` holds the store profiles (`production`: an App Store build and a Play app bundle, build numbers kept on EAS) and an internal `preview` APK. The **Store build** workflow starts them on EAS by hand. Accounts, listing text, privacy answers and screenshots are in [docs/STORE_RELEASE.md](../../docs/STORE_RELEASE.md).
+
 ## Checks
 
 ```powershell

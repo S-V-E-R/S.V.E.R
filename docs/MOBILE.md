@@ -1,6 +1,6 @@
 # Mobile app
 
-The S.V.E.R app for iOS and Android (`apps/mobile`): a viewer app on the same Rust API as the website. Streaming, Creator Studio, the wallet and settings stay on sver.tv. Setup and push credentials are in `apps/mobile/README.md`.
+The S.V.E.R app for iOS and Android (`apps/mobile`): a viewer app on the same Rust API as the website. Streaming, Creator Studio, the wallet and settings stay on sver.tv. Setup and push credentials are in `apps/mobile/README.md`; the store release steps are in [STORE_RELEASE.md](STORE_RELEASE.md).
 
 Decided by Joe on October 21, 2026:
 
