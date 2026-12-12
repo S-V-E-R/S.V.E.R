@@ -14,7 +14,10 @@ export function SideMenu({ label, groups, footer }: { label: string; groups: Men
   // Remembers which page the menu was opened on, so moving to another page closes it.
   const [openOn, setOpenOn] = useState<string | null>(null);
   const open = openOn === pathname;
-  const current = groups.flatMap(([, links]) => links).find(([href]) => href === pathname)?.[1];
+  // The link for this page, or for the section it sits in (/studio/analytics/content marks Analytics).
+  const all = groups.flatMap(([, links]) => links);
+  const here = all.filter(([href]) => pathname === href || pathname.startsWith(`${href}/`)).sort((a, b) => b[0].length - a[0].length)[0]?.[0];
+  const current = all.find(([href]) => href === here)?.[1];
   return <nav className={groups.some(([g]) => g) ? "settings-nav studio-nav" : "settings-nav"} aria-label={label}>
     <span className="eyebrow">{label}</span>
     <button type="button" className="side-menu-toggle quiet" aria-expanded={open} aria-controls="side-menu-links" onClick={() => setOpenOn(open ? null : pathname)}>
@@ -22,10 +25,10 @@ export function SideMenu({ label, groups, footer }: { label: string; groups: Men
     </button>
     <div id="side-menu-links" className={open ? "side-menu-links open" : "side-menu-links"}>
       {groups.map(([group, links]) => {
-        const items = links.map(([href, text]) => <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined}>{text}</Link>);
+        const items = links.map(([href, text]) => <Link key={href} href={href} aria-current={here === href ? "page" : undefined}>{text}</Link>);
         // Labelled groups fold; the one holding the current page starts open, so the menu reads as a few headings.
         return group
-          ? <details key={group} className="studio-nav-group" open={links.some(([href]) => href === pathname)}><summary className="studio-nav-label">{group}</summary>{items}</details>
+          ? <details key={group} className="studio-nav-group" open={links.some(([href]) => href === here)}><summary className="studio-nav-label">{group}</summary>{items}</details>
           : <div key="links" className="side-menu-group">{items}</div>;
       })}
       {footer}

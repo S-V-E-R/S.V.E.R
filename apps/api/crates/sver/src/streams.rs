@@ -25,6 +25,60 @@ pub const LANGUAGES: &[&str] = &[
     "hu", "id", "it", "ja", "ko", "lt", "lv", "ms", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sr",
     "sv", "th", "tl", "tr", "uk", "ur", "vi", "zh", "other",
 ];
+/// Stream tags (docs/CHANNEL_ADDITIONS.md "Stream tags"): at most this many per channel.
+pub const MAX_TAGS: usize = 5;
+/// A tag as stored and compared: compatibility forms folded, lowercase, words separated by single
+/// spaces. None unless it is 2–25 letters, digits and spaces (no links, emoji or punctuation).
+/// apps/web/lib/tags.ts mirrors this for the form.
+pub fn tag(value: &str) -> Option<String> {
+    let folded = crate::text::unmasked(value).to_lowercase();
+    let tag = folded.split_whitespace().collect::<Vec<_>>().join(" ");
+    let len = tag.chars().count();
+    ((2..=25).contains(&len) && tag.chars().all(|c| c.is_alphanumeric() || c == ' ')).then_some(tag)
+}
+/// The shared blocked-word lists (crate::text::filter), fitted to short tags: a word of 4
+/// characters or fewer only as a whole word (with a plural s), so tycoon and spicy pass; longer
+/// ones anywhere, spaces and digit substitutions included ("re tard", "r3tard").
+fn blocked_tag(tag: &str) -> bool {
+    let joined = crate::text::compact(tag);
+    let words: Vec<(String, &str)> = tag
+        .split(' ')
+        .map(|w| (crate::text::compact(w), w))
+        .collect();
+    crate::text::SLURS
+        .iter()
+        .chain(crate::reserved::ABUSE)
+        .any(|bad| {
+            if bad.chars().count() > 4 {
+                joined.contains(bad) || tag.replace(' ', "").contains(bad)
+            } else {
+                words.iter().any(|(compact, plain)| {
+                    [compact.as_str(), *plain]
+                        .iter()
+                        .any(|w| *w == *bad || w.strip_suffix('s') == Some(*bad))
+                })
+            }
+        })
+}
+/// The streamer's tags, normalized and deduplicated, after the shared blocked-word filter.
+pub fn clean_tags(values: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for value in values.iter().filter(|v| !v.trim().is_empty()) {
+        let tag = tag(value).ok_or_else(|| {
+            Error::bad("Use tags of 2–25 letters or numbers, with spaces between words.")
+        })?;
+        if blocked_tag(&tag) {
+            return Err(Error::bad("Remove the blocked word from your tags."));
+        }
+        if !out.contains(&tag) {
+            out.push(tag);
+        }
+    }
+    if out.len() > MAX_TAGS {
+        return Err(Error::bad("Use up to 5 tags."));
+    }
+    Ok(out)
+}
 #[derive(Clone)]
 pub struct Config {
     pub ingest_url: String,
@@ -407,7 +461,7 @@ pub async fn mine(State(app): State<App>, jar: CookieJar) -> Result<Json<Value>>
     settings(&mut tx, &user).await?;
     expire(&mut tx, &user.id).await?;
     let allowed = eligible(&mut tx, &user).await?;
-    let metadata: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',title,'category_id',category_id,'revision',revision,'mature',mature,'language',language,'edited_by',(SELECT username FROM users WHERE id=edited_by),'mature_locked',EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND mature_locked AND state<>'ENDED')) FROM stream_settings WHERE owner_id=$1")
+    let metadata: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',title,'category_id',category_id,'revision',revision,'mature',mature,'language',language,'tags',tags,'edited_by',(SELECT username FROM users WHERE id=edited_by),'mature_locked',EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND mature_locked AND state<>'ENDED')) FROM stream_settings WHERE owner_id=$1")
         .bind(&user.id).fetch_one(&mut *tx).await?;
     let credential: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('created_at',created_at,'revoked',revoked_at IS NOT NULL) FROM stream_credentials WHERE owner_id=$1")
         .bind(&user.id).fetch_optional(&mut *tx).await?;
@@ -438,6 +492,9 @@ pub struct Metadata {
     mature: Option<bool>,
     #[serde(default)]
     language: Option<String>,
+    /// Left out (an app, an older client), the saved tags stay.
+    #[serde(default)]
+    tags: Option<Vec<String>>,
 }
 pub async fn save(
     State(app): State<App>,
@@ -542,6 +599,7 @@ async fn apply(
     {
         return Err(Error::bad("Choose a language from the list."));
     }
+    let tags = input.tags.as_deref().map(clean_tags).transpose()?;
     let locked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND mature_locked AND state<>'ENDED')")
         .bind(owner).fetch_one(&mut *tx).await?;
     if locked && mature_on && input.mature == Some(false) {
@@ -549,8 +607,8 @@ async fn apply(
             "Staff labeled this broadcast mature; the label stays on until it ends.",
         ));
     }
-    let revision: Option<i64> = sqlx::query_scalar("UPDATE stream_settings SET title=$2,category_id=$3,mature=coalesce($5,mature),language=coalesce($6,language),edited_by=$7,revision=revision+1,updated_at=clock_timestamp() WHERE owner_id=$1 AND revision=$4 RETURNING revision")
-        .bind(owner).bind(title).bind(&category_id).bind(input.revision).bind(input.mature).bind(&input.language).bind(editor).fetch_optional(&mut *tx).await?;
+    let revision: Option<i64> = sqlx::query_scalar("UPDATE stream_settings SET title=$2,category_id=$3,mature=coalesce($5,mature),language=coalesce($6,language),tags=coalesce($8,tags),edited_by=$7,revision=revision+1,updated_at=clock_timestamp() WHERE owner_id=$1 AND revision=$4 RETURNING revision")
+        .bind(owner).bind(title).bind(&category_id).bind(input.revision).bind(input.mature).bind(&input.language).bind(editor).bind(&tags).fetch_optional(&mut *tx).await?;
     let revision = revision
         .ok_or_else(|| conflict("This changed in another tab. Reload to see the latest."))?;
     // A broadcast labeled at any point stays labeled (its VOD and clips inherit it).
@@ -572,7 +630,7 @@ async fn apply(
         .map_err(|_| Error::internal())?;
         detect::category_changed(&mut *tx, owner).await?;
     }
-    let info: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',s.title,'category',k.name,'language',s.language,'mature',s.mature) FROM stream_settings s LEFT JOIN stream_categories k ON k.id=s.category_id WHERE s.owner_id=$1")
+    let info: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',s.title,'category',k.name,'language',s.language,'tags',s.tags,'mature',s.mature) FROM stream_settings s LEFT JOIN stream_categories k ON k.id=s.category_id WHERE s.owner_id=$1")
         .bind(owner).fetch_one(&mut *tx).await?;
     crate::events::emit(&mut *tx, owner, "update", info).await?;
     Ok(json!({"saved":true,"revision":revision,"category_id":category_id}))
@@ -616,13 +674,13 @@ async fn stream_info(
         "That isn't a channel you edit.",
         None,
     ))?;
-    let settings: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('title',title,'category_id',category_id,'revision',revision,'mature',mature,'language',language) FROM stream_settings WHERE owner_id=$1")
+    let settings: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('title',title,'category_id',category_id,'revision',revision,'mature',mature,'language',language,'tags',tags) FROM stream_settings WHERE owner_id=$1")
         .bind(&channel).fetch_optional(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"settings": settings, "owner": owner})))
 }
 /// PATCH /api/channels/{name}/stream: an editor (or the owner) changes title, category, language
-/// or switches Mature on.
+/// and tags or switches Mature on.
 async fn editor_save(
     State(app): State<App>,
     jar: CookieJar,
@@ -1403,4 +1461,47 @@ pub async fn tick(app: &App) -> Result<()> {
         }
     }
     drain_stops(app, None).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_are_folded_checked_and_capped() {
+        assert_eq!(
+            tag("  First   Playthrough "),
+            Some("first playthrough".into())
+        );
+        assert_eq!(
+            tag("ＳＰＥＥＤＲＵＮ"),
+            Some("speedrun".into()),
+            "fullwidth folds"
+        );
+        assert_eq!(tag("Español"), Some("español".into()));
+        for bad in ["a", "cozy!", "sver.tv", "🎮 games", "x".repeat(26).as_str()] {
+            assert_eq!(tag(bad), None, "{bad}");
+        }
+        let list = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            clean_tags(&list(&["Cozy", "cozy", "", "No Commentary"])).unwrap(),
+            ["cozy", "no commentary"]
+        );
+        assert_eq!(
+            clean_tags(&list(&["Tycoon", "spicy", "raccoon"])).unwrap(),
+            ["tycoon", "spicy", "raccoon"],
+            "short blocked words only as whole words"
+        );
+        assert!(clean_tags(&list(&["coon"])).is_err());
+        assert!(clean_tags(&list(&["cozy spics"])).is_err());
+        assert!(clean_tags(&list(&["one", "two", "three", "four", "five", "six"])).is_err());
+        assert!(
+            clean_tags(&list(&["re tard"])).is_err(),
+            "blocked words across spaces"
+        );
+        assert!(
+            clean_tags(&list(&["r3tard"])).is_err(),
+            "digit substitutions"
+        );
+    }
 }

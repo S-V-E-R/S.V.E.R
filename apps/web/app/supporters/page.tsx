@@ -32,6 +32,7 @@ export default async function SupportersPage({ searchParams }: { searchParams: P
       <h1>Wear the Wolf&apos;s grey.</h1>
       <p>The Grey Wolf is S.V.E.R itself, and its people wore grey because they belonged to no colour. Supporting is a monthly subscription to the site. All of the money goes to running and building S.V.E.R, and none of it to creators&apos; ledgers.</p>
       <p>What you get is only how you look: a Wolf badge in chat and on your card, a silver player-card frame and &ldquo;Supporting since&rdquo; on your profile. Your faction&apos;s crest and colours always stay.</p>
+      {data && !data.sales_open && <p className="notice">New subscriptions are paused for now. Current supporters keep their plans.</p>}
       {params.subscribed === "1" && <p role="status" className="supporters-thanks">Thank you. Your marks appear as soon as Stripe confirms the payment, usually within a minute.</p>}
     </header>
 
