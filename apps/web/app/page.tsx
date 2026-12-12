@@ -56,6 +56,7 @@ export default async function Home() {
   const staffPicks = (home?.spotlights ?? []).filter(s => !s.stream && s.user);
 
   return <div className="home"><SeenCards surface="home" />
+    <h1 className="sr-only">S.V.E.R</h1>
     {war?.season?.finished && war.season.winners.length
       ? <SeasonReveal war={war} season={war.season} faction={isFaction(viewerFaction) ? viewerFaction : null} signedIn={!!account} />
       : <FrontLine war={war} faction={isFaction(viewerFaction) ? viewerFaction : null} signedIn={!!account} />}
@@ -63,13 +64,13 @@ export default async function Home() {
     {!home && <p className="notice" role="alert">Live channels couldn&apos;t be loaded. Please refresh.</p>}
 
     {rotation.length > 0 && <section aria-labelledby="rot-h" className="home-section">
-      <SectionHead id="rot-h" title="MAGNet rotation" note="Every live stream gets a turn here, whether it has 3 viewers or 3,000." level={1} />
+      <SectionHead id="rot-h" title="MAGNet rotation" note="Every live stream gets a turn here, whether it has 3 viewers or 3,000." />
       <Rotation streams={rotation} reasons={reasons} viewerFaction={viewerFaction} />
       {staffPicks.length > 0 && <ul className="staff-picks">{staffPicks.map(s => <li key={s.user!.username}><span className="eyebrow">Staff pick</span> <Link href={`/${s.user!.username}`}>{s.user!.display_name}</Link> · {s.reason} <span className="muted">Offline now</span></li>)}</ul>}
     </section>}
 
     {!repeated && <section aria-labelledby="live-h" className="home-section">
-      <SectionHead id="live-h" title="Live now" note="Ordered by MAGNet, not by viewer count" level={rotation.length ? 2 : 1} href="/browse" link="View all" />
+      <SectionHead id="live-h" title="Live now" note="Ordered by MAGNet, not by viewer count" href="/browse" link="View all" />
       {live.length
         ? <StreamGrid streams={live} viewerFaction={viewerFaction} languages={languages} shelf />
         : <div className="empty-live panel">

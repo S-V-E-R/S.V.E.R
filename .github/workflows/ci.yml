@@ -48,6 +48,15 @@ jobs:
         with:
           workspaces: apps/api
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      # Each test drops its whole schema in one transaction, a lock per object; with tests running
+      # in parallel the default lock table (64 per connection) runs out. Service containers can't
+      # take server flags, so set it and restart once.
+      - name: Raise Postgres lock table
+        run: |
+          docker exec ${{ job.services.postgres.id }} psql -U sver_rebuild -d sver_rebuild -c "ALTER SYSTEM SET max_locks_per_transaction = 512"
+          docker restart ${{ job.services.postgres.id }}
+          until docker exec ${{ job.services.postgres.id }} pg_isready -U sver_rebuild -d sver_rebuild; do sleep 1; done
+          docker exec ${{ job.services.postgres.id }} psql -U sver_rebuild -d sver_rebuild -tAc "SHOW max_locks_per_transaction"
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test

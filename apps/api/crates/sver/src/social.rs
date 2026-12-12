@@ -218,7 +218,9 @@ pub async fn unfollow(
             .bind(&target.id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("DELETE FROM follows WHERE follower_id=$1 AND following_id=$2")
+        // Follows lost are kept as totals only, never the follower (docs/ANALYTICS.md).
+        sqlx::query("WITH gone AS (DELETE FROM follows WHERE follower_id=$1 AND following_id=$2 RETURNING following_id,created_at)
+            INSERT INTO follow_losses(channel_id,followed_at,reason) SELECT following_id,created_at,'unfollow' FROM gone")
             .bind(&user.id)
             .bind(&target.id)
             .execute(&mut *tx)
@@ -653,7 +655,8 @@ pub async fn apply_block(db: &mut PgConnection, blocker: &str, blocked: &str) ->
         .bind(blocked)
         .execute(&mut *db)
         .await?;
-    sqlx::query("DELETE FROM follows WHERE (follower_id=$1 AND following_id=$2) OR (follower_id=$2 AND following_id=$1)").bind(blocker).bind(blocked).execute(&mut *db).await?;
+    sqlx::query("WITH gone AS (DELETE FROM follows WHERE (follower_id=$1 AND following_id=$2) OR (follower_id=$2 AND following_id=$1) RETURNING following_id,created_at)
+        INSERT INTO follow_losses(channel_id,followed_at,reason) SELECT following_id,created_at,'block' FROM gone").bind(blocker).bind(blocked).execute(&mut *db).await?;
     refresh_counts(db, &[blocker, blocked]).await?;
     for (owner, member) in [(blocker, blocked), (blocked, blocker)] {
         let removed = sqlx::query("DELETE FROM war_council WHERE user_id=$1 AND member_id=$2")

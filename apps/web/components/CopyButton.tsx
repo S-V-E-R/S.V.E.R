@@ -7,5 +7,5 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
   async function copy() {
     try { await navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { setCopied(false); }
   }
-  return <button type="button" className="link-button" onClick={copy} aria-label={`Copy ${label}`}>{copied ? "Copied" : "Copy"}</button>;
+  return <><button type="button" className="link-button" onClick={copy}>{copied ? "Copied" : "Copy"}<span className="sr-only"> {label}</span></button><span className="sr-only" role="status">{copied ? `${label} copied` : ""}</span></>;
 }

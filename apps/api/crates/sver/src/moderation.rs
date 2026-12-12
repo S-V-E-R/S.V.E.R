@@ -1022,7 +1022,8 @@ pub async fn sweep(
         .bind(&channel).bind(review).bind(json!(chat)).bind(&clip).bind(&sweep).execute(&mut *tx).await?;
     let removed: Cleared = sqlx::query_as(concat!("UPDATE chat_messages m SET deleted_at=now() WHERE ", rooms_of!(), " AND m.author_id=ANY($2) AND m.deleted_at IS NULL AND m.created_at>now()-make_interval(mins=>$3) RETURNING coalesce(m.squad_id,m.channel_id),m.origin,m.id"))
         .bind(&channel).bind(&targets).bind(input.minutes).fetch_all(&mut *tx).await?;
-    sqlx::query("DELETE FROM follows WHERE following_id=$1 AND follower_id=ANY($2)")
+    sqlx::query("WITH gone AS (DELETE FROM follows WHERE following_id=$1 AND follower_id=ANY($2) RETURNING following_id,created_at)
+        INSERT INTO follow_losses(channel_id,followed_at,reason) SELECT following_id,created_at,'removed' FROM gone")
         .bind(&channel)
         .bind(&targets)
         .execute(&mut *tx)

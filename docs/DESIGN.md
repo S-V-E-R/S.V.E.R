@@ -19,6 +19,7 @@ The server sets `data-theme` on `<html>` from the signed-in user's faction: `myr
 | `--accent-dark` | `#5A606C` | `#8A4A06` | `#4B2A9A` | `#7E5F14` | Bevel shadow, progress start |
 | `--accent-deep` | `#12151C` | `#2A1604` | `#1C1038` | `#0A1A3C` | Top-of-page tint behind the content |
 | `--line` | accent at 32% opacity | | | | Panel borders, rules |
+| `--field-line` | accent at 65% opacity | | | | Form field and search box borders (at least 3:1 against the page, WCAG 1.4.11) |
 | `--tint` | accent at 7% opacity | | | | Panel fill tint |
 
 Shared tokens, the same in every theme:
@@ -66,7 +67,7 @@ Load fonts with `next/font/google` so they're self-hosted and subset. No `@impor
 
 **Section heading.** Cinzel 800, `--accent-light`, followed by a small `--accent` diamond (8 px square rotated 45°), a short `--ink-dim` description, and a 1 px `--line` rule filling the rest of the row, with a "View all" link at the end in Barlow Condensed.
 
-**Primary button (beveled).** Background `linear-gradient(180deg, var(--accent-light) 0%, var(--accent) 45%, var(--accent-dark) 100%)`, 1 px `--accent-light` border, `box-shadow: inset 0 1px 0 rgba(255,255,255,.4), inset 0 -2px 0 rgba(0,0,0,.35)`, text `#0A0A0C` in Cinzel. Minimum 44 px tall.
+**Primary button (beveled).** Background `linear-gradient(180deg, var(--accent-light) 0%, var(--accent) 45%, var(--accent) 72%, var(--accent-dark) 100%)`, so the label always sits on plain accent (at least 6.9:1), 1 px `--accent-light` border, `box-shadow: inset 0 1px 0 rgba(255,255,255,.4), inset 0 -2px 0 rgba(0,0,0,.35)`, text `#0A0A0C` in Cinzel. Minimum 44 px tall.
 
 **Outline button.** Transparent dark fill (`rgba(0,0,0,.35)`), 1 px `--accent` border, `--accent-light` Cinzel text. Pressed or selected state fills with `--accent`.
 
@@ -81,6 +82,8 @@ Load fonts with `next/font/google` so they're self-hosted and subset. No `@impor
 **Progress bar.** Dark track, fill `linear-gradient(90deg, var(--accent-dark), var(--accent))`, no glow.
 
 **Motion.** CSS transitions everywhere, honoring reduced motion. Two signature moments, the welcome ceremony and the season reveal, use Motion (MIT) loaded only on those screens ([MOTION.md](MOTION.md)). No Three.js or canvas effects: the video player owns the GPU.
+
+**Charts.** Inline SVG or CSS from the shared chart components, theme tokens only, no chart library and no canvas. One `--accent` series; `--ink-dim` for a secondary or previous series; a part of a whole (the discovery share of watch hours) is hatched in the same color. Every chart has an `aria-label` that sums it up in words and a "Show as a table" fallback. Motion only through CSS transitions, off under reduced motion.
 
 **Icons.** Inline SVG strokes (`currentColor`), about 18 px. No emoji and no Unicode symbol glyphs (◈ ✦ ⌁) as icons.
 
@@ -122,7 +125,7 @@ Every page uses the same shell (top bar, sidebar, main column) unless noted. Uti
 
 **Following.** Live channels first as stream cards, then offline channels as a compact list (crest, name, last live).
 
-**Settings, account, Creator Studio.** Two columns: a section list on the left in a framed panel, forms on the right. Inputs: dark fill, 1 px `--line` border, `--accent` border on focus, labels in Barlow Condensed above the field. Destructive actions (delete account, regenerate stream key) use an outline button in `--live` and a confirm step. Studio shows the stream key behind 2FA, the recommended OBS settings, and warnings (bitrate too high, B-frames on) as framed notices with a `--live` left bar.
+**Settings, account, Creator Studio.** Two columns: a section list on the left in a framed panel, forms on the right. Inputs: dark fill, 1 px `--field-line` border, a 2 px `--accent` outline on focus, labels in Barlow Condensed above the field. Destructive actions (delete account, regenerate stream key) use an outline button in `--live` and a confirm step. Studio shows the stream key behind 2FA, the recommended OBS settings, and warnings (bitrate too high, B-frames on) as framed notices with a `--live` left bar.
 
 **Faction hub (`/factions/{faction}`).** The one place a crest is shown large (up to 160 px). Header with crest, name, epithet and creed in that faction's theme regardless of the viewer's; season standing; contribution leaderboard as player cards (rank, crest, name, influence); live streams from the faction; territories it holds.
 
