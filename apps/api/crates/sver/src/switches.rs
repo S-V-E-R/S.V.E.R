@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 /// Each switch and the name shown to people while it's off.
-pub const SWITCHES: [(&str, &str); 15] = [
+pub const SWITCHES: [(&str, &str); 16] = [
     ("signups", "Sign-ups"),
     ("going_live", "Going live"),
     ("low_quality", "480p option"),
