@@ -22,7 +22,7 @@ Added October 3, 2026 by Joe: chat mentions, replies, a pinned message, badges a
 
 Viewbot detection was moved into this module by Joe on October 3, 2026 ("Viewer integrity" below).
 
-WHIP and SRT ingest are built (October 8, 2026; [DEVELOPER_PLATFORM.md](DEVELOPER_PLATFORM.md), Section 5): Studio offers them beside RTMP, which stays the default. Deferred by the platform plan: animated emotes, alerts/overlays and chat replay. External-platform chat is Linked chat ([LINKED_CHAT.md](LINKED_CHAT.md)), built right after this module closes. VODs/clips are Module 8. CrowdSync is Module 7 ([CROWDSYNC.md](CROWDSYNC.md)). Faction influence belongs to Module 4. Subscriptions, Valor (Purchased and Engagement), co-streams and payouts are Module 6, Support ([SUPPORT.md](SUPPORT.md)). Discovery rotation and MAGNet belong to their own modules; this module supplies live state and categories without adding ranking rules.
+WHIP and SRT ingest are built (October 8, 2026; [DEVELOPER_PLATFORM.md](DEVELOPER_PLATFORM.md), Section 5): Studio offers them beside RTMP, which stays the default. Deferred by the platform plan: alerts/overlays and chat replay (animated emotes were deferred too, and were built on Joe's ask on December 12, 2026; see Custom emotes). External-platform chat is Linked chat ([LINKED_CHAT.md](LINKED_CHAT.md)), built right after this module closes. VODs/clips are Module 8. CrowdSync is Module 7 ([CROWDSYNC.md](CROWDSYNC.md)). Faction influence belongs to Module 4. Subscriptions, Valor (Purchased and Engagement), co-streams and payouts are Module 6, Support ([SUPPORT.md](SUPPORT.md)). Discovery rotation and MAGNet belong to their own modules; this module supplies live state and categories without adding ranking rules.
 
 ## Investigation evidence
 
@@ -439,7 +439,8 @@ Remaining in this module: the integrity integrations that need outside services 
 ### Custom emotes
 
 - Any channel owner can upload up to **10** emotes usable by anyone in that channel's chat. Subscriber-only emote slots come with Support.
-- Static PNG or WebP, square, at least 112 px, at most 1 MB upload. Animated files use the first frame (same rule as Profiles images). Served at 28, 56 and 112 px from the media bucket.
+- PNG, WebP or GIF, square, at least 112 px, at most 1 MB upload. Served at 28, 56 and 112 px from the media bucket.
+- Animated GIF, WebP and APNG uploads stay animated (December 12, 2026; migration `0204_animated_emotes.sql`): at most 60 frames and 1024 × 1024 px (every GIF is held to that size), each size stored as a looping animated WebP plus a first-frame still that chat shows to viewers who prefer reduced motion. Delays of 10 ms or less play at 100 ms, as browsers play them. Every frame's pixels are fingerprinted for the exact-copy removal checks. Emotes uploaded before then were stored as their first frame and stay still.
 - Code: 3 to 20 ASCII letters and digits, case-sensitive, unique within the channel. A message token that exactly matches a code of the current channel renders as that emote; everything else stays text. No cross-channel use in this module; signature emotes ([CHANNEL_ADDITIONS.md](CHANNEL_ADDITIONS.md)) add one approved emote per channel that works everywhere.
 - Emotes publish immediately. They can be reported (new report target EMOTE); staff can remove one, and removal is audited and can lead to a strike under the Profiles rules. Deleting an emote removes it from future rendering only.
 - Banned-word and link rules apply to codes.

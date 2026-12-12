@@ -523,6 +523,12 @@ pub struct Processed {
     pub variants: Vec<Variant>,
     pub fingerprints: Vec<String>,
 }
+impl Processed {
+    /// An animated emote: it has first-frame stills beside its animated sizes.
+    pub fn animated(&self) -> bool {
+        self.variants.iter().any(|v| v.key.ends_with(".still.webp"))
+    }
+}
 
 pub fn sniff(bytes: &[u8]) -> Option<image::ImageFormat> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
@@ -531,6 +537,8 @@ pub fn sniff(bytes: &[u8]) -> Option<image::ImageFormat> {
         Some(image::ImageFormat::Png)
     } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         Some(image::ImageFormat::WebP)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(image::ImageFormat::Gif)
     } else {
         None
     }
@@ -542,7 +550,10 @@ fn decode(bytes: &[u8], kind: Kind) -> Res<DynamicImage> {
         return Err(kind.too_big());
     }
     if kind == Kind::Emote && format == image::ImageFormat::Jpeg {
-        return Err(Fail::field("file", "Use a PNG or WebP image."));
+        return Err(Fail::field("file", "Use a PNG, WebP or GIF image."));
+    }
+    if kind != Kind::Emote && format == image::ImageFormat::Gif {
+        return Err(Fail::field("file", "Use a JPG, PNG or WebP image."));
     }
     let (width, height) = ImageReader::with_format(Cursor::new(bytes), format)
         .into_dimensions()
@@ -561,13 +572,15 @@ fn decode(bytes: &[u8], kind: Kind) -> Res<DynamicImage> {
     limits.max_image_height = Some(side);
     limits.max_alloc = Some(512 * 1024 * 1024);
     reader.limits(limits);
-    // Animated WebP/APNG decode to their first frame.
+    // Animated WebP/APNG/GIF decode to their first frame; emotes read the rest with `animation`.
     reader
         .decode()
         .map_err(|_| Fail::field("file", "We couldn't read that image."))
 }
 fn encode(image: &DynamicImage) -> Res<Vec<u8>> {
-    let rgba = image.to_rgba8();
+    encode_rgba(&image.to_rgba8())
+}
+fn encode_rgba(rgba: &image::RgbaImage) -> Res<Vec<u8>> {
     let mut out = Vec::new();
     // The WebP encoder writes only image data: EXIF, XMP, ICC and GPS metadata are never copied.
     image::codecs::webp::WebPEncoder::new_lossless(&mut out)
@@ -578,6 +591,151 @@ fn encode(image: &DynamicImage) -> Res<Vec<u8>> {
             image::ExtendedColorType::Rgba8,
         )
         .map_err(|_| Fail::internal())?;
+    Ok(out)
+}
+
+/// Most frames an animated emote may have, and the largest side it may be uploaded at (each frame
+/// is decoded at full size, so this bounds the work an upload can cause).
+pub const EMOTE_FRAMES: usize = 60;
+pub const EMOTE_ANIMATED_SIDE: u32 = 1024;
+/// An animated emote's frames at 112 px with their delays in milliseconds, plus a pixel hash of
+/// each full-size frame for the removal checks. `None` for a still image or a single frame.
+/// Decodes one frame at a time and keeps only the small copy.
+#[allow(clippy::type_complexity)]
+fn animation(
+    bytes: &[u8],
+    format: image::ImageFormat,
+    side: u32,
+) -> Res<Option<(Vec<(image::RgbaImage, u32)>, Vec<String>)>> {
+    use image::{AnimationDecoder, ImageFormat};
+    let unreadable = |_| Fail::field("file", "We couldn't read that image.");
+    let cursor = Cursor::new(bytes);
+    let frames = match format {
+        ImageFormat::Gif => image::codecs::gif::GifDecoder::new(cursor)
+            .map_err(unreadable)?
+            .into_frames(),
+        ImageFormat::WebP => {
+            let decoder = image::codecs::webp::WebPDecoder::new(cursor).map_err(unreadable)?;
+            if !decoder.has_animation() {
+                return Ok(None);
+            }
+            decoder.into_frames()
+        }
+        ImageFormat::Png => {
+            let decoder = image::codecs::png::PngDecoder::new(cursor).map_err(unreadable)?;
+            if !decoder.is_apng().map_err(unreadable)? {
+                return Ok(None);
+            }
+            decoder.apng().map_err(unreadable)?.into_frames()
+        }
+        _ => return Ok(None),
+    };
+    // A GIF is only known to be a still after decoding it, so every GIF is held to this.
+    if side > EMOTE_ANIMATED_SIDE {
+        return Err(Fail::field(
+            "file",
+            "Animated and GIF emotes can be up to 1024 × 1024 pixels.",
+        ));
+    }
+    let mut out: Vec<(image::RgbaImage, u32)> = Vec::new();
+    let mut hashes = Vec::new();
+    for (index, frame) in frames.enumerate() {
+        if index == EMOTE_FRAMES {
+            return Err(Fail::field_owned(
+                "file",
+                format!("Animated emotes can have up to {EMOTE_FRAMES} frames."),
+            ));
+        }
+        let frame = frame.map_err(unreadable)?;
+        let (numer, denom) = frame.delay().numer_denom_ms();
+        // Browsers play delays of 10 ms or less at 100 ms; keep that speed.
+        let ms = match numer.checked_div(denom).unwrap_or(0) {
+            0..=10 => 100,
+            ms => ms.min(0xFF_FFFF),
+        };
+        let full = frame.into_buffer();
+        hashes.push(removal::pixel_hash(&full));
+        let small = image::imageops::resize(&full, 112, 112, FilterType::Lanczos3);
+        // A repeated frame only lengthens the one before it.
+        match out.last_mut() {
+            Some((last, delay)) if *last == small => *delay = (*delay + ms).min(0xFF_FFFF),
+            _ => out.push((small, ms)),
+        }
+    }
+    Ok((out.len() > 1).then_some((out, hashes)))
+}
+/// A looping animated WebP; each frame replaces the part of the canvas that changed. The `image`
+/// crate only encodes stills, so each frame is a lossless still's VP8L data wrapped in an ANMF
+/// chunk (https://developers.google.com/speed/webp/docs/riff_container).
+fn encode_animation(frames: &[(image::RgbaImage, u32)]) -> Res<Vec<u8>> {
+    fn u24(out: &mut Vec<u8>, value: u32) {
+        out.extend_from_slice(&value.to_le_bytes()[..3]);
+    }
+    fn chunk(out: &mut Vec<u8>, id: &[u8; 4], data: &[u8]) {
+        out.extend_from_slice(id);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(0);
+        }
+    }
+    /// The VP8L chunk's data inside a still WebP file.
+    fn vp8l(webp: &[u8]) -> Option<&[u8]> {
+        let mut at = 12;
+        while let Some(header) = webp.get(at..at + 8) {
+            let len = u32::from_le_bytes(header[4..8].try_into().ok()?) as usize;
+            let data = webp.get(at + 8..at + 8 + len)?;
+            if &header[..4] == b"VP8L" {
+                return Some(data);
+            }
+            at += 8 + len + len % 2;
+        }
+        None
+    }
+    let (width, height) = frames[0].0.dimensions();
+    let mut body = b"WEBP".to_vec();
+    let mut header = vec![0x10 | 0x02, 0, 0, 0]; // alpha, animation
+    u24(&mut header, width - 1);
+    u24(&mut header, height - 1);
+    chunk(&mut body, b"VP8X", &header);
+    chunk(&mut body, b"ANIM", &[0, 0, 0, 0, 0, 0]); // transparent background, loops forever
+    let mut previous: Option<&image::RgbaImage> = None;
+    for (image, ms) in frames {
+        // Only the box that changed since the previous frame is stored (offsets are even).
+        let (mut x0, mut y0, mut x1, mut y1) = (0, 0, width, height);
+        if let Some(previous) = previous {
+            let changed: Vec<(u32, u32)> = image
+                .enumerate_pixels()
+                .filter(|(x, y, p)| previous.get_pixel(*x, *y) != *p)
+                .map(|(x, y, _)| (x, y))
+                .collect();
+            if !changed.is_empty() {
+                x0 = changed.iter().map(|c| c.0).min().unwrap_or(0) & !1;
+                y0 = changed.iter().map(|c| c.1).min().unwrap_or(0) & !1;
+                x1 = changed.iter().map(|c| c.0).max().unwrap_or(0) + 1;
+                y1 = changed.iter().map(|c| c.1).max().unwrap_or(0) + 1;
+            }
+        }
+        previous = Some(image);
+        let region = image::imageops::crop_imm(image, x0, y0, x1 - x0, y1 - y0).to_image();
+        let still = encode_rgba(&region)?;
+        let mut frame = Vec::new();
+        u24(&mut frame, x0 / 2);
+        u24(&mut frame, y0 / 2);
+        u24(&mut frame, x1 - x0 - 1);
+        u24(&mut frame, y1 - y0 - 1);
+        u24(&mut frame, *ms);
+        frame.push(0b10); // no blending, no disposal: the box replaces that part of the canvas
+        chunk(
+            &mut frame,
+            b"VP8L",
+            vp8l(&still).ok_or_else(Fail::internal)?,
+        );
+        chunk(&mut body, b"ANMF", &frame);
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend_from_slice(&body);
     Ok(out)
 }
 fn centered(width: u32, height: u32, ratio: f64) -> Crop {
@@ -621,26 +779,62 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                     "Emotes must be square and at least 112 pixels.",
                 ));
             }
-            let hash = content_hash(
-                bytes,
-                kind,
-                &Crop {
-                    x: 0,
-                    y: 0,
-                    width,
-                    height,
-                },
-            );
+            let format = sniff(bytes).ok_or_else(Fail::internal)?;
+            let animation = animation(bytes, format, width)?;
+            let whole = Crop {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            };
+            // Animated emotes get their own prefix, so a file uploaded before animation was kept
+            // (and stored as its first frame) never shares cached object keys with it.
+            let hash = match &animation {
+                None => content_hash(bytes, kind, &whole),
+                Some(_) => content_hash(&[bytes, b"animated"].concat(), kind, &whole),
+            };
             let prefix = format!("emotes/{hash}");
             let mut variants = Vec::new();
+            let mut fingerprints = fingerprints;
             for size in crate::emotes::SIZES {
-                let resized = image.resize_exact(size, size, FilterType::Lanczos3);
+                let Some((frames, _)) = &animation else {
+                    let resized = image.resize_exact(size, size, FilterType::Lanczos3);
+                    variants.push(Variant {
+                        key: format!("{prefix}/{size}.webp"),
+                        bytes: encode(&resized)?,
+                        width: size,
+                        height: size,
+                    });
+                    continue;
+                };
+                let frames: Vec<(image::RgbaImage, u32)> = frames
+                    .iter()
+                    .map(|(frame, ms)| {
+                        let frame = match size {
+                            112 => frame.clone(),
+                            _ => image::imageops::resize(frame, size, size, FilterType::Lanczos3),
+                        };
+                        (frame, *ms)
+                    })
+                    .collect();
                 variants.push(Variant {
                     key: format!("{prefix}/{size}.webp"),
-                    bytes: encode(&resized)?,
+                    bytes: encode_animation(&frames)?,
                     width: size,
                     height: size,
                 });
+                // The first frame, for viewers who reduce motion.
+                variants.push(Variant {
+                    key: format!("{prefix}/{size}.still.webp"),
+                    bytes: encode_rgba(&frames[0].0)?,
+                    width: size,
+                    height: size,
+                });
+            }
+            if let Some((_, hashes)) = animation {
+                fingerprints.extend(hashes);
+                fingerprints.sort();
+                fingerprints.dedup();
             }
             Ok(Processed {
                 stored: prefix,
@@ -1361,21 +1555,100 @@ mod storage_tests {
     }
 
     #[test]
-    fn emotes_are_static_sized_webp_with_transparency() {
-        let animated = process(
+    fn animated_emotes_keep_their_frames_with_first_frame_stills() {
+        use image::AnimationDecoder;
+        // Two 100 ms frames: red, then green.
+        let processed = process(
             include_bytes!("../tests/fixtures/emote-animated.png"),
             Kind::Emote,
             None,
         )
         .unwrap();
-        for v in animated.variants {
-            let decoded = image::load_from_memory(&v.bytes).unwrap().to_rgba8();
-            assert_eq!(
-                decoded.get_pixel(14, 14).0,
-                [200, 30, 30, 255],
-                "Animation uses its first frame"
+        assert!(processed.animated());
+        assert_eq!(processed.variants.len(), 6);
+        for size in crate::emotes::SIZES {
+            let file = |name: &str| {
+                processed
+                    .variants
+                    .iter()
+                    .find(|v| v.key == format!("{}/{size}{name}", processed.stored))
+                    .unwrap()
+            };
+            let decoder =
+                image::codecs::webp::WebPDecoder::new(Cursor::new(&file(".webp").bytes)).unwrap();
+            assert!(decoder.has_animation());
+            let frames = decoder.into_frames().collect_frames().unwrap();
+            let middle = |f: &image::Frame| f.buffer().get_pixel(size / 2, size / 2).0;
+            assert_eq!(frames.len(), 2);
+            assert_eq!(middle(&frames[0]), [200, 30, 30, 255]);
+            assert_eq!(middle(&frames[1]), [30, 200, 30, 255]);
+            assert!(
+                frames
+                    .iter()
+                    .all(|f| f.delay().numer_denom_ms() == (100, 1) && f.buffer().width() == size)
             );
+            let still = file(".still.webp");
+            assert!(!still.bytes.windows(4).any(|w| w == b"ANIM"));
+            let still = image::load_from_memory(&still.bytes).unwrap().to_rgba8();
+            assert_eq!(still.get_pixel(size / 2, size / 2).0, [200, 30, 30, 255]);
         }
+        // Each frame's pixels are fingerprinted, so a blocked image can't hide behind frame one.
+        let green = image::RgbaImage::from_pixel(112, 112, image::Rgba([30, 200, 30, 255]));
+        assert!(
+            processed
+                .fingerprints
+                .contains(&removal::pixel_hash(&green))
+        );
+
+        // A GIF: repeated frames merge, and a 0 ms delay plays at 100 ms as in browsers.
+        let gif = |frames: &[(u8, u32)], side: u32| {
+            let mut out = Vec::new();
+            {
+                let mut encoder = image::codecs::gif::GifEncoder::new(&mut out);
+                for (shade, ms) in frames {
+                    let buffer =
+                        image::RgbaImage::from_pixel(side, side, image::Rgba([*shade, 0, 0, 255]));
+                    let delay = image::Delay::from_numer_denom_ms(*ms, 1);
+                    encoder
+                        .encode_frame(image::Frame::from_parts(buffer, 0, 0, delay))
+                        .unwrap();
+                }
+            }
+            out
+        };
+        let processed = process(
+            &gif(&[(10, 0), (10, 40), (250, 60)], 112),
+            Kind::Emote,
+            None,
+        )
+        .unwrap();
+        let animated = &processed
+            .variants
+            .iter()
+            .find(|v| v.key.ends_with("/112.webp"))
+            .unwrap();
+        let frames = image::codecs::webp::WebPDecoder::new(Cursor::new(&animated.bytes))
+            .unwrap()
+            .into_frames()
+            .collect_frames()
+            .unwrap();
+        let delays: Vec<_> = frames
+            .iter()
+            .map(|f| f.delay().numer_denom_ms().0)
+            .collect();
+        assert_eq!(delays, [140, 60]);
+        // A one-frame GIF is a still emote.
+        let still = process(&gif(&[(10, 0)], 112), Kind::Emote, None).unwrap();
+        assert!(!still.animated() && still.variants.len() == 3);
+        let frames: Vec<(u8, u32)> = (0..=EMOTE_FRAMES as u8).map(|i| (i, 50)).collect();
+        assert!(process(&gif(&frames, 112), Kind::Emote, None).is_err());
+        assert!(process(&gif(&[(10, 50), (20, 50)], 1026), Kind::Emote, None).is_err());
+        // GIFs are for emotes only.
+        assert!(process(&gif(&[(10, 0)], 400), Kind::Avatar, None).is_err());
+    }
+
+    #[test]
+    fn emotes_are_static_sized_webp_with_transparency() {
         let source = include_bytes!("../tests/fixtures/avatar-indexed-trns.png");
         let processed = process(source, Kind::Emote, None).unwrap();
         assert_eq!(
