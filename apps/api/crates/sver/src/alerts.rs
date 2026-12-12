@@ -40,12 +40,15 @@ pub async fn community(
     guild: Option<&str>,
     payload: &Value,
 ) -> Res<()> {
-    file(db, recipient, actor, kind, key, guild, payload, true).await
+    file(db, recipient, actor, kind, key, guild, payload, true)
+        .await
+        .map(drop)
 }
 /// A notice the recipient's per-type preferences can't turn off, filed with no guild so a guild
 /// mute can't hide it either: guild leadership changes, where silence would help a hijacker. Its
 /// key is marked (`{kind}:unmutable:…`) so the push workers skip the preference too
-/// ([`PUSH_OFF`]).
+/// ([`PUSH_OFF`]). True when it was filed (not dropped for a block or an ineligible
+/// recipient), so the caller can email it too.
 pub async fn unmutable(
     db: &mut sqlx::PgConnection,
     recipient: &str,
@@ -53,7 +56,7 @@ pub async fn unmutable(
     kind: &str,
     key: &str,
     payload: &Value,
-) -> Res<()> {
+) -> Res<bool> {
     file(db, recipient, actor, kind, key, None, payload, false).await
 }
 #[allow(clippy::too_many_arguments)]
@@ -66,21 +69,21 @@ async fn file(
     guild: Option<&str>,
     payload: &Value,
     preferences: bool,
-) -> Res<()> {
+) -> Res<bool> {
     if !COMMUNITY_TYPES.contains(&kind) {
         return Err(Fail::internal());
     }
     if let Some(actor) = actor
         && (recipient == actor || profiles::blocked_between(db, recipient, actor).await?)
     {
-        return Ok(());
+        return Ok(false);
     }
     let actor = actor.unwrap_or(recipient);
     if profiles::channel_user_by_id(db, recipient)
         .await?
         .is_none_or(|u| !u.eligible)
     {
-        return Ok(());
+        return Ok(false);
     }
     let (site, push): (bool, bool) = if preferences {
         sqlx::query_as("SELECT coalesce(t.site,true),coalesce(t.push,true) FROM (SELECT 1) one LEFT JOIN notification_type_settings t ON t.user_id=$1 AND t.kind=$2")
@@ -94,19 +97,19 @@ async fn file(
         format!("{kind}:unmutable:{key}")
     };
     if !site && !push {
-        return Ok(());
+        return Ok(false);
     }
     let id: Option<String> = sqlx::query_scalar("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload,guild_id,site_visible) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
         ON CONFLICT(user_id,event_key) DO UPDATE SET created_at=now(),read_at=NULL,payload=EXCLUDED.payload,site_visible=EXCLUDED.site_visible
         WHERE notifications.kind='dm' AND notifications.read_at IS NOT NULL RETURNING id")
         .bind(profiles::new_id()).bind(recipient).bind(kind).bind(actor).bind(key).bind(payload).bind(guild).bind(site).fetch_optional(&mut *db).await?;
-    if let Some(id) = id.filter(|_| push) {
+    if let Some(id) = id.as_ref().filter(|_| push) {
         sqlx::query("INSERT INTO push_jobs(id,subscription_id,notification_id) SELECT gen_random_uuid()::text,id,$2 FROM push_subscriptions WHERE user_id=$1 ON CONFLICT DO NOTHING")
-            .bind(recipient).bind(&id).execute(&mut *db).await?;
+            .bind(recipient).bind(id).execute(&mut *db).await?;
         sqlx::query("INSERT INTO expo_push_jobs(id,device_id,notification_id) SELECT gen_random_uuid()::text,id,$2 FROM expo_devices WHERE user_id=$1 ON CONFLICT DO NOTHING")
-            .bind(recipient).bind(&id).execute(&mut *db).await?;
+            .bind(recipient).bind(id).execute(&mut *db).await?;
     }
-    Ok(())
+    Ok(id.is_some())
 }
 
 /// A direct-message notice the recipient has since read, or whose conversation they've read or
