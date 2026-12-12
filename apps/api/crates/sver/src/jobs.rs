@@ -82,6 +82,9 @@ pub async fn tick(app: &App) -> Result<()> {
     if crate::analytics::tick(app).await.is_err() {
         eprintln!("analytics_event=retention outcome=retry");
     }
+    if crate::analytics::rollup::tick(app).await.is_err() {
+        eprintln!("analytics_event=rollup outcome=retry");
+    }
     if crate::commands::tick(app).await.is_err() {
         eprintln!("commands_event=timers outcome=retry");
     }

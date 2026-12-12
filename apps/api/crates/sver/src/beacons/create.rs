@@ -83,6 +83,17 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     .bind(&ids)
     .fetch_all(&mut *db)
     .await?;
+    let exporting: Vec<String> = sqlx::query_scalar(
+        "SELECT beacon_id FROM beacon_jobs WHERE beacon_id=ANY($1) AND kind='EXPORT'",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *db)
+    .await?;
+    let exported: Vec<String> = beacons
+        .iter()
+        .filter(|b| b.export_key.is_some())
+        .map(|b| b.id.clone())
+        .collect();
     let mut items = present(&app, &mut db, beacons, Some(&user), true).await?;
     for item in &mut items {
         let id = item["beacon"]["id"]
@@ -97,6 +108,13 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         };
         item["stats"] = json!({"completions":count("COMPLETION"),"follows":count("FOLLOW"),"live_joins":count("LIVE_JOIN")});
         item["clip_restricted"] = json!(restricted.contains(&id));
+        // The vertical export: being made, ready to download, or failed with a reason.
+        item["export"] = json!({
+            "making": exporting.contains(&id),
+            "ready": exported.contains(&id),
+            "caption": item["beacon"]["export_caption"],
+            "failure": item["beacon"]["export_failure"],
+        });
     }
     // Approved public clips of this channel (only those can become Beacons), newest first, with a
     // short-lived preview for the crop tool.

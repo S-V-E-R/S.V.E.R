@@ -132,6 +132,8 @@ struct Live {
     started_at: DateTime<Utc>,
     title: String,
     category: Option<String>,
+    /// The streamer's tags (docs/CHANNEL_ADDITIONS.md "Stream tags").
+    tags: Vec<String>,
     viewers: i64,
 }
 
@@ -265,7 +267,7 @@ pub async fn live(
     axum::extract::Query(query): axum::extract::Query<LiveQuery>,
 ) -> Res<Response> {
     let owner = owner_id(&app, &name).await?;
-    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
+    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,coalesce(s.tags,'{}') AS tags,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
         .bind(&owner).fetch_optional(&app.db).await?;
     let Some(b) = current else {
         // An offline channel may host a live one; its page shows that stream.
@@ -350,7 +352,7 @@ pub async fn live(
     };
     Ok(private_json(json!({
         "live": true, "broadcast_id": b.id, "state": b.state, "title": b.title,
-        "category": b.category, "started_at": b.started_at, "viewers": b.viewers,
+        "category": b.category, "tags": b.tags, "started_at": b.started_at, "viewers": b.viewers,
         "is_owner": viewer.as_ref().is_some_and(|v| v.id == owner), "mature": mature,
         "mature_warn": mature && !skip_warning,
         "playback": {"webrtc": webrtc, "hls": hls, "preferred": preferred},
@@ -411,6 +413,34 @@ pub struct Beat {
     /// For an outside link: the referring site's host name.
     #[serde(default)]
     referrer: Option<String>,
+}
+
+/// The coarse device class kept on a visit (docs/ANALYTICS.md "Audience"); the user agent itself
+/// is never stored. ponytail: iPadOS Safari reports as a Mac, so it counts as `computer`.
+fn device(headers: &HeaderMap, desktop: bool) -> &'static str {
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let has = |s: &str| ua.contains(s);
+    if desktop {
+        "desktop_app"
+    } else if has("okhttp") {
+        "android_app"
+    } else if has("CFNetwork") && has("Darwin") {
+        "ios_app"
+    } else if headers
+        .get("sec-ch-ua-mobile")
+        .is_some_and(|v| v.as_bytes() == b"?1")
+    {
+        "phone"
+    } else if has("iPad") || has("Tablet") || (has("Android") && !has("Mobile")) {
+        "tablet"
+    } else if ["Mobi", "iPhone", "iPod", "Android"].into_iter().any(has) {
+        "phone"
+    } else {
+        "computer"
+    }
 }
 
 /// Sent every ten seconds by a player whose media is advancing. Signed-in viewers count once per
@@ -501,6 +531,7 @@ pub async fn beat(
         };
         let referrer = crate::analytics::referrer_host(input.referrer.as_deref());
         let counted = matches!(level.name(), "counted" | "trusted");
+        let country = app.config.networks.country(ip);
         crate::analytics::beat(
             &app,
             &input.broadcast_id,
@@ -509,6 +540,8 @@ pub async fn beat(
             source,
             referrer.as_deref(),
             counted,
+            device(&headers, headers.contains_key("authorization")),
+            country.as_deref(),
         )
         .await?;
     }
@@ -615,6 +648,61 @@ pub fn routes() -> Router<App> {
         .route("/api/channels/{username}/overlay", get(overlay))
         .route("/api/channels/{username}/live/beat", post(beat))
         .route("/api/channels/{username}/live/problem", post(problem))
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::{HeaderMap, device};
+
+    fn class(ua: &str, mobile_hint: bool, desktop: bool) -> &'static str {
+        let mut h = HeaderMap::new();
+        h.insert("user-agent", ua.parse().unwrap());
+        if mobile_hint {
+            h.insert("sec-ch-ua-mobile", "?1".parse().unwrap());
+        }
+        device(&h, desktop)
+    }
+
+    #[test]
+    fn classifies_each_rule() {
+        let chrome_win = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+        assert_eq!(class(chrome_win, false, true), "desktop_app");
+        assert_eq!(class("okhttp/4.12.0", false, false), "android_app");
+        assert_eq!(
+            class("SVER/12 CFNetwork/1568.200.51 Darwin/24.1.0", false, false),
+            "ios_app"
+        );
+        assert_eq!(
+            class("Mozilla/5.0 (Linux) Chrome/131", true, false),
+            "phone"
+        );
+        assert_eq!(
+            class(
+                "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) Safari/604.1",
+                false,
+                false
+            ),
+            "tablet"
+        );
+        assert_eq!(
+            class(
+                "Mozilla/5.0 (Linux; Android 14; SM-X710) Chrome/131 Safari/537.36",
+                false,
+                false
+            ),
+            "tablet"
+        );
+        assert_eq!(
+            class(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148",
+                false,
+                false
+            ),
+            "phone"
+        );
+        assert_eq!(class(chrome_win, false, false), "computer");
+        assert_eq!(device(&HeaderMap::new(), false), "computer");
+    }
 }
 
 #[cfg(test)]
