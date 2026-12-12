@@ -6,6 +6,8 @@ import { useAuth } from "./auth";
 import { factionColor, factionLabel } from "./brand";
 import { CREATOR_TIERS, PLATFORM_NAMES, SUPPORTER_TIERS, mentions, merge, outsideRole, retryDelay, subBadge } from "./chat-rules";
 import { cookieHeader } from "./cookies";
+import { canDelete, chatRules, modRole, type ChatRules, type ModRole } from "./mod-rules";
+import { ChatModes, MessageActions } from "./mod-tools";
 import { SafetySheet, type SafetyTarget } from "./safety";
 import { loadJar, newId } from "./session";
 import { isChatMessage, type ChatMessage } from "./types";
@@ -44,6 +46,12 @@ export function Chat({ username, squad, host, onRoomGone }: { username: string; 
   const [reporting, setReporting] = useState<SafetyTarget | null>(null);
   // Hidden at once after a block; the server leaves them out of history and the socket from then on.
   const [blocked, setBlocked] = useState<Set<string>>(new Set());
+  // Owner, moderator or staff of this channel (the moderation view answers 403 to anyone else). Not in a
+  // co-stream's shared chat, whose restrictions stay on the website.
+  const [role, setRole] = useState<ModRole | null>(null);
+  const [rules, setRules] = useState<ChatRules | null>(null);
+  const [moderating, setModerating] = useState<ChatMessage | null>(null);
+  const [modes, setModes] = useState(false);
   // The id of a send that may have reached the server; resending the same text reuses it, so a retry never posts twice.
   const pending = useRef<{ id: string; text: string } | null>(null);
 
@@ -65,6 +73,27 @@ export function Chat({ username, squad, host, onRoomGone }: { username: string; 
     apply(result.data);
     setError("");
   }, [path, apply, onRoomGone]);
+
+  const loadRole = useCallback(async () => {
+    if (!account || squad) {
+      setRole(null);
+      return;
+    }
+    const result = await send<{ role?: unknown; settings?: unknown; followers_only_until?: unknown }>("GET", `${path}/moderation`);
+    if (!result.ok) {
+      setRole(null);
+      return;
+    }
+    setRole(modRole(result.data.role));
+    setRules(chatRules(result.data.settings));
+    setFollowersOnly(typeof result.data.followers_only_until === "string" ? result.data.followers_only_until : null);
+  }, [account, squad, path]);
+
+  useEffect(() => {
+    // The role arrives after the request, as the history does below.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadRole();
+  }, [loadRole]);
 
   useEffect(() => {
     let closed = false;
@@ -236,9 +265,14 @@ export function Chat({ username, squad, host, onRoomGone }: { username: string; 
     if (message.outside) return { type: "outside_message", id: message.id, label: "message", username: null, displayName: message.outside.name };
     return { type: "chat_message", id: message.id, label: "message", username: message.author.username, displayName: message.author.display_name };
   };
+  // From the moderation sheet, someone else's line can still be reported (or its author blocked).
+  const moderatingTarget = moderating && moderating.author.username !== account?.username ? report(moderating) : null;
   return (
     <Frame>
-      <Text style={styles.heading}>Chat</Text>
+      <View style={styles.header}>
+        <Text style={styles.heading}>Chat</Text>
+        {role ? <Pressable accessibilityRole="button" onPress={() => { void loadRole(); setModes(true); }} style={[styles.modes, { borderColor: colors.accent }]}><Text style={[styles.modesText, { color: colors.accentLight }]}>Chat modes</Text></Pressable> : null}
+      </View>
       {error ? <Notice>{error}</Notice> : null}
       {pinned ? (
         <View style={[styles.pin, { borderColor: hexAlpha(colors.accent, 0.32) }]} accessibilityLabel={`Pinned message from ${pinned.author.display_name}: ${pinned.body ?? ""}`}>
@@ -252,10 +286,21 @@ export function Chat({ username, squad, host, onRoomGone }: { username: string; 
           .map(message => {
             const target = report(message);
             const mine = mentions(message, account?.username);
-            return <Message key={message.id} message={message} host={squad ? host ?? null : null} mentioned={mine} highlight={message.tribute || message.highlighted || mine ? highlight : undefined} onReport={target ? () => setReporting(target) : undefined} />;
+            const moderate = canDelete(role, account?.username, message);
+            const press = moderate ? () => setModerating(message) : target ? () => setReporting(target) : undefined;
+            return <Message key={message.id} message={message} host={squad ? host ?? null : null} mentioned={mine} moderate={moderate} highlight={message.tribute || message.highlighted || mine ? highlight : undefined} onReport={press} />;
           })}
       </View>
-      {messages.length > 0 ? <Text style={styles.hint}>Press and hold a message to report it. On a S.V.E.R account’s message, you can also block its author.</Text> : null}
+      {messages.length > 0 ? <Text style={styles.hint}>{role ? "Press and hold a message to delete it, time out or ban its author, or report it." : "Press and hold a message to report it. On a S.V.E.R account’s message, you can also block its author."}</Text> : null}
+      <MessageActions message={moderating} role={role} channel={username} path={path} onClose={() => setModerating(null)}
+        onDeleted={id => setMessages(current => current.filter(message => message.id !== id))}
+        onReport={moderatingTarget ? () => setReporting(moderatingTarget) : undefined} />
+      <ChatModes visible={modes} path={path} followersOnly={followersOnly} subsOnly={subsOnly} rules={rules} onClose={() => setModes(false)}
+        onChanged={change => {
+          if (change.followersOnly !== undefined) setFollowersOnly(change.followersOnly);
+          if (change.subsOnly !== undefined) setSubsOnly(change.subsOnly);
+          if (change.rules) setRules(change.rules);
+        }} />
       <SafetySheet target={reporting} onClose={() => setReporting(null)} onBlocked={name => setBlocked(current => new Set(current).add(name))} />
       {followersOnly ? <Text style={styles.hint}>Shield mode until {time(followersOnly)}: only followers of at least 10 minutes with accounts 7+ days old can chat, links are off and slow mode is on.</Text> : null}
       {subsOnly ? <Text style={styles.hint}>Subscriber-only chat.</Text> : null}
@@ -272,7 +317,7 @@ export function Chat({ username, squad, host, onRoomGone }: { username: string; 
   );
 }
 
-function Message({ message, host, mentioned, highlight, onReport }: { message: ChatMessage; host: string | null; mentioned: boolean; highlight?: string; onReport?: () => void }) {
+function Message({ message, host, mentioned, moderate, highlight, onReport }: { message: ChatMessage; host: string | null; mentioned: boolean; moderate?: boolean; highlight?: string; onReport?: () => void }) {
   const outside = message.outside;
   const platform = outside ? PLATFORM_NAMES[outside.platform] ?? outside.platform : null;
   const color = outside ? ink : factionColor(message.author.faction);
@@ -314,16 +359,20 @@ function Message({ message, host, mentioned, highlight, onReport }: { message: C
   const label = mentioned ? "Mentions you" : undefined;
   if (!onReport) return <View style={style} accessibilityHint={label}>{content}</View>;
   const blockable = !outside && !!message.author.username;
+  const action = moderate ? "Moderate" : blockable ? "Report or block" : "Report";
   return (
-    <Pressable style={style} onLongPress={onReport} accessibilityRole="button" accessibilityHint={[label, blockable ? "Press and hold to report or block" : "Press and hold to report"].filter(Boolean).join(". ")}
-      accessibilityActions={[{ name: "longpress", label: blockable ? "Report or block" : "Report" }]} onAccessibilityAction={onReport}>
+    <Pressable style={style} onLongPress={onReport} accessibilityRole="button" accessibilityHint={[label, `Press and hold to ${action.toLowerCase()}`].filter(Boolean).join(". ")}
+      accessibilityActions={[{ name: "longpress", label: action }]} onAccessibilityAction={onReport}>
       {content}
     </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
-  heading: { fontFamily: "Cinzel_800ExtraBold", color: ink, fontSize: 22, marginBottom: 12 },
+  heading: { fontFamily: "Cinzel_800ExtraBold", color: ink, fontSize: 22 },
+  header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 },
+  modes: { borderWidth: 1, minHeight: 36, paddingHorizontal: 10, justifyContent: "center" },
+  modesText: { fontFamily: "Barlow_600SemiBold", fontSize: 14 },
   list: { gap: 0 },
   empty: { color: inkMuted, fontFamily: "Barlow_400Regular", fontSize: 15, paddingVertical: 8 },
   message: { paddingVertical: 8, gap: 2 },

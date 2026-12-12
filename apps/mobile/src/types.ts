@@ -92,6 +92,8 @@ export type ChatMessage = {
   editor?: boolean;
   /** Live: the author is one of this channel's VIPs now (the VIP badge). */
   vip?: boolean;
+  /** Live: the author is the owner, a moderator or staff, so nobody times them out or bans them (chat.rs). */
+  protected?: boolean;
   /** A Skill's name when the message played one (bought on the website). */
   skill?: string | null;
   mentions?: string[];
