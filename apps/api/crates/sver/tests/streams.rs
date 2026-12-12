@@ -32,6 +32,8 @@ mod analytics;
 mod bans;
 #[path = "streams/beacons.rs"]
 mod beacons;
+#[path = "streams/bluesky.rs"]
+mod bluesky;
 #[path = "streams/boards.rs"]
 mod boards;
 #[path = "streams/catalog.rs"]
@@ -604,6 +606,23 @@ async fn discord_bot() {
     let app = App::new(db.clone(), config).await.unwrap();
     let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
     let result = tokio::spawn(async move { discord::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bluesky_go_live_posts() {
+    let _apis = OUTSIDE_APIS.lock().await;
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { bluesky::exercise(&env).await }).await;
     db.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)
