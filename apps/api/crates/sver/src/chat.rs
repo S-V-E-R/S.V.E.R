@@ -502,6 +502,9 @@ pub(crate) struct Row {
     /// Live: the author is one of this channel's editors now (docs/CHANNEL_ADDITIONS.md), for
     /// the Editor badge. Gives no chat powers.
     editor: bool,
+    /// Live: the author is one of this channel's VIPs now (in shared chat: any member channel's),
+    /// for the VIP badge.
+    vip: bool,
     /// Read only where a query asks for it (a MAGNet room, whose lines come from many channels).
     #[sqlx(default)]
     channel_id: Option<String>,
@@ -514,7 +517,7 @@ impl Row {
     }
     pub(crate) fn json(mut self, app: &App) -> Value {
         profiles::hydrate(app, &mut self.author);
-        json!({"id": self.id, "seq": self.seq, "author": self.author, "body": self.body, "created_at": self.created_at, "role": self.role, "mentions":self.mentions, "reply":self.reply, "origin":self.origin, "tribute":self.tribute, "sub":self.sub, "highlighted":self.highlighted, "creator_tier":self.creator_tier, "skill":self.skill, "gif":self.gif, "supporter":self.supporter, "protected":self.protected, "moderator":self.moderator, "editor":self.editor, "loyalty":crate::progression::loyalty(self.earned.unwrap_or(0))})
+        json!({"id": self.id, "seq": self.seq, "author": self.author, "body": self.body, "created_at": self.created_at, "role": self.role, "mentions":self.mentions, "reply":self.reply, "origin":self.origin, "tribute":self.tribute, "sub":self.sub, "highlighted":self.highlighted, "creator_tier":self.creator_tier, "skill":self.skill, "gif":self.gif, "supporter":self.supporter, "protected":self.protected, "moderator":self.moderator, "editor":self.editor, "vip":self.vip, "loyalty":crate::progression::loyalty(self.earned.unwrap_or(0))})
     }
 }
 pub(crate) fn select() -> String {
@@ -528,6 +531,7 @@ pub(crate) fn select() -> String {
         {} AS supporter,
         EXISTS(SELECT 1 FROM channel_moderators d WHERE d.user_id=m.author_id AND (d.channel_id=m.channel_id OR d.channel_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id))) AS moderator,
         EXISTS(SELECT 1 FROM channel_editors ed WHERE ed.user_id=m.author_id AND (ed.channel_id=m.channel_id OR ed.channel_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id))) AS editor,
+        EXISTS(SELECT 1 FROM channel_vips vp WHERE vp.user_id=m.author_id AND (vp.channel_id=m.channel_id OR vp.channel_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id))) AS vip,
         (coalesce(m.author_id=m.channel_id,false) OR m.author_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id)
             OR EXISTS(SELECT 1 FROM channel_moderators d WHERE d.user_id=m.author_id AND (d.channel_id=m.channel_id OR d.channel_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id)))
             OR EXISTS(SELECT 1 FROM staff_roles sr WHERE sr.user_id=m.author_id)) AS protected,

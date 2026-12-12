@@ -56,6 +56,12 @@ pub async fn role_of(app: &App, channel: &str, user: &auth::User) -> Res<Option<
     }
     Ok(None)
 }
+/// Whether the person is one of this channel's VIPs (docs/LIVE_STREAMS.md "VIPs"), while verified
+/// and in good standing like a moderator. A VIP is no moderation role: it only eases chat rules.
+pub async fn vip(app: &App, channel: &str, user: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_vips v JOIN channel_users u ON u.id=v.user_id WHERE v.channel_id=$1 AND v.user_id=$2 AND u.eligible AND u.email_verified)")
+        .bind(channel).bind(user).fetch_one(&app.db).await?)
+}
 pub(crate) async fn actor(app: &App, jar: &CookieJar, channel: &str) -> Res<(auth::User, Role)> {
     let user = profiles::signed_in(app, jar).await?;
     let role = role_of(app, channel, &user)
@@ -419,6 +425,7 @@ struct LazyRole<'a> {
     channel: &'a str,
     user: &'a auth::User,
     role: Option<Option<Role>>,
+    vip: Option<bool>,
 }
 impl LazyRole<'_> {
     async fn get(&mut self) -> Res<Option<Role>> {
@@ -429,8 +436,20 @@ impl LazyRole<'_> {
         self.role = Some(role);
         Ok(role)
     }
+    /// A channel role or VIP: the people the chat rules below ease up for.
+    async fn trusted(&mut self) -> Res<bool> {
+        if self.get().await?.is_some() {
+            return Ok(true);
+        }
+        if let Some(vip) = self.vip {
+            return Ok(vip);
+        }
+        let vip = vip(self.app, self.channel, &self.user.id).await?;
+        self.vip = Some(vip);
+        Ok(vip)
+    }
 }
-/// Banned words (no role exemption) and the link rule (channel roles exempt), then the slow-mode
+/// Banned words (no role exemption) and the link rule (channel roles and VIPs exempt), then the slow-mode
 /// seconds that apply. Shield mode raises the link block and slow mode to its floors.
 fn words_and_slow(rules: &SendRules, body: &str, exempt: bool) -> Res<i32> {
     check_content(body, &rules.words, rules.links || rules.shield, exempt)?;
@@ -452,8 +471,8 @@ pub(crate) async fn check_words(
     words_and_slow(&rules, body, exempt).map(drop)
 }
 /// Whether the person may chat here at all, whatever they say: no ban or timeout, and past shield
-/// mode's followers-only gate, the minimum account age and the chat rank gate (channel roles are
-/// exempt from all but the first). Also gates what else needs chat standing, like emote reports.
+/// mode's followers-only gate, the minimum account age and the chat rank gate (channel roles and
+/// VIPs are exempt from all but the first). Also gates what else needs chat standing, like emote reports.
 async fn standing<'a>(
     app: &'a App,
     channel: &'a str,
@@ -466,10 +485,11 @@ async fn standing<'a>(
         channel,
         user,
         role: None,
+        vip: None,
     };
     // Shield mode (and the spike prompt): while it is up, only people who followed at least 10
-    // minutes ago (and channel roles) can chat, so a burst of new accounts can't flood it.
-    if rules.shield && role.get().await?.is_none() {
+    // minutes ago (and channel roles and VIPs) can chat, so a burst of new accounts can't flood it.
+    if rules.shield && !role.trusted().await? {
         let follower: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM follows WHERE follower_id=$1 AND following_id=$2 AND created_at<=now()-interval '10 minutes')")
             .bind(&user.id)
             .bind(channel)
@@ -490,15 +510,14 @@ async fn standing<'a>(
     let new = rules
         .joined
         .is_some_and(|at| at > Utc::now() - Duration::days(min_days.into()));
-    if min_days > 0 && new && role.get().await?.is_none() {
+    if min_days > 0 && new && !role.trusted().await? {
         return Err(Fail::denied(format!(
             "Chat here needs an account at least {min_days} day{} old.",
             if min_days == 1 { "" } else { "s" }
         )));
     }
     // The chat rank gate (docs/PROGRESSION.md section 5).
-    if crate::progression::loyalty(rules.earned) < rules.min_loyalty && role.get().await?.is_none()
-    {
+    if crate::progression::loyalty(rules.earned) < rules.min_loyalty && !role.trusted().await? {
         return Err(Fail::denied(format!(
             "Chat here needs the {} loyalty rank. Watch and chat on this channel to earn it.",
             crate::progression::LOYALTY[rules.min_loyalty as usize].0
@@ -518,21 +537,27 @@ pub struct Checked {
 }
 pub async fn check_send(app: &App, channel: &str, user: &auth::User, body: &str) -> Res<Checked> {
     let (rules, mut role) = standing(app, channel, user).await?;
-    // Subscriber-only chat and subscriber emotes; channel roles are exempt.
+    // Subscriber-only chat (channel roles and VIPs exempt) and subscriber emotes (roles exempt: a
+    // VIP still subscribes for them).
     let tier = crate::subs::active_tier(app, channel, &user.id).await?;
     let tokens: Vec<&str> = body.split_whitespace().collect();
     let locked: Option<i16> = sqlx::query_scalar("SELECT max(tier) FROM channel_emotes WHERE channel_id=$1 AND status='VISIBLE' AND tier>coalesce($2,0::smallint) AND code=ANY($3)")
         .bind(channel).bind(tier).bind(&tokens).fetch_one(&app.db).await?;
-    if (locked.is_some() || (tier.is_none() && rules.subs_only)) && role.get().await?.is_none() {
-        return Err(match locked {
-            Some(t) => Fail::bad(format!("That emote is for Tier {t} subscribers.")),
-            None => Fail::denied("Chat is subscribers-only right now."),
-        });
+    if let Some(t) = locked
+        && role.get().await?.is_none()
+    {
+        return Err(Fail::bad(format!(
+            "That emote is for Tier {t} subscribers."
+        )));
     }
-    // AutoMod (caps, repeats, spam) with the channel's warn-and-timeout ladder; roles exempt.
+    if tier.is_none() && rules.subs_only && !role.trusted().await? {
+        return Err(Fail::denied("Chat is subscribers-only right now."));
+    }
+    // AutoMod (caps, repeats, spam) with the channel's warn-and-timeout ladder; roles exempt, VIPs not.
     crate::bot::automod(app, channel, user, body).await?;
+    // Slow mode and the link rule: roles and VIPs exempt.
+    let slow = words_and_slow(&rules, body, role.trusted().await?)?;
     let role = role.get().await?;
-    let slow = words_and_slow(&rules, body, role.is_some())?;
     Ok(Checked { role, slow })
 }
 /// Takes the sender's slow-mode turn in each channel (`(channel, seconds)`), all or none. Call it
@@ -719,10 +744,14 @@ pub async fn view(
     let mut moderators: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {} FROM channel_moderators m JOIN channel_users c ON c.id=m.user_id WHERE m.channel_id=$1 ORDER BY m.appointed_at", profiles::chip_sql("c"))))
         .bind(&channel).fetch_all(&app.db).await?;
     // Only chip_sql with a literal alias is interpolated; channel values are bound.
+    let mut vips: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT {} FROM channel_vips v JOIN channel_users c ON c.id=v.user_id WHERE v.channel_id=$1 ORDER BY v.appointed_at", profiles::chip_sql("c"))))
+        .bind(&channel).fetch_all(&app.db).await?;
+    // Only chip_sql with a literal alias is interpolated; channel values are bound.
     let mut restrictions: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('user',{},'kind',r.kind,'until',r.until) FROM channel_restrictions r JOIN channel_users c ON c.id=r.user_id WHERE r.channel_id=$1 AND (r.kind='ban' OR r.until>now()) ORDER BY r.created_at DESC", profiles::chip_sql("c"))))
         .bind(&channel).fetch_all(&app.db).await?;
     moderators
         .iter_mut()
+        .chain(vips.iter_mut())
         .chain(restrictions.iter_mut())
         .for_each(|v| profiles::hydrate(&app, v));
     // Timeouts and bans waiting for a reason: a moderator sees their own, the owner and staff all
@@ -741,7 +770,7 @@ pub async fn view(
         "spike": spike,
         "followers_only_until": followers_only(&app, &channel).await?,
         "settings": {"slow_mode_seconds": slow, "block_links": links, "banned_words": words, "overlay_fade_seconds": fade, "allow_signatures": signatures, "min_loyalty": min_loyalty, "min_account_days": min_account_days, "gifs": crate::chat::gif_setting(&app, &channel).await?},
-        "moderators": moderators, "restrictions": restrictions, "log": log, "reviews": reviews,
+        "moderators": moderators, "vips": vips, "restrictions": restrictions, "log": log, "reviews": reviews,
     })))
 }
 
@@ -960,6 +989,7 @@ pub async fn sweep(
           OR EXISTS(SELECT 1 FROM follows f WHERE f.following_id=$1 AND f.follower_id=u.id AND f.created_at>now()-make_interval(mins=>$2)))
         AND u.id<>$1 AND u.id<>$4 AND u.id NOT IN (SELECT user_id FROM partners)
         AND NOT EXISTS(SELECT 1 FROM channel_moderators WHERE (channel_id=$1 OR channel_id IN (SELECT user_id FROM partners)) AND user_id=u.id)
+        AND NOT EXISTS(SELECT 1 FROM channel_vips WHERE channel_id=$1 AND user_id=u.id)
         AND NOT EXISTS(SELECT 1 FROM staff_roles WHERE user_id=u.id)
         AND NOT EXISTS(SELECT 1 FROM channel_restrictions WHERE channel_id=$1 AND user_id=u.id AND kind='ban')
         ORDER BY u.id LIMIT $5"))
@@ -1348,6 +1378,119 @@ pub async fn dismiss(
     Ok(Json(json!({"moderator": false})))
 }
 
+/// Most VIPs one channel can have.
+const MAX_VIPS: i64 = 100;
+/// POST /api/channels/{username}/vips: the owner or a moderator makes someone a VIP. No step-up:
+/// a VIP only eases chat rules and moderates nothing.
+pub async fn add_vip(
+    State(app): State<App>,
+    jar: CookieJar,
+    Path(name): Path<String>,
+    Json(input): Json<Appoint>,
+) -> Res<Json<Value>> {
+    let channel = channel(&app, &name).await?;
+    let (user, role) = actor(&app, &jar, &channel).await?;
+    if role == Role::Staff {
+        return Err(Fail::denied(
+            "Only the channel owner and moderators can add VIPs.",
+        ));
+    }
+    let target: String = sqlx::query_scalar("SELECT id FROM channel_users WHERE lower(username)=lower($1) AND eligible AND email_verified")
+        .bind(&input.username).fetch_optional(&app.db).await?
+        .ok_or_else(|| Fail::field("username", "VIPs need a verified account in good standing."))?;
+    if target == channel {
+        return Err(Fail::field(
+            "username",
+            "The broadcaster doesn't need to be a VIP.",
+        ));
+    }
+    if banned(&app, &channel, &target).await? {
+        return Err(Fail::field(
+            "username",
+            "Lift their ban before making them a VIP.",
+        ));
+    }
+    let mut tx = app.db.begin().await?;
+    // Serializes adds per channel so two at once can't pass the limit.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('channel_vips:' || $1))")
+        .bind(&channel)
+        .execute(&mut *tx)
+        .await?;
+    let already: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM channel_vips WHERE channel_id=$1 AND user_id=$2)",
+    )
+    .bind(&channel)
+    .bind(&target)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !already {
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM channel_vips WHERE channel_id=$1")
+                .bind(&channel)
+                .fetch_one(&mut *tx)
+                .await?;
+        if count >= MAX_VIPS {
+            return Err(Fail::field_owned(
+                "username",
+                format!("A channel can have up to {MAX_VIPS} VIPs. Remove one first."),
+            ));
+        }
+        sqlx::query("INSERT INTO channel_vips(channel_id,user_id) VALUES($1,$2)")
+            .bind(&channel)
+            .bind(&target)
+            .execute(&mut *tx)
+            .await?;
+        log(
+            &mut tx,
+            &channel,
+            &user.id,
+            role,
+            "add_vip",
+            Some(&target),
+            None,
+            json!({}),
+            "Made a VIP",
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"vip": true})))
+}
+/// DELETE /api/channels/{username}/vips/{target}: the owner or a moderator; staff for safety, audited.
+pub async fn remove_vip(
+    State(app): State<App>,
+    jar: CookieJar,
+    Path((name, target)): Path<(String, String)>,
+) -> Res<Json<Value>> {
+    let channel = channel(&app, &name).await?;
+    let (user, role) = actor(&app, &jar, &channel).await?;
+    let target = user_id(&app, &target).await?;
+    let mut tx = app.db.begin().await?;
+    let removed = sqlx::query("DELETE FROM channel_vips WHERE channel_id=$1 AND user_id=$2")
+        .bind(&channel)
+        .bind(&target)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        == 1;
+    if removed {
+        log(
+            &mut tx,
+            &channel,
+            &user.id,
+            role,
+            "remove_vip",
+            Some(&target),
+            None,
+            json!({}),
+            "Removed as a VIP",
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"vip": false})))
+}
+
 /// GET /api/channels/{username}/chatters: the owner's or a moderator's viewer list for the live
 /// stream (S.V.E.R Desktop's dock, `channel:read`). Like Twitch's, it names only people who
 /// chatted during this broadcast, which chat already shows; everyone else is a count.
@@ -1412,6 +1555,8 @@ pub fn routes() -> Router<App> {
             delete(lift),
         )
         .route("/api/channels/{username}/moderators", post(appoint))
+        .route("/api/channels/{username}/vips", post(add_vip))
+        .route("/api/channels/{username}/vips/{target}", delete(remove_vip))
         .route(
             "/api/channels/{username}/moderators/{target}",
             delete(dismiss),
