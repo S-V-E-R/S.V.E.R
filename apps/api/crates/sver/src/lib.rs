@@ -21,6 +21,7 @@ pub mod analytics;
 pub mod auth;
 pub mod bans;
 pub mod beacons;
+pub mod bluesky;
 pub mod boards;
 pub mod bot;
 pub mod catalog;
@@ -548,6 +549,7 @@ pub fn router(app: App) -> Router {
         .merge(money::routes())
         .merge(outside_emotes::routes())
         .merge(discord::routes())
+        .merge(bluesky::routes())
         .merge(discord::home::routes())
         .merge(discord::sync::routes())
         .merge(discord::community::routes())

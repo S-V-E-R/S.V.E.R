@@ -91,7 +91,8 @@ pub async fn exercise(e: &Env) {
         .0,
         StatusCode::BAD_REQUEST
     );
-    // Defaults: in-site and push on, email off. Email needs a verified address.
+    // Defaults: in-site, push and email all on. Email needs a verified address, so it shows off
+    // until then, and saving other switches before verifying keeps the default for later.
     let (status, settings) = call(
         e,
         "GET",
@@ -103,7 +104,40 @@ pub async fn exercise(e: &Env) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         (&settings["site"], &settings["push"], &settings["email"]),
-        (&json!(true), &json!(true), &json!(false))
+        (&json!(true), &json!(true), &json!(true))
+    );
+    let (status, settings) = call(
+        e,
+        "GET",
+        "/api/me/notifications/settings",
+        Some(&unverified),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (status, &settings["email"]),
+        (StatusCode::OK, &json!(false))
+    );
+    let (status, settings) = call(
+        e,
+        "PUT",
+        "/api/me/notifications/settings",
+        Some(&unverified),
+        json!({"site":true,"push":false,"email":false}),
+    )
+    .await;
+    assert_eq!(
+        (status, &settings["push"], &settings["email"]),
+        (StatusCode::OK, &json!(false), &json!(false))
+    );
+    assert_eq!(
+        count(
+            e,
+            "SELECT count(*) FROM notification_settings WHERE user_id='al-d' AND email AND NOT push"
+        )
+        .await,
+        1,
+        "an unverified save keeps email on for after verification"
     );
     let (status, settings) = call(
         e,
@@ -313,7 +347,12 @@ pub async fn exercise(e: &Env) {
         count(e, "SELECT count(*) FROM mail_jobs WHERE user_id='al-c'").await,
         1
     );
-    assert_eq!(count(e, "SELECT count(*) FROM mail_jobs WHERE user_id IN ('al-a','al-b','al-d','al-e','al-f','al-g','al-owner')").await, 0);
+    assert_eq!(
+        count(e, "SELECT count(*) FROM mail_jobs WHERE user_id='al-a'").await,
+        1,
+        "email is on for a follower who never changed settings"
+    );
+    assert_eq!(count(e, "SELECT count(*) FROM mail_jobs WHERE user_id IN ('al-b','al-d','al-e','al-f','al-g','al-owner')").await, 0);
     // A reconnect keeps the same broadcast, so nothing more is sent.
     e.sql("UPDATE broadcasts SET state='RECONNECTING',reconnect_deadline=now()+interval '60 seconds' WHERE id='al-1'").await;
     e.sql("UPDATE broadcasts SET state='LIVE',reconnect_deadline=NULL WHERE id='al-1'")

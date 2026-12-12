@@ -25,6 +25,7 @@ export function StreamCard({ s, viewerFaction, fresh = false, languages }: { s: 
         <span className="stream-title">{s.title}</span>
         <span className="stream-name">{s.display_name}</span>
         {s.category && <span className="stream-category">{s.category}</span>}
+        {!!s.tags?.length && <span className="stream-tag-list">{s.tags.slice(0, 3).join(" · ")}</span>}
       </span>
     </span>
   </Link>;

@@ -156,12 +156,21 @@ const RELICS: Record<FactionSlug, string[]> = {
   // The Crown's outline.
   glint: ["M22 88L22 40L42 62L60 30L78 62L98 40L98 88Z", "M22 98L98 98"],
 };
+/** Each step moves focus to its heading, so keyboard and screen reader users start at the new step
+ *  instead of on the button that was just removed. */
+function useFocusOnMount() {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
+  return heading;
+}
+
 /** The faction's relic, a thin line behind the crest. Drawn in during the ceremony, then 20% opacity. */
 function Relic({ slug }: { slug: FactionSlug }) {
   return <svg className="relic" viewBox="0 0 120 120" aria-hidden="true" data-play>{RELICS[slug].map(d => <path key={d} d={d} pathLength={1} />)}</svg>;
 }
 
 function ProfileStep({ username, onNext, onBack }: { username: string; onNext: () => void; onBack: () => void }) {
+  const heading = useFocusOnMount();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [error, setError] = useState<{ message: string; field?: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -193,7 +202,7 @@ function ProfileStep({ username, onNext, onBack }: { username: string; onNext: (
   }
 
   return <section className="onboarding-step frame" aria-labelledby="profile-title">
-    <h1 id="profile-title" className="auth-title">Set up your profile</h1>
+    <h1 id="profile-title" className="auth-title" ref={heading} tabIndex={-1}>Set up your profile</h1>
     <p className="intro">How should people know you? You can change all of this later in Settings.</p>
     {error && <p className="notice error" role="alert">{error.message}</p>}
     {!profile ? <p className="loading">Loading your profile…</p> : <form onSubmit={save}>
@@ -217,6 +226,7 @@ function ProfileStep({ username, onNext, onBack }: { username: string; onNext: (
 }
 
 function FollowStep({ onNext, onBack }: { onNext: (count: number) => void; onBack: () => void }) {
+  const heading = useFocusOnMount();
   const [items, setItems] = useState<Chip[] | null>(null);
   const [following, setFollowing] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
@@ -232,7 +242,7 @@ function FollowStep({ onNext, onBack }: { onNext: (count: number) => void; onBac
 
   return <section className="onboarding-step wide" aria-labelledby="follow-title">
     <header className="onboarding-head">
-      <h1 id="follow-title">Follow some creators</h1>
+      <h1 id="follow-title" ref={heading} tabIndex={-1}>Follow some creators</h1>
       <p>You&apos;ll get an alert when they go live. Live channels and your own side come first.</p>
     </header>
     {error && <p className="notice error" role="alert">{error}</p>}
@@ -261,6 +271,7 @@ function FollowStep({ onNext, onBack }: { onNext: (count: number) => void; onBac
 }
 
 function Ready({ slug, followed, username }: { slug: FactionSlug | null; followed: number; username: string }) {
+  const heading = useFocusOnMount();
   const f = factionOf(slug);
   const [verified, setVerified] = useState<boolean | null>(null);
   const [resent, setResent] = useState(false);
@@ -271,7 +282,7 @@ function Ready({ slug, followed, username }: { slug: FactionSlug | null; followe
   }
   return <section className="onboarding-step ready frame" aria-labelledby="ready-title">
     {f && <Image src={crestSrc(f.slug)} width={88} height={88} alt="" unoptimized />}
-    <h1 id="ready-title" className="auth-title">You&apos;re in!</h1>
+    <h1 id="ready-title" className="auth-title" ref={heading} tabIndex={-1}>You&apos;re in!</h1>
     <ul className="ready-chips">
       {f && <li>{f.name} · {f.title}</li>}
       <li>{followed} {followed === 1 ? "channel" : "channels"} followed</li>

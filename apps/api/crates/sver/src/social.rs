@@ -218,7 +218,9 @@ pub async fn unfollow(
             .bind(&target.id)
             .execute(&mut *tx)
             .await?;
-        sqlx::query("DELETE FROM follows WHERE follower_id=$1 AND following_id=$2")
+        // Follows lost are kept as totals only, never the follower (docs/ANALYTICS.md).
+        sqlx::query("WITH gone AS (DELETE FROM follows WHERE follower_id=$1 AND following_id=$2 RETURNING following_id,created_at)
+            INSERT INTO follow_losses(channel_id,followed_at,reason) SELECT following_id,created_at,'unfollow' FROM gone")
             .bind(&user.id)
             .bind(&target.id)
             .execute(&mut *tx)
@@ -653,7 +655,8 @@ pub async fn apply_block(db: &mut PgConnection, blocker: &str, blocked: &str) ->
         .bind(blocked)
         .execute(&mut *db)
         .await?;
-    sqlx::query("DELETE FROM follows WHERE (follower_id=$1 AND following_id=$2) OR (follower_id=$2 AND following_id=$1)").bind(blocker).bind(blocked).execute(&mut *db).await?;
+    sqlx::query("WITH gone AS (DELETE FROM follows WHERE (follower_id=$1 AND following_id=$2) OR (follower_id=$2 AND following_id=$1) RETURNING following_id,created_at)
+        INSERT INTO follow_losses(channel_id,followed_at,reason) SELECT following_id,created_at,'block' FROM gone").bind(blocker).bind(blocked).execute(&mut *db).await?;
     refresh_counts(db, &[blocker, blocked]).await?;
     for (owner, member) in [(blocker, blocked), (blocked, blocker)] {
         let removed = sqlx::query("DELETE FROM war_council WHERE user_id=$1 AND member_id=$2")
@@ -772,11 +775,45 @@ pub async fn also_known_as(db: &mut PgConnection, user_id: &str) -> Res<Vec<Valu
         })
         .collect())
 }
+#[derive(Deserialize)]
+pub struct CardQuery {
+    /// The channel whose chat the card was opened from: the card then shows the person's role
+    /// there (Broadcaster, Moderator, Editor, VIP, subscriber).
+    channel: Option<String>,
+}
+/// The person's marks in one channel, the same ones its chat shows beside their name. The
+/// Broadcaster role belongs only to the channel's owner.
+async fn in_channel(db: &mut PgConnection, channel: &str, user: &str) -> Res<Option<Value>> {
+    let Some(owner) = eligible_by_name(db, channel).await? else {
+        return Ok(None);
+    };
+    let (moderator, editor, vip, sub): (bool, bool, bool, Option<Value>) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM channel_moderators WHERE channel_id=$1 AND user_id=$2),
+            EXISTS(SELECT 1 FROM channel_editors WHERE channel_id=$1 AND user_id=$2),
+            EXISTS(SELECT 1 FROM channel_vips WHERE channel_id=$1 AND user_id=$2),
+            (SELECT jsonb_build_object('tier',tier,'months',months) FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND paid_through>now())",
+    )
+    .bind(&owner.id)
+    .bind(user)
+    .fetch_one(&mut *db)
+    .await?;
+    let role = if owner.id == user {
+        Some("owner")
+    } else if moderator {
+        Some("moderator")
+    } else {
+        None
+    };
+    Ok(Some(
+        json!({"channel": owner.username, "role": role, "editor": editor, "vip": vip, "sub": sub}),
+    ))
+}
 /// GET /api/users/{username}/card
 pub async fn card(
     State(app): State<App>,
     jar: CookieJar,
     Path(name): Path<String>,
+    Query(query): Query<CardQuery>,
 ) -> Res<Json<Value>> {
     let viewer = viewer(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
@@ -806,6 +843,13 @@ pub async fn card(
     };
     let faction = crate::factions::membership(&mut db, &me.id).await?;
     let level = crate::progression::level(crate::progression::total(&mut db, &me.id).await?);
+    // The same marks chat shows beside a name: creator tier (1-3, none below) and Staff.
+    let creator_tier = crate::tiers::tier_of(&mut db, &me.id).await?;
+    let staff = crate::safety::is_staff(&mut db, &me.id).await?;
+    let in_channel = match query.channel.as_deref() {
+        Some(channel) => in_channel(&mut db, channel, &me.id).await?,
+        None => None,
+    };
     Ok(Json(json!({
         "username": me.username,
         "also_known_as": also_known_as,
@@ -822,5 +866,8 @@ pub async fn card(
         "frame": crate::achievements::frame(&mut db, &me.id, level).await?,
         "showcase": crate::achievements::showcase(&mut db, &me.id).await?,
         "supporter": crate::supporters::marks(&mut db, &me.id).await?,
+        "creator_tier": (creator_tier > 0).then_some(creator_tier),
+        "staff": staff,
+        "in_channel": in_channel,
     })))
 }
