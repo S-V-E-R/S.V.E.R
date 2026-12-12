@@ -336,7 +336,6 @@ pub async fn exercise(e: &Env) {
     let updated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM events WHERE topic='channel:streamer:update' AND data->>'title'='Events title')")
         .fetch_one(&e.app.db).await.unwrap();
     assert!(updated);
-    stream_tags(e).await;
     // Apps act with the person's token and the right scope (Stream Deck, bots), with no Origin.
     let api = reqwest::Client::new();
     let act = |method: reqwest::Method, path: &str, body: Value| {
@@ -352,6 +351,8 @@ pub async fn exercise(e: &Env) {
         200,
         "channel:edit changes the title"
     );
+    // After the app's edit, which expects the revision right after the one above.
+    stream_tags(e).await;
     let raid = || {
         act(
             reqwest::Method::POST,
