@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
+process.chdir(path.join(__dirname, "..")); // Paths below are from the repo root, wherever this is run from.
 const webRequire = createRequire(path.resolve("apps/web/package.json"));
-const { JSDOM } = require(process.argv[2] || "jsdom");
+const { JSDOM } = process.argv[2] ? require(process.argv[2]) : webRequire("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/" });
 global.window = dom.window;
 global.document = dom.window.document;
@@ -21,7 +22,7 @@ function compile(file, dependencies = {}) {
   const compiled = { exports: {} };
   vm.runInThisContext(`(function(require,module,exports){${source}\n})`, { filename: file })(name => {
     if (name === "next/link") return ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children);
-    if (name === "next/navigation") return { usePathname: () => pathname };
+    if (name === "next/navigation") return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push() {}, replace() {}, refresh() {} }) };
     if (name === "next/image") return ({ unoptimized, ...props }) => React.createElement("img", props);
     if (dependencies[name]) return dependencies[name];
     if (name.startsWith(".")) { const resolved=path.resolve(path.dirname(file),name); return compile(fs.existsSync(resolved+".tsx") ? resolved+".tsx" : resolved+".ts"); }
@@ -68,7 +69,7 @@ async function render(route, signedIn = false) {
     // top-bar player menu (docs/DESIGN.md "Layout"). Only destinations that exist are listed.
     await render("/settings/profile", true);
     const navLabels = [...document.querySelectorAll('aside .nav-item')].map(item => item.querySelector(':scope > span:last-child')?.textContent);
-    assert.deepEqual(navLabels, ['Home', 'Browse', 'MAGNet', 'War map', 'Factions']);
+    assert.deepEqual(navLabels, ['Home', 'Browse', 'MAGNet', 'Beacons', 'War map', 'Factions']);
     assert.equal(document.querySelectorAll('aside [aria-disabled="true"]').length, 0);
     const menuLinks = [...document.querySelectorAll('details.player-menu nav a')].map(a => a.textContent);
     assert.deepEqual(menuLinks, ['My channel', 'Following', 'Creator Studio', 'Valor', 'Settings', 'Account security']);

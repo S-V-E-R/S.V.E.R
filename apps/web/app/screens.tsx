@@ -2,16 +2,21 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Turnstile } from "../components/Turnstile";
+import { storedReferral } from "../components/ReferralCapture";
 import { isFaction, FACTIONS } from "../lib/factions";
 import { Crest } from "../components/Crest";
 import { Avatar } from "../components/Avatar";
 import type { Sizes } from "../lib/types";
-import { useSignInElsewhere } from "../lib/client-api";
+import { send, useSignInElsewhere } from "../lib/client-api";
+// Types only: scripts/check-signup.cjs loads this file through its own module shim.
+import type { SupporterPlan, SupportersData } from "../lib/supporters";
 
 type Config = { providers: string[]; turnstile_site_key: string; development: boolean };
 type Me = { username: string; email: string; email_verified: boolean; mfa_enabled: boolean; has_password: boolean; providers: string[]; session_id: string; reauthenticated: boolean; recovery_codes_remaining: number; deletion_due: string | null; pending_email?: string | null };
 type Session = { id: string; user_agent: string; last_seen_at: string; created_at: string };
-type Reply = { error?: string; requires_mfa?: boolean; url?: string; secret?: string; uri?: string; recovery_codes?: string[]; email_changed?: boolean };
+type Reply = { error?: string; requires_mfa?: boolean; url?: string; secret?: string; uri?: string; recovery_codes?: string[]; email_changed?: boolean; pending_deletion?: boolean; deletion_due?: string };
+/** What deletion touches, shown before the button. `partial`: at least one check failed. */
+type Affected = { subs: { username: string; display_name: string; paid_through: string }[]; plan: SupporterPlan | null; founder: number | null; earningsCents: number; valor: number; adTenths: number; partial: boolean };
 declare global { interface Window { turnstile?: { render(el: HTMLElement, options: Record<string, unknown>): string; remove(id: string): void } } }
 
 async function request<T = Reply>(path: string, data?: unknown, method?: string): Promise<T> {
@@ -59,9 +64,34 @@ function UsernameField({ initialUsername = "" }: { initialUsername?: string }) {
   }, [username]);
   return <label className="field" htmlFor="username"><span>Username</span><input ref={input} id="username" name="username" autoComplete="username" required minLength={3} maxLength={25} pattern="[A-Za-z0-9_]{3,25}" value={username} aria-describedby="username-hint username-status" aria-invalid={feedback?.available === false || undefined} onChange={event => { setUsername(event.target.value); setFeedback(event.target.value ? { message: "Checking availability…" } : undefined); event.target.setCustomValidity(""); }} /><small id="username-hint">3–25 letters, numbers or underscores. Availability is confirmed when your account is created.</small><small id="username-status" className={`username-status ${feedback?.available === true ? "available" : feedback?.available === false ? "unavailable" : ""}`} role="status" aria-live="polite" aria-atomic="true">{feedback?.available === true ? <>Available. Your channel: <strong>sver.tv/{username}</strong></> : feedback?.message}</small></label>;
 }
+const longDate = (at: string) => new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+// Ad Valor is counted in tenths of a cent. The wallet shows it to the tenth, so this does too.
+const adDollars = (tenths: number) => `$${(tenths / 1000).toFixed(3)}`;
+// The names lib/supporters shows, tied to its tier type.
+const tierNames: Record<SupporterPlan["tier"], string> = { wolfsworn: "Wolfsworn", greycloak: "Greycloak" };
 const providerNames: Record<string, string> = { google: "Google", twitch: "Twitch", discord: "Discord", kick: "Kick" };
 function ProviderIcon({ name }: { name: string }) {
   return <span className={`provider-icon ${name}`} aria-hidden="true">{({ google: "G", twitch: "T", discord: "D", kick: "K" } as Record<string, string>)[name] ?? "?"}</span>;
+}
+/** New recovery codes, shown once. "Done" waits for the box, because they can't be shown again. */
+function RecoveryCodes({ codes, username, onDone }: { codes: string[]; username: string; onDone: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const text = codes.join("\n");
+  function save() {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([`${text}\n`], { type: "text/plain" }));
+    link.download = `sver-${username}-recovery-codes.txt`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+  return <div className="recovery"><h3>Save these recovery codes</h3><p>Each code works once. They will not be shown again. Store them somewhere safe before leaving.</p><textarea aria-label="Recovery codes to save" readOnly value={text} rows={10} />
+    <div className="stack">
+      <div className="row"><button type="button" className="quiet small" onClick={async () => { try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* the codes stay selectable */ } }}>{copied ? "Copied" : "Copy"}</button><button type="button" className="quiet small" onClick={save}>Download .txt</button></div>
+      <label className="checkbox"><input type="checkbox" checked={saved} onChange={e => setSaved(e.target.checked)} /> I’ve saved these codes somewhere safe.</label>
+      <button type="button" className="quiet" disabled={!saved} onClick={onDone}>Done</button>
+    </div></div>;
 }
 export default function AuthScreen({ screen }: { screen: string }) {
   const [config, setConfig] = useState<Config>();
@@ -79,7 +109,14 @@ export default function AuthScreen({ screen }: { screen: string }) {
   const [primaryPassword, setPrimaryPassword] = useState("");
   const [mfaCode, setMfaCode] = useState("");
   const [deleteConfirmed, setDeleteConfirmed] = useState(false);
+  const [affected, setAffected] = useState<Affected>();
+  const affectedAsked = useRef(false);
+  const [deletionNote, setDeletionNote] = useState("");
   const [pendingSignup, setPendingSignup] = useState<{ provider: string; username: string }>();
+  const [sentTo, setSentTo] = useState("");
+  const stepTitle = useRef<HTMLHeadingElement>(null);
+  // The form (and its focused button) is gone once the step shows, so focus moves to the new heading and it is read out.
+  useEffect(() => { if (sentTo) stepTitle.current?.focus(); }, [sentTo]);
   const form = useRef<HTMLFormElement>(null);
   const [back, setBack] = useState<string | null>(null);
   const returnTo = useRef("/");
@@ -92,6 +129,28 @@ export default function AuthScreen({ screen }: { screen: string }) {
     fetch("/api/me/profile", { credentials: "same-origin", cache: "no-store" }).then(r => r.ok ? r.json() : undefined).then(p => p && setProfile({ display_name: p.display_name, avatar: p.avatar ?? null })).catch(() => {});
     if (!user.deletion_due) setSessions((await request<{ sessions: Session[] }>("sessions")).sessions);
   }
+  // Asked once, when the deletion box is first ticked: the wallet check can reach Stripe, so it stays out of opening the page.
+  // `send` never throws, so one failed check leaves the others standing.
+  async function loadAffected() {
+    if (affectedAsked.current) return;
+    affectedAsked.current = true;
+    const [subs, supporters, wallet, payouts, adValor] = await Promise.all([
+      send<{ subscriptions: Affected["subs"] }>("GET", "/api/me/subscriptions"),
+      send<SupportersData>("GET", "/api/supporters"),
+      send<{ valor: number }>("GET", "/api/me/wallet"),
+      send<{ available_cents: number; pending_cents: number }>("GET", "/api/me/payouts/summary"),
+      send<{ balance_tenths: number }>("GET", "/api/me/ad-valor")
+    ]);
+    setAffected({
+      subs: subs.ok ? subs.data.subscriptions : [],
+      plan: supporters.ok ? (supporters.data.mine?.plan ?? null) : null,
+      founder: supporters.ok ? (supporters.data.mine?.founder?.number ?? null) : null,
+      earningsCents: payouts.ok ? payouts.data.available_cents + payouts.data.pending_cents : 0,
+      valor: wallet.ok ? wallet.data.valor : 0,
+      adTenths: adValor.ok ? adValor.data.balance_tenths : 0,
+      partial: !(subs.ok && supporters.ok && wallet.ok && payouts.ok && adValor.ok)
+    });
+  }
   useEffect(() => {
     request<Config>("config").then(setConfig).catch(e => setError(e.message));
     const params = new URLSearchParams(window.location.hash.slice(1));
@@ -101,12 +160,19 @@ export default function AuthScreen({ screen }: { screen: string }) {
     if (isFaction(preferred)) sessionStorage.setItem("preferred-faction", preferred);
     // Where to go after signing in, such as an OBS dock (`/login?next=/dock`). Only a path on this site.
     const asked = new URLSearchParams(window.location.search).get("next") ?? "";
-    if (/^\/(?![/\\])/.test(asked)) setBack(asked);
+    // Resolved against this origin: browsers drop tabs and newlines, so "/\t/evil.com" would pass a regex but leave the site.
+    // A path that normalizes to "//host" ("/.//evil.com") is same-origin here but protocol-relative once assigned, so it's refused too.
+    const here = (v: string) => { try { const u = new URL(v, window.location.origin); return u.origin === window.location.origin && !u.pathname.startsWith("//") ? u.pathname + u.search + u.hash : null; } catch { return null; } };
+    if (asked) setBack(here(asked));
     // Otherwise the page the visitor was on (kept by SiteShell), so a login from a stream returns to it.
-    try { const last = sessionStorage.getItem("return-to") ?? ""; if (/^\/(?![/\\])/.test(last)) returnTo.current = last; } catch { /* storage blocked */ }
+    try { returnTo.current = here(sessionStorage.getItem("return-to") ?? "") ?? "/"; } catch { /* storage blocked */ }
     const providerError = new URLSearchParams(window.location.search).get("error");
     if (providerError) setError(providerError);
-    if (window.location.hash || providerError) history.replaceState(null, "", window.location.pathname);
+    // The account page sends the erasure date here after scheduling. It is shown only when it falls inside the 14-day grace period (a day of slack for the clock).
+    const deleted = new URLSearchParams(window.location.search).get("deleted");
+    const dueIn = deleted ? new Date(deleted).getTime() - Date.now() : NaN;
+    if (screen === "login" && deleted && dueIn > 0 && dueIn < 15 * 86_400_000) setDeletionNote(`Your account will be erased on or after ${longDate(deleted)}. To keep it, log in before then and choose Keep my account.`);
+    if (window.location.hash || providerError || deleted) history.replaceState(null, "", window.location.pathname);
     if (screen === "account") loadAccount().catch(e => setError(e.message));
     if (screen === "oauth-signup") request<{ provider: string; username: string }>("oauth/signup").then(setPendingSignup).catch(e => setError(e.message));
   }, [screen]);
@@ -123,10 +189,12 @@ export default function AuthScreen({ screen }: { screen: string }) {
     await run(async () => {
       let result: Reply;
       switch (screen) {
-        case "signup": result = await request("signup", { ...values, turnstile_token: botToken }); window.location.assign("/welcome"); break;
-        case "oauth-signup": await request("oauth/signup", { ...values, turnstile_token: botToken }); window.location.assign("/welcome"); break;
-        case "login": result = await request("login", values); window.location.assign(result.requires_mfa ? (next === "/" ? "/mfa" : `/mfa?${new URLSearchParams({ next })}`) : next); break;
-        case "mfa": await request("mfa/login", values); window.location.assign(next); break;
+        // No navigation yet: the check-your-email step shows first. The address is normalized the way the API stores it.
+        case "signup": await request("signup", { ...values, turnstile_token: botToken, ref: storedReferral() || undefined }); setSentTo(String(values.email).trim().toLowerCase()); break;
+        case "oauth-signup": await request("oauth/signup", { ...values, turnstile_token: botToken, ref: storedReferral() || undefined }); window.location.assign("/welcome"); break;
+        // A pending deletion goes to the account page: that is where "Keep my account" is.
+        case "login": result = await request("login", values); window.location.assign(result.requires_mfa ? (next === "/" ? "/mfa" : `/mfa?${new URLSearchParams({ next })}`) : result.pending_deletion ? "/account" : next); break;
+        case "mfa": result = await request("mfa/login", values); window.location.assign(result.pending_deletion ? "/account" : next); break;
         case "forgot": await request("password/forgot", { ...values, turnstile_token: botToken }); setMessage("If that account exists, a recovery email has been queued. Check your inbox and spam folder."); break;
         case "reset": await request("password/reset", { ...values, token: linkToken }); setLinkToken(""); setMessage("Your password has been changed. Sign in again to continue."); break;
         case "verify": result = await request("email/verify", { token: linkToken }); setLinkToken(""); setMessage(result.email_changed ? "Your email address is changed. Notices go there from now on." : "Your email is verified. You’re ready for your next chapter."); break;
@@ -169,7 +237,7 @@ export default function AuthScreen({ screen }: { screen: string }) {
       if (path === "mfa/setup") setSetup(result);
       if (result.recovery_codes) { setRecovery(result.recovery_codes); setSetup(undefined); }
       if (path === "mfa/disable") { setSetup(undefined); setRecovery(undefined); }
-      if (path === "account/delete") { window.location.assign("/login"); return; }
+      if (path === "account/delete") { window.location.assign(result.deletion_due ? `/login?${new URLSearchParams({ deleted: result.deletion_due })}` : "/login"); return; }
       await loadAccount();
       if (path !== "mfa/setup") setMessage("Account security updated.");
     });
@@ -184,7 +252,7 @@ export default function AuthScreen({ screen }: { screen: string }) {
     mfa: ["Two-factor check", "Enter an authenticator code or an unused recovery code."],
     account: ["Account security", "Your sign-in methods, two-factor setup and devices."]
   };
-  const notice = <div className="notices" aria-live="polite" aria-atomic="true">{error && <p className="notice error" role="alert">{error}</p>}{message && <p className="notice success">{message}</p>}</div>;
+  const notice = <div className="notices" aria-live="polite" aria-atomic="true">{error && <p className="notice error" role="alert">{error}</p>}{message && <p className="notice success">{message}</p>}{deletionNote && <p className="notice">{deletionNote}</p>}</div>;
 
   if (screen === "account") return <div className="account-page"><div className="eyebrow">Account</div><h1>{titles.account[0]}</h1><p className="intro">{titles.account[1]}</p>{notice}
     {!me ? <p className="loading">{error ? "Account details are unavailable. Please retry or sign in again." : "Opening your account…"}</p> : me.deletion_due ? <section className="panel"><span className="eyebrow">DELETION GRACE PERIOD</span><h2>Your account is scheduled for deletion.</h2><p>It will be erased after {new Date(me.deletion_due).toLocaleString()}. Your account is restricted during this period.</p><button disabled={busy} onClick={() => run(async () => { await request("account/restore", {}); await loadAccount(); setMessage("Deletion cancelled. Welcome back."); })}>Keep my account</button><button className="quiet" disabled={busy} onClick={() => run(async () => { await request("logout", {}); window.location.assign("/login"); })}>Sign out</button></section> : <>
@@ -196,8 +264,8 @@ export default function AuthScreen({ screen }: { screen: string }) {
       </section><section className="panel"><span className="eyebrow">02 / SECOND FACTOR</span><h2>Authenticator security <span className={`badge ${me.mfa_enabled ? "verified" : ""}`}>{me.mfa_enabled ? "ON" : "OFF"}</span></h2><p>Add an authenticator app to protect your account. Required before you can access streaming credentials.</p>
         {!me.mfa_enabled && !setup && <button disabled={busy} onClick={() => securityAction("mfa/setup")}>Set up authenticator</button>}
         {setup?.secret && <div className="setup"><p>In your authenticator app, add a time-based account named S.V.E.R and enter this setup key:</p><code className="secret">{setup.secret}</code><a href={setup.uri}>Open authenticator app</a><form onSubmit={e => { e.preventDefault(); const code = new FormData(e.currentTarget).get("code"); run(async () => { const r = await request("mfa/enable", { code }); setRecovery(r.recovery_codes); setSetup(undefined); await loadAccount(); }); }}><Field label="Six-digit authenticator code" name="code" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} /><button disabled={busy}>Enable authenticator</button></form></div>}
-        {me.mfa_enabled && <><p>{me.recovery_codes_remaining} recovery codes remaining.</p><div className="stack"><button className="quiet" disabled={busy} onClick={() => securityAction("mfa/recovery")}>Generate new recovery codes</button><button className="quiet danger-text" disabled={busy} onClick={() => securityAction("mfa/disable")}>Disable authenticator</button></div></>}
-        {recovery && <div className="recovery"><h3>Save these recovery codes</h3><p>Each code works once. They will not be shown again. Store them somewhere safe before leaving.</p><textarea aria-label="Recovery codes to save" readOnly value={recovery.join("\n")} rows={10} /><button className="quiet" onClick={() => setRecovery(undefined)}>I’ve saved my codes</button></div>}
+        {me.mfa_enabled && <><p>{me.recovery_codes_remaining} recovery codes remaining.</p><div className="stack"><button className="quiet" disabled={busy} onClick={() => { if (window.confirm("Make new recovery codes? Your current codes stop working, and your other devices are signed out.")) void securityAction("mfa/recovery"); }}>Generate new recovery codes</button><button className="quiet danger-text" disabled={busy} onClick={() => securityAction("mfa/disable")}>Disable authenticator</button></div></>}
+        {recovery && <RecoveryCodes key={recovery.join()} codes={recovery} username={me.username} onDone={() => setRecovery(undefined)} />}
       </section><section className="panel"><span className="eyebrow">03 / CONNECTIONS</span><h2>Your sign-in methods</h2><p>{me.has_password ? "Email and password is enabled." : "You use a provider to sign in. Password recovery can also add a password after you prove mailbox ownership."}</p><div className="connections">{Object.entries(providerNames).map(([p, name]) => <div className="connection" key={p}><ProviderIcon name={p} /><span>{name}<small>{me.providers.includes(p) ? "Connected" : config?.providers.includes(p) ? "Not connected" : "Not configured yet"}</small></span><button className="quiet small" disabled={busy || (!me.providers.includes(p) && !config?.providers.includes(p))} onClick={() => me.providers.includes(p) ? run(async () => { await confirmPrimary(); await request(`oauth/${p}`, { code: mfaCode }, "DELETE"); setMfaCode(""); await loadAccount(); setMessage(`${name} disconnected.`); }) : oauth(p, "link")}>{me.providers.includes(p) ? "Unlink" : "Connect"}</button></div>)}</div><Link href="/forgot">Reset or add a password</Link></section>
       <section className="panel"><span className="eyebrow">04 / DEVICES</span><h2>Active sessions</h2><p>Only keep devices you recognize.</p><div className="sessions">{sessions.map(s => <div className="session" key={s.id}><div><strong>{s.id === me.session_id ? "This device" : "Another device"}</strong><small title={s.user_agent}>{s.user_agent}</small><small>Active {new Date(s.last_seen_at).toLocaleString()}</small></div><button className="quiet small" disabled={busy} onClick={() => run(async () => { await request(`sessions/${s.id}`, undefined, "DELETE"); if (s.id === me.session_id) window.location.assign("/login"); else await loadAccount(); })}>Revoke</button></div>)}</div><button className="quiet" disabled={busy} onClick={() => run(async () => { await request("sessions", undefined, "DELETE"); window.location.assign("/login"); })}>Sign out everywhere</button></section>
       <section className="panel"><span className="eyebrow">05 / EMAIL AND PASSWORD</span><h2>Change your email or password</h2><p>Confirm it&apos;s you above first. Each change sends a notice to {me.email}.</p>
@@ -213,7 +281,18 @@ export default function AuthScreen({ screen }: { screen: string }) {
         </form>
       </section></div>
       <section className="panel"><span className="eyebrow">YOUR DATA</span><h2>Download your data</h2><p>A JSON file of your account and everything stored under it: profile, follows, chat messages, subscriptions, Valor, progression and more. Passwords, security codes and anti-abuse signals are left out. Confirm it&apos;s you above first.</p><button className="quiet" disabled={busy} onClick={() => void download()}>Download my data</button></section>
-      <section className="panel deletion"><div><span className="eyebrow">ACCOUNT CONTROL</span><h2>Delete your account</h2><p>Start a 14-day grace period. You can sign in and cancel during that time. Afterward, your account is erased.</p><label className="checkbox"><input type="checkbox" checked={deleteConfirmed} onChange={e => setDeleteConfirmed(e.target.checked)} /> I understand and want to schedule deletion.</label></div><button className="danger" disabled={busy || !deleteConfirmed} onClick={() => securityAction("account/delete")}>Schedule deletion</button></section>
+      <section className="panel deletion"><div><span className="eyebrow">ACCOUNT CONTROL</span><h2>Delete your account</h2><p>Start a 14-day grace period. You can sign in and cancel during that time. Afterward, your account is erased.</p><div className="stack"><label className="checkbox"><input type="checkbox" checked={deleteConfirmed} onChange={e => { setDeleteConfirmed(e.target.checked); if (e.target.checked) void loadAffected(); }} /> I understand and want to schedule deletion.</label>
+        {deleteConfirmed && (affected ? <div className="notice" id="deletion-effects"><h3 id="deletion-effects-title">Before you go</h3><ul aria-labelledby="deletion-effects-title">
+          {affected.subs.map(s => <li key={s.username}>Your {s.display_name || s.username} subscription (paid through {longDate(s.paid_through)}) stops renewing. You can&apos;t use it while deletion is pending, and it ends when the account is erased.</li>)}
+          {affected.plan && <li>Your {tierNames[affected.plan.tier]} membership (paid through {longDate(affected.plan.paid_through)}) stops renewing. You can&apos;t use it while deletion is pending, and it ends when the account is erased.</li>}
+          {affected.founder !== null && <li>Founder number #{String(affected.founder).padStart(3, "0")} will be released.</li>}
+          {affected.earningsCents > 0 && <li>{dollars(affected.earningsCents)} in earnings will be paid to your bank before the account is erased. Erasure waits until it&apos;s paid.</li>}
+          {affected.valor > 0 && <li>Your {affected.valor} Valor will be lost. Valor can&apos;t be refunded or moved.</li>}
+          {affected.adTenths > 0 && <li>Your {adDollars(affected.adTenths)} in Ad Valor will be lost. It can&apos;t be cashed out yet.</li>}
+          <li>Your username stays reserved for 30 days after the account is erased, then anyone can take it.</li>
+          {affected.partial && <li>We couldn&apos;t check everything tied to your account. You can still continue.</li>}
+        </ul></div> : <p className="small-text" role="status">Checking what this affects…</p>)}
+      </div></div><button className="danger" disabled={busy || !deleteConfirmed || !affected} aria-describedby={deleteConfirmed && affected ? "deletion-effects" : undefined} onClick={() => securityAction("account/delete")}>Schedule deletion</button></section>
       <button className="quiet signout" disabled={busy} onClick={() => run(async () => { await request("logout", {}); window.location.assign("/login"); })}>Sign out of this device</button>
     </>}</div>;
 
@@ -223,6 +302,12 @@ export default function AuthScreen({ screen }: { screen: string }) {
   const configured = Object.entries(providerNames).filter(([p]) => config?.providers.includes(p));
   // Only providers that are set up are offered; with none, the email form stands alone.
   const providerButtons = withProviders && configured.length > 0 && <div className="providers">{configured.map(([p, name]) => <button type="button" className="provider" key={p} disabled={busy} onClick={() => oauth(p, screen === "signup" ? "signup" : "login")}><ProviderIcon name={p} /><span>Continue with {name}</span></button>)}</div>;
+  // After email signup the visitor is signed in, and a reload of /signup goes Home. So this step is page state, and its button moves on to /welcome itself.
+  if (sentTo) return <div className="entry-page">
+    <SignupSteps current={1} />
+    <section className="auth-panel frame" aria-labelledby="auth-title"><h1 id="auth-title" className="auth-title" ref={stepTitle} tabIndex={-1}>Check your email</h1><p className="intro" style={{ overflowWrap: "anywhere" }}>We sent a link to <strong>{sentTo}</strong>. Open it to confirm your address. The link works for 24 hours.</p>{notice}
+      <div className="stack"><button type="button" className="primary" onClick={() => window.location.assign("/welcome")}>Continue to your side</button><button type="button" className="quiet" disabled={busy} onClick={() => run(async () => { await request("email/resend", {}); setMessage("Sent again. Use the link in the newest email; earlier links stop working."); })}>Resend email</button></div>
+    </section></div>;
   return <div className="entry-page">
     {isSignup && <SignupSteps current={1} />}
     <section className="auth-panel frame" aria-labelledby="auth-title"><h1 id="auth-title" className="auth-title">{titles[screen][0]}</h1><p className="intro">{titles[screen][1]}</p>{notice}

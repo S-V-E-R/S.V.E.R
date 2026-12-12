@@ -293,6 +293,47 @@ pub struct Signup {
     date_of_birth: String,
     password: String,
     turnstile_token: String,
+    /// Public username from a share link. Unknown names are ignored; signup still succeeds.
+    #[serde(rename = "ref", default)]
+    referrer: String,
+}
+/// Records who a new account enlisted from, when `name` is an eligible public username.
+/// A miss, a reserved name or the account itself changes nothing. Never a ranking signal.
+pub async fn attach_referral(db: &mut PgConnection, user_id: &str, name: &str) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() || sec::validate_username(name).is_err() {
+        return Ok(());
+    }
+    let referrer: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM channel_users WHERE lower(username)=lower($1) AND eligible",
+    )
+    .bind(name)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(referrer) = referrer else {
+        return Ok(());
+    };
+    if referrer == user_id {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO signup_referrals(user_id, referrer_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+    )
+    .bind(user_id)
+    .bind(referrer)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+pub async fn referrals(State(app): State<App>, jar: CookieJar) -> Result<Json<Value>> {
+    let (tx, user, _) = session(&app, &jar, true).await?;
+    tx.commit().await?;
+    let enlisted: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM signup_referrals WHERE referrer_id=$1")
+            .bind(&user.id)
+            .fetch_one(&app.db)
+            .await?;
+    Ok(Json(json!({ "enlisted": enlisted })))
 }
 pub async fn signup(
     State(app): State<App>,
@@ -309,6 +350,7 @@ pub async fn signup(
     let hash = sec::new_password(&app, input.password).await?;
     let mut tx = app.db.begin().await?;
     let user = create_user(&mut tx, &email, &input.username, dob, Some(&hash), false).await?;
+    attach_referral(&mut tx, &user.id, &input.referrer).await?;
     crate::jobs::queue_email(&app, &mut tx, &user, "verify").await?;
     let jar = new_session(&app, &mut tx, &user, jar, &headers, false).await?;
     tx.commit().await?;
@@ -344,13 +386,21 @@ pub async fn login(
         .bind(&identifier)
         .fetch_optional(&app.db)
         .await?;
-    // Both identifiers must share one account limit, including across different IPs.
+    // Both identifiers share one account key. The strict budget is per account and IP, so guesses
+    // from elsewhere cannot lock the owner out; a looser account-wide ceiling still caps a botnet.
     let account_key = user.as_ref().map_or_else(
         || format!("login:identifier:{}", sec::digest(&identifier)),
         |user| format!("login:user:{}", user.id),
     );
     let ip = sec::client_ip(&app, peer, &headers);
-    let permits = sec::reserve(&app, vec![account_key, format!("login:ip:{ip}")], 5, 900).await?;
+    let mut permits = sec::reserve(
+        &app,
+        vec![format!("{account_key}:ip:{ip}"), format!("login:ip:{ip}")],
+        5,
+        900,
+    )
+    .await?;
+    permits.extend(sec::reserve(&app, vec![account_key], 50, 3600).await?);
     let hash = user
         .as_ref()
         .and_then(|u| u.password_hash.clone())
@@ -546,6 +596,9 @@ pub async fn revoke_all(
 ) -> Result<(CookieJar, Json<Value>)> {
     let (mut tx, user, _) = session(&app, &jar, false).await?;
     invalidate(&mut tx, &user.id, None).await?;
+    crate::devapps::revoke_all(&mut tx, &user.id)
+        .await
+        .map_err(|_| Error::internal())?;
     tx.commit().await?;
     Ok((
         clear_cookie(&app, jar, app.config.cookie_name()),
@@ -701,17 +754,32 @@ pub async fn reset(
     let hash = sec::new_password(&app, input.password).await?;
     let (mut tx, user) = consume(&app, &input.token, "reset").await?;
     crate::streams::revoke(&mut tx, &user.id).await?;
-    // A reset link proves who owns the address. On an account that never verified it, whoever
-    // signed up may be someone else: the sign-in providers and app access they added go too.
-    if !user.email_verified {
-        sqlx::query("DELETE FROM identities WHERE user_id=$1")
-            .bind(&user.id)
-            .execute(&mut *tx)
-            .await?;
-        crate::devapps::revoke_all(&mut tx, &user.id)
-            .await
-            .map_err(|_| Error::internal())?;
-    }
+    // A reset ends third-party app access along with every session.
+    crate::devapps::revoke_all(&mut tx, &user.id)
+        .await
+        .map_err(|_| Error::internal())?;
+    // So do the channel's own bearer links: Studio integrations and the overlay links, which
+    // whoever held the account before the reset may have kept.
+    crate::gateway::revoke_all(&mut tx, &user.id)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::overlays::unlink(&mut tx, &user.id)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::boards::unlink_overlay(&mut tx, &user.id)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::events::drop_own_hooks(&mut tx, &user.id)
+        .await
+        .map_err(|_| Error::internal())?;
+    // A reset link proves who owns the address. A provider added while the address was unverified
+    // may belong to whoever signed up with it, even after the owner clicked the verify link: those
+    // providers go (and every provider on an account still unverified).
+    sqlx::query("DELETE FROM identities WHERE user_id=$1 AND (attached_unverified OR $2)")
+        .bind(&user.id)
+        .bind(!user.email_verified)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("UPDATE users SET password_hash=$2 WHERE id=$1")
         .bind(&user.id)
         .bind(hash)
@@ -865,11 +933,27 @@ pub async fn delete_account(
 ) -> Result<(CookieJar, Json<Value>)> {
     let (mut tx, user, _) = sensitive(&app, &jar, &input.code).await?;
     crate::streams::revoke(&mut tx, &user.id).await?;
-    sqlx::query("UPDATE users SET deleted_at=now() WHERE id=$1")
+    let deleted_at: DateTime<Utc> =
+        sqlx::query_scalar("UPDATE users SET deleted_at=now() WHERE id=$1 RETURNING deleted_at")
+            .bind(&user.id)
+            .fetch_one(&mut *tx)
+            .await?;
+    invalidate(&mut tx, &user.id, None).await?;
+    // Phones can't unregister once their session is gone; they register again when signed in.
+    sqlx::query("DELETE FROM expo_devices WHERE user_id=$1")
         .bind(&user.id)
         .execute(&mut *tx)
         .await?;
-    invalidate(&mut tx, &user.id, None).await?;
+    // Queued after `invalidate`, and as mail it never clears, so the address always hears of a
+    // deletion while it can still be undone.
+    let subject = "Your S.V.E.R account is scheduled for deletion";
+    let deletion_due = deleted_at + Duration::days(14);
+    let due = deletion_due.format("%B %-d, %Y");
+    let body = format!(
+        "{subject}\n\nHi {}, your account will be erased on {due}. To keep it, sign in at {}/login before then and choose \"Keep my account\".\n\nIf you didn't ask for this, sign in and keep the account, then change your password.",
+        user.username, app.config.origin
+    );
+    crate::jobs::queue_address(&app, &mut tx, Some(&user.id), &user.email, subject, &body).await?;
     tx.commit().await?;
     // Nothing more is charged to an account nobody can sign in to. If Stripe can't be reached now,
     // the jobs loop stops the renewals on its next pass, and before anything is erased.
@@ -880,7 +964,7 @@ pub async fn delete_account(
     }
     Ok((
         clear_cookie(&app, jar, app.config.cookie_name()),
-        Json(json!({"deletion_requested":true})),
+        Json(json!({"deletion_requested":true,"deletion_due":deletion_due})),
     ))
 }
 pub async fn restore_account(
@@ -898,10 +982,24 @@ pub async fn restore_account(
         .execute(&mut *tx)
         .await?;
     invalidate(&mut tx, &user.id, None).await?;
+    let subject = "Your S.V.E.R account will not be deleted";
+    let body = format!(
+        "{subject}\n\nHi {}, the deletion of your account was cancelled and nothing will be erased.\n\nIf this wasn't you, reset your password at {}/forgot and review your devices at {}/account.",
+        user.username, app.config.origin, app.config.origin
+    );
+    crate::jobs::queue_address(&app, &mut tx, Some(&user.id), &user.email, subject, &body).await?;
     user.auth_version += 1;
     user.deleted_at = None;
     let jar = new_session(&app, &mut tx, &user, jar, &headers, user.mfa_enabled).await?;
     tx.commit().await?;
+    // Renewals stopped when the deletion was requested come back with the account. If Stripe can't
+    // be reached now, the jobs loop restores them on its next pass.
+    if crate::subs::resume_restored(&app).await.is_err() {
+        eprintln!("subs_event=resume_restored outcome=retry");
+    }
+    if crate::supporters::resume_restored(&app).await.is_err() {
+        eprintln!("supporters_event=resume_restored outcome=retry");
+    }
     Ok((jar, Json(json!({"restored":true}))))
 }
 pub fn authorize_streaming(user: &User, session: &Session) -> Result<()> {

@@ -32,6 +32,8 @@ mod analytics;
 mod bans;
 #[path = "streams/beacons.rs"]
 mod beacons;
+#[path = "streams/bluesky.rs"]
+mod bluesky;
 #[path = "streams/boards.rs"]
 mod boards;
 #[path = "streams/catalog.rs"]
@@ -70,6 +72,8 @@ mod game_detection;
 mod gateway;
 #[path = "streams/gifs.rs"]
 mod gifs;
+#[path = "streams/health.rs"]
+mod health;
 #[path = "streams/integrity.rs"]
 mod integrity;
 #[path = "streams/kick_chat.rs"]
@@ -403,6 +407,20 @@ impl Env {
     async fn sql(&self, query: impl sqlx::SqlSafeStr) {
         sqlx::query(query).execute(&self.app.db).await.unwrap();
     }
+    /// Tests share one schema per test function, so sections clear their audit rows between
+    /// them. Production cannot take this path: it never runs ALTER TABLE outside migrations.
+    async fn clear_audit(&self, filter: &str) {
+        // Test-only: `filter` is a literal written in the test. One multi-statement string is
+        // one implicit transaction, so the trigger is never seen disabled by anyone else.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE moderation_actions DISABLE TRIGGER moderation_actions_append_only; \
+             DELETE FROM moderation_actions {filter}; \
+             ALTER TABLE moderation_actions ENABLE TRIGGER moderation_actions_append_only"
+        )))
+        .execute(&self.app.db)
+        .await
+        .unwrap();
+    }
     /// Everyone so far has watched everyone else live long enough for their follows to count
     /// (docs/PROFILES.md "Verified followers"); tests/streams/verified_followers.rs covers waiting.
     async fn watched_all(&self) {
@@ -506,7 +524,10 @@ async fn streaming_lifecycle_and_security() {
         .route("/v1/transfers", get(stripe).post(stripe))
         .route("/v1/payouts", post(stripe))
         .route("/v1/refunds", post(stripe))
-        .route("/v1/subscriptions/{id}", get(stripe).post(stripe))
+        .route(
+            "/v1/subscriptions/{id}",
+            get(stripe).post(stripe).delete(stripe),
+        )
         .route("/v1/accounts/{id}/login_links", post(stripe))
         .route("/hook", post(board_hook))
         .with_state(fake.clone());
@@ -585,6 +606,23 @@ async fn discord_bot() {
     let app = App::new(db.clone(), config).await.unwrap();
     let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
     let result = tokio::spawn(async move { discord::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bluesky_go_live_posts() {
+    let _apis = OUTSIDE_APIS.lock().await;
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { bluesky::exercise(&env).await }).await;
     db.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)
@@ -719,6 +757,7 @@ async fn guilds_and_squads() {
     result.unwrap();
 }
 async fn exercise(e: &Env) {
+    health::exercise(e).await;
     playback::exercise(e).await;
     chat::exercise(e).await;
     support::exercise(e).await;
@@ -1436,6 +1475,22 @@ async fn exercise(e: &Env) {
         .await
         .unwrap();
     let reset = e.key("create").await;
+    // Channel bearer links made before the reset (by whoever held the account) end with it.
+    e.call(
+        "POST",
+        "/api/me/integrations",
+        json!({"kind":"game","name":"Before reset"}),
+    )
+    .await;
+    e.call("POST", "/api/me/overlays/link", Value::Null).await;
+    e.call("POST", "/api/me/board/overlay", Value::Null).await;
+    let hook = format!("{}/hook", e.app.config.stripe.api_url);
+    e.call(
+        "POST",
+        "/api/hooks",
+        json!({"topics":["channel:streamer:subs"],"url":hook}),
+    )
+    .await;
     let token = sec::token();
     sqlx::query("INSERT INTO challenges(token_hash,user_id,kind,auth_version,expires_at) SELECT $1,id,'reset',auth_version,now()+interval '1 hour' FROM users WHERE id='stream-owner'")
         .bind(sec::digest(&token)).execute(&e.app.db).await.unwrap();
@@ -1454,6 +1509,11 @@ async fn exercise(e: &Env) {
         .await
         .unwrap();
     assert!(revoked);
+    let live_links: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM integration_tokens WHERE channel_id='stream-owner' AND revoked_at IS NULL)+(SELECT count(*) FROM overlay_settings WHERE channel_id='stream-owner' AND token_hash IS NOT NULL)+(SELECT count(*) FROM boards WHERE channel_id='stream-owner' AND overlay_token_hash IS NOT NULL)+(SELECT count(*) FROM event_hooks WHERE user_id='stream-owner' AND app_id IS NULL)")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(live_links, 0);
     assert_eq!(
         e.request("GET", "/api/me/stream", Value::Null, true, true, false)
             .await

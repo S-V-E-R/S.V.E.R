@@ -317,6 +317,7 @@ async fn invite(
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
+        app.chat.squad_changed(&id);
         return Ok(Json(json!({"invited":true,"accepted":true})));
     }
     let invite = profiles::new_id();
@@ -324,7 +325,7 @@ async fn invite(
     if added == 0 {
         return Err(Fail::conflict("An invitation is already pending."));
     }
-    crate::alerts::community(&mut tx,&target.id,&user.id,"squad_invite",&invite,None,&json!({"title":"Co-stream invitation","body":format!("{} invited you to a co-stream.",user.username),"url":format!("/squads/{id}")})).await?;
+    crate::alerts::community(&mut tx,&target.id,Some(&user.id),"squad_invite",&invite,None,&json!({"title":"Co-stream invitation","body":format!("{} invited you to a co-stream.",user.username),"url":format!("/squads/{id}")})).await?;
     tx.commit().await?;
     Ok(Json(json!({"invited":true})))
 }
@@ -382,6 +383,7 @@ async fn answer(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    app.chat.squad_changed(&id);
     Ok(Json(json!({"accepted":input.accept})))
 }
 async fn leave(State(app): State<App>, jar: CookieJar, Path(id): Path<String>) -> Res<Json<Value>> {
@@ -401,6 +403,7 @@ async fn leave(State(app): State<App>, jar: CookieJar, Path(id): Path<String>) -
         announce(&mut tx, &id, &[&user.id]).await?;
     }
     tx.commit().await?;
+    app.chat.squad_changed(&id);
     Ok(Json(json!({"left":true})))
 }
 async fn cancel(
@@ -559,37 +562,48 @@ pub async fn lock_chat(db: &mut PgConnection, id: &str, expected: &[String]) -> 
     }
     Ok(())
 }
-/// Who may read and post in a shared chat, host first. Chat calls this on every read and send and,
-/// at most once a second, for each open socket, so it takes no lock (see `snapshot`): two queries,
-/// however many members. Channel bans and personal blocks apply across all members at once.
+/// A shared chat's members as readers see them, host first, without any lock (see `snapshot`);
+/// None once it ended or isn't merged. Open chat sockets share one read a second (`Hub::squad`).
+pub async fn open_members(db: &mut PgConnection, id: &str) -> Res<Option<Vec<String>>> {
+    let (s, members, ended) = snapshot(db, id).await?;
+    Ok((!ended && s.mode == "MERGED").then_some(members))
+}
+/// Why a viewer can't read a shared chat with these members, if they can't: a restriction in it,
+/// or a channel ban or personal block, which apply across all members at once. One query.
+pub async fn barred<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    id: &str,
+    viewer: &str,
+    members: &[String],
+) -> Res<Option<&'static str>> {
+    let barred: i32 = sqlx::query_scalar("SELECT CASE
+            WHEN EXISTS(SELECT 1 FROM squad_restrictions WHERE squad_id=$1 AND user_id=$2 AND (kind='ban' OR until>now())) THEN 1
+            WHEN EXISTS(SELECT 1 FROM channel_restrictions WHERE channel_id=ANY($3) AND user_id=$2 AND kind='ban')
+              OR EXISTS(SELECT 1 FROM user_blocks WHERE (blocker_id=ANY($3) AND blocked_id=$2) OR (blocked_id=ANY($3) AND blocker_id=$2)) THEN 2
+            ELSE 0 END")
+        .bind(id)
+        .bind(viewer)
+        .bind(members)
+        .fetch_one(db)
+        .await?;
+    Ok(match barred {
+        1 => Some("You're restricted from this shared chat."),
+        2 => Some("A member's channel ban or block prevents shared chat access."),
+        _ => None,
+    })
+}
+/// Who may read and post in a shared chat, host first. Chat calls this on every read and send
+/// (open sockets use `open_members` and `barred` on their own schedule), so it takes no lock (see
+/// `snapshot`): three queries, however many members.
 pub async fn chat_context(app: &App, id: &str, viewer: Option<&str>) -> Res<Vec<String>> {
     let mut db = app.db.acquire().await?;
-    let (s, members, ended) = snapshot(&mut db, id).await?;
-    if ended || s.mode != "MERGED" {
-        return Err(Fail::conflict(
-            "This shared chat has ended or is unavailable.",
-        ));
-    }
-    if let Some(v) = viewer {
-        let barred: i32 = sqlx::query_scalar("SELECT CASE
-                WHEN EXISTS(SELECT 1 FROM squad_restrictions WHERE squad_id=$1 AND user_id=$2 AND (kind='ban' OR until>now())) THEN 1
-                WHEN EXISTS(SELECT 1 FROM channel_restrictions WHERE channel_id=ANY($3) AND user_id=$2 AND kind='ban')
-                  OR EXISTS(SELECT 1 FROM user_blocks WHERE (blocker_id=ANY($3) AND blocked_id=$2) OR (blocked_id=ANY($3) AND blocker_id=$2)) THEN 2
-                ELSE 0 END")
-            .bind(id)
-            .bind(v)
-            .bind(&members)
-            .fetch_one(&mut *db)
-            .await?;
-        match barred {
-            1 => return Err(Fail::denied("You're restricted from this shared chat.")),
-            2 => {
-                return Err(Fail::denied(
-                    "A member's channel ban or block prevents shared chat access.",
-                ));
-            }
-            _ => {}
-        }
+    let members = open_members(&mut db, id)
+        .await?
+        .ok_or_else(|| Fail::conflict("This shared chat has ended or is unavailable."))?;
+    if let Some(v) = viewer
+        && let Some(why) = barred(&mut *db, id, v, &members).await?
+    {
+        return Err(Fail::denied(why));
     }
     Ok(members)
 }
@@ -614,43 +628,90 @@ pub async fn chat_role(
     }
     Ok(None)
 }
-async fn chat_actor(app: &App, jar: &CookieJar, id: &str) -> Res<(auth::User, Vec<String>)> {
+/// A current shared-chat moderator, the members and their role in the shared chat.
+async fn chat_actor(
+    app: &App,
+    jar: &CookieJar,
+    id: &str,
+) -> Res<(auth::User, Vec<String>, moderation::Role)> {
     let user = profiles::signed_in(app, jar).await?;
     let members = chat_context(app, id, Some(&user.id)).await?;
-    if chat_role(app, &members, &user).await?.is_none() {
-        return Err(Fail::denied("You can't moderate this shared chat."));
-    }
-    Ok((user, members))
+    let role = chat_role(app, &members, &user)
+        .await?
+        .ok_or_else(|| Fail::denied("You can't moderate this shared chat."))?;
+    Ok((user, members, role))
 }
 async fn chat_moderation(
     State(app): State<App>,
     jar: CookieJar,
     Path(id): Path<String>,
 ) -> Res<Json<Value>> {
-    let (user, members) = chat_actor(&app, &jar, &id).await?;
+    let (user, members, role) = chat_actor(&app, &jar, &id).await?;
+    // `moderates`: the member channels whose linked-platform lines this person may hide or mute
+    // here (those endpoints check again). `bans`: the channels a ban here also bans from.
+    let (theirs, bans) = moderated(&app, &members, &user).await?;
+    let db = &app.db;
+    let names = |ids: Vec<String>| {
+        sqlx::query_scalar::<_, String>("SELECT username FROM users WHERE id=ANY($1)")
+            .bind(ids)
+            .fetch_all(db)
+    };
+    let moderates = names(theirs).await?;
+    let bans = names(bans).await?;
     let mut restrictions:Vec<Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('user',{},'kind',r.kind,'until',r.until) FROM squad_restrictions r JOIN channel_users c ON c.id=r.user_id WHERE r.squad_id=$1 AND (r.kind='ban' OR r.until>now())",profiles::chip_sql("c")))).bind(&id).fetch_all(&app.db).await?;
     for r in &mut restrictions {
         profiles::hydrate(&app, r);
     }
     Ok(Json(
-        json!({"role":chat_role(&app,&members,&user).await?.map(|r|r.name()),"restrictions":restrictions}),
+        json!({"role":role.name(),"restrictions":restrictions,"moderates":moderates,"bans":bans}),
     ))
+}
+/// The member channels this person owns or moderates (staff: all), and those of them a
+/// shared-chat ban also bans from (staff: only the host's, which comes first).
+async fn moderated(
+    app: &App,
+    members: &[String],
+    user: &auth::User,
+) -> Res<(Vec<String>, Vec<String>)> {
+    let (mut theirs, mut bans) = (Vec::new(), Vec::new());
+    for (i, member) in members.iter().enumerate() {
+        if let Some(role) = moderation::role_of(app, member, user).await? {
+            theirs.push(member.clone());
+            if role != moderation::Role::Staff || i == 0 {
+                bans.push(member.clone());
+            }
+        }
+    }
+    Ok((theirs, bans))
 }
 #[derive(Deserialize)]
 struct Restrict {
     username: String,
     kind: String,
     seconds: Option<i64>,
+    #[serde(default)]
     reason: String,
 }
+/// A shared-chat timeout or ban works like a channel one: it acts now and, given without a
+/// reason, waits for review. It is logged with evidence in every member's channel (Studio → Chat,
+/// where undoing it lifts it here), and the person's lines from the last 10 minutes leave the
+/// shared chat. A ban is also a channel ban, outliving the co-stream, in each member channel the
+/// actor moderates (`moderated`) that hasn't banned them already; its log row there carries
+/// `channel_ban`, so lifting the shared ban lifts exactly those.
 async fn restrict(
     State(app): State<App>,
     jar: CookieJar,
     Path(id): Path<String>,
     Json(input): Json<Restrict>,
 ) -> Res<Json<Value>> {
-    let (user, members) = chat_actor(&app, &jar, &id).await?;
-    let reason = moderation::reason(&input.reason)?;
+    let (user, members, role) = chat_actor(&app, &jar, &id).await?;
+    let bans = if input.kind == "ban" {
+        moderated(&app, &members, &user).await?.1
+    } else {
+        Vec::new()
+    };
+    let review = input.reason.trim().is_empty();
+    let reason = moderation::optional_reason(&input.reason, moderation::NO_REASON_YET)?;
     let until = match (input.kind.as_str(), input.seconds) {
         ("ban", None) => None,
         ("timeout", Some(s)) if (60..=1_209_600).contains(&s) => {
@@ -673,7 +734,37 @@ async fn restrict(
             return Err(Fail::denied("You can't restrict this person here."));
         }
     }
-    sqlx::query("INSERT INTO squad_restrictions(squad_id,user_id,kind,until) VALUES($1,$2,$3,$4) ON CONFLICT(squad_id,user_id,kind) DO UPDATE SET until=$4").bind(&id).bind(&target.id).bind(&input.kind).bind(until).execute(&mut *tx).await?;
+    // The stored end (as Postgres rounds it), so undoing on review lifts only this restriction.
+    let until: Option<DateTime<Utc>> = sqlx::query_scalar("INSERT INTO squad_restrictions(squad_id,user_id,kind,until) VALUES($1,$2,$3,$4) ON CONFLICT(squad_id,user_id,kind) DO UPDATE SET until=$4 RETURNING until").bind(&id).bind(&target.id).bind(&input.kind).bind(until).fetch_one(&mut *tx).await?;
+    let mut channel_bans = Vec::new();
+    for channel in &bans {
+        // Starts with its log row (one `now()`), which is how a lift tells it from a later one.
+        let added = sqlx::query("INSERT INTO channel_restrictions(channel_id,user_id,kind) VALUES($1,$2,'ban') ON CONFLICT DO NOTHING")
+            .bind(channel).bind(&target.id).execute(&mut *tx).await?.rows_affected() == 1;
+        if added {
+            channel_bans.push(channel);
+        }
+    }
+    for channel in &members {
+        moderation::log_restriction(
+            &mut tx,
+            channel,
+            &user.id,
+            role,
+            &input.kind,
+            &target.id,
+            json!({"squad": id, "seconds": input.seconds, "until": until, "channel_ban": channel_bans.contains(&channel)}),
+            &reason,
+            review,
+        )
+        .await?;
+    }
+    // After the evidence, which still shows them.
+    let mut cleared: moderation::Cleared = sqlx::query_as("UPDATE chat_messages SET deleted_at=now() WHERE squad_id=$1 AND author_id=$2 AND deleted_at IS NULL AND created_at>now()-interval '10 minutes' RETURNING squad_id,origin,id")
+        .bind(&id).bind(&target.id).fetch_all(&mut *tx).await?;
+    for channel in &channel_bans {
+        cleared.extend(moderation::clear_recent(&mut tx, channel, &target.id).await?);
+    }
     crate::safety::audit(
         &mut tx,
         Some(&user.id),
@@ -687,7 +778,9 @@ async fn restrict(
     )
     .await?;
     tx.commit().await?;
-    Ok(Json(json!({"saved":true})))
+    app.chat.access_changed();
+    moderation::publish_cleared(&app, cleared);
+    Ok(Json(json!({"saved":true,"review":review})))
 }
 #[derive(Deserialize)]
 struct Reason {
@@ -700,8 +793,8 @@ async fn lift(
     Path((id, name, kind)): Path<(String, String, String)>,
     Json(input): Json<Reason>,
 ) -> Res<Json<Value>> {
-    let (user, members) = chat_actor(&app, &jar, &id).await?;
-    let reason = moderation::reason(&input.reason)?;
+    let (user, members, role) = chat_actor(&app, &jar, &id).await?;
+    let reason = moderation::optional_reason(&input.reason, "Lifted")?;
     if !matches!(kind.as_str(), "ban" | "timeout") {
         return Err(Fail::bad("Choose a ban or timeout."));
     }
@@ -710,12 +803,42 @@ async fn lift(
     let target = profiles::account_by_name(&mut tx, &name)
         .await?
         .ok_or_else(Fail::missing)?;
-    sqlx::query("DELETE FROM squad_restrictions WHERE squad_id=$1 AND user_id=$2 AND kind=$3")
-        .bind(&id)
-        .bind(&target.id)
-        .bind(&kind)
-        .execute(&mut *tx)
-        .await?;
+    let lifted =
+        sqlx::query("DELETE FROM squad_restrictions WHERE squad_id=$1 AND user_id=$2 AND kind=$3")
+            .bind(&id)
+            .bind(&target.id)
+            .bind(&kind)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+            == 1;
+    // The channel bans this ban gave go with it, also in channels that have left the co-stream
+    // since (their lift is logged there too).
+    let channel_bans = if lifted && kind == "ban" {
+        moderation::lift_squad_channel_bans(&mut tx, &id, &target.id, None, None).await?
+    } else {
+        Vec::new()
+    };
+    if lifted {
+        let gone = channel_bans.iter().filter(|c| !members.contains(c));
+        for channel in members.iter().chain(gone) {
+            moderation::log(
+                &mut tx,
+                channel,
+                &user.id,
+                role,
+                &format!("lift_{kind}"),
+                Some(&target.id),
+                None,
+                json!({"squad": id, "channel_ban": channel_bans.contains(channel)}),
+                &reason,
+            )
+            .await?;
+        }
+    }
+    // ponytail: no index on detail->>'squad'; lifts are rare and manual, index it if the log grows huge.
+    sqlx::query("UPDATE channel_moderation_log SET needs_review=false WHERE detail->>'squad'=$1 AND target_id=$2 AND action=$3 AND needs_review")
+        .bind(&id).bind(&target.id).bind(&kind).execute(&mut *tx).await?;
     crate::safety::audit(
         &mut tx,
         Some(&user.id),
@@ -737,8 +860,8 @@ async fn delete_message(
     Path((id, message)): Path<(String, String)>,
     Json(input): Json<Reason>,
 ) -> Res<Json<Value>> {
-    let (user, members) = chat_actor(&app, &jar, &id).await?;
-    crate::chat::remove_shared(&app, &id, &message, &user, &members, &input.reason).await?;
+    let (user, members, role) = chat_actor(&app, &jar, &id).await?;
+    crate::chat::remove_shared(&app, &id, &message, &user, role, &members, &input.reason).await?;
     Ok(Json(json!({"deleted":true})))
 }
 pub fn routes() -> Router<App> {

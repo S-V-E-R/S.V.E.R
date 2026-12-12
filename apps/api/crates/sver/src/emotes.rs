@@ -26,10 +26,18 @@ fn code(value: &str) -> Res<&str> {
     text::filter(value, "code")?;
     Ok(value)
 }
+/// Turns `image_key` (and `animated`) into image URLs; an animated emote also gets `still`, its
+/// first frame, which chat shows to viewers who reduce motion.
 fn urls(app: &App, row: &mut Value) {
     let key = row["image_key"].as_str().unwrap_or("").to_string();
-    row.as_object_mut().unwrap().remove("image_key");
-    row["image"] = json!({"28": profiles::media_url(app, &format!("{key}/28.webp")), "56": profiles::media_url(app, &format!("{key}/56.webp")), "112": profiles::media_url(app, &format!("{key}/112.webp"))});
+    let object = row.as_object_mut().unwrap();
+    object.remove("image_key");
+    let animated = object.remove("animated") == Some(json!(true));
+    let sizes = |name: &str| json!({"28": profiles::media_url(app, &format!("{key}/28{name}")), "56": profiles::media_url(app, &format!("{key}/56{name}")), "112": profiles::media_url(app, &format!("{key}/112{name}"))});
+    row["image"] = sizes(".webp");
+    if animated {
+        row["still"] = sizes(".still.webp");
+    }
 }
 
 async fn hidden(app: &App, rows: &[Value]) -> Res<std::collections::HashSet<String>> {
@@ -42,7 +50,7 @@ async fn hidden(app: &App, rows: &[Value]) -> Res<std::collections::HashSet<Stri
 
 /// The current catalog, also used on reconnect and by the HTTP chat fallback.
 pub async fn catalog(app: &App, channel: &str) -> Res<Vec<Value>> {
-    let mut rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'code',e.code,'image_key',e.image_key,'tier',e.tier) FROM channel_emotes e JOIN channel_users c ON c.id=e.channel_id WHERE e.channel_id=$1 AND e.status='VISIBLE' AND c.eligible ORDER BY e.code")
+    let mut rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'code',e.code,'image_key',e.image_key,'animated',e.animated,'tier',e.tier) FROM channel_emotes e JOIN channel_users c ON c.id=e.channel_id WHERE e.channel_id=$1 AND e.status='VISIBLE' AND c.eligible ORDER BY e.code")
         .bind(channel).fetch_all(&app.db).await?;
     let held = hidden(app, &rows).await?;
     rows.retain(|row| !held.contains(row["image_key"].as_str().unwrap_or("")));
@@ -53,7 +61,7 @@ pub async fn catalog(app: &App, channel: &str) -> Res<Vec<Value>> {
 }
 async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
-    let mut rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'code',e.code,'image_key',e.image_key,'status',e.status,'tier',e.tier,'signature',e.signature,'reviewed',e.reviewed_at IS NOT NULL) FROM channel_emotes e WHERE channel_id=$1 ORDER BY created_at,id")
+    let mut rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'code',e.code,'image_key',e.image_key,'animated',e.animated,'status',e.status,'tier',e.tier,'signature',e.signature,'reviewed',e.reviewed_at IS NOT NULL) FROM channel_emotes e WHERE channel_id=$1 ORDER BY created_at,id")
         .bind(&user.id).fetch_all(&app.db).await?;
     let held = hidden(&app, &rows).await?;
     for row in &mut rows {
@@ -64,11 +72,39 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
             urls(&app, row);
         } else {
             row.as_object_mut().unwrap().remove("image_key");
+            row.as_object_mut().unwrap().remove("animated");
         }
     }
     Ok(Json(
         json!({"items":rows,"max_emotes":10,"max_tier_emotes":TIER_SLOTS}),
     ))
+}
+/// Refuses a code the channel already has or a full tier. Runs before the image is processed, so a
+/// refused upload costs nothing, and again under the media lock for concurrent uploads.
+async fn check_slot(
+    db: &mut PgConnection,
+    channel: &str,
+    code: &str,
+    tier: Option<i16>,
+) -> Res<()> {
+    let (count, duplicate): (i64, bool) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE tier IS NOT DISTINCT FROM $3),coalesce(bool_or(code=$2),false) FROM channel_emotes WHERE channel_id=$1",
+    )
+    .bind(channel)
+    .bind(code)
+    .bind(tier)
+    .fetch_one(&mut *db)
+    .await?;
+    if duplicate {
+        return Err(Fail::conflict("That code is already in your channel."));
+    }
+    match tier {
+        None if count >= 10 => Err(Fail::conflict("You can add up to 10 open emotes.")),
+        Some(t) if count >= TIER_SLOTS => Err(Fail::conflict(format!(
+            "You can add up to {TIER_SLOTS} Tier {t} emotes."
+        ))),
+        _ => Ok(()),
+    }
 }
 async fn upload(State(app): State<App>, jar: CookieJar, multipart: Multipart) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
@@ -76,7 +112,6 @@ async fn upload(State(app): State<App>, jar: CookieJar, multipart: Multipart) ->
     if !app.config.media.storage.available() {
         return Err(Fail::unavailable("Image uploads aren't available yet."));
     }
-    profiles::rate(&app, format!("image-upload:{}", user.id), 20, 3600).await?;
     let (bytes, _, fields) = media::read_upload(multipart, Kind::Emote).await?;
     let code = code(fields.get("code").and_then(Value::as_str).unwrap_or(""))?;
     let tier: Option<i16> = match fields.get("tier").and_then(Value::as_str).unwrap_or("") {
@@ -86,7 +121,13 @@ async fn upload(State(app): State<App>, jar: CookieJar, multipart: Multipart) ->
         "3" => Some(3),
         _ => return Err(Fail::field("tier", "Choose open, or tier 1, 2 or 3.")),
     };
-    crate::moderation::check_emote_code(&mut *app.db.acquire().await?, &user.id, code).await?;
+    {
+        let mut db = app.db.acquire().await?;
+        crate::moderation::check_emote_code(&mut db, &user.id, code).await?;
+        check_slot(&mut db, &user.id, code, tier).await?;
+    }
+    // After the checks, so a refused code doesn't use upload quota.
+    profiles::rate(&app, format!("image-upload:{}", user.id), 20, 3600).await?;
     let processed = media::process_async(bytes, Kind::Emote, None).await?;
     media::store(&app, &processed).await?;
     let mut tx = app.db.begin().await?;
@@ -94,42 +135,23 @@ async fn upload(State(app): State<App>, jar: CookieJar, multipart: Multipart) ->
     media::record(&mut tx, &user.id, Kind::Emote, &processed).await?;
     profiles::ensure_unrestricted(&mut tx, &user.id).await?;
     crate::moderation::check_emote_code(&mut tx, &user.id, code).await?;
-    let (count, duplicate): (i64, bool) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE tier IS NOT DISTINCT FROM $3),coalesce(bool_or(code=$2),false) FROM channel_emotes WHERE channel_id=$1",
-    )
-    .bind(&user.id)
-    .bind(code)
-    .bind(tier)
-    .fetch_one(&mut *tx)
-    .await?;
-    if duplicate {
-        return Err(Fail::conflict("That code is already in your channel."));
-    }
-    match tier {
-        None if count >= 10 => return Err(Fail::conflict("You can add up to 10 open emotes.")),
-        Some(t) if count >= TIER_SLOTS => {
-            return Err(Fail::conflict(format!(
-                "You can add up to {TIER_SLOTS} Tier {t} emotes."
-            )));
-        }
-        _ => {}
-    }
+    check_slot(&mut tx, &user.id, code, tier).await?;
     let id = profiles::new_id();
     sqlx::query(
-        "INSERT INTO channel_emotes(id,channel_id,code,image_key,tier) VALUES($1,$2,$3,$4,$5)",
+        "INSERT INTO channel_emotes(id,channel_id,code,image_key,tier,animated) VALUES($1,$2,$3,$4,$5,$6)",
     )
     .bind(&id)
     .bind(&user.id)
     .bind(code)
     .bind(&processed.stored)
     .bind(tier)
+    .bind(processed.animated())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
     app.chat
         .publish(&user.id, None, 0, json!({"type":"emotes"}));
-    let mut row =
-        json!({"id":id,"code":code,"image_key":processed.stored,"status":"VISIBLE","tier":tier});
+    let mut row = json!({"id":id,"code":code,"image_key":processed.stored,"animated":processed.animated(),"status":"VISIBLE","tier":tier});
     urls(&app, &mut row);
     Ok(Json(row))
 }
@@ -196,7 +218,7 @@ async fn set_signature(
     Ok(Json(json!({"saved": true})))
 }
 /// Approved signature emotes as chat renders them: `code` is `username/Code`.
-const SIGNATURE: &str = "SELECT jsonb_build_object('id',e.id,'code',c.username||'/'||e.code,'image_key',e.image_key,'owner',c.username,'faction',(SELECT faction FROM faction_members WHERE user_id=c.id)) FROM channel_emotes e JOIN channel_users c ON c.id=e.channel_id AND c.eligible WHERE e.signature AND e.reviewed_at IS NOT NULL AND e.status='VISIBLE'";
+const SIGNATURE: &str = "SELECT jsonb_build_object('id',e.id,'code',c.username||'/'||e.code,'image_key',e.image_key,'animated',e.animated,'owner',c.username,'faction',(SELECT faction FROM faction_members WHERE user_id=c.id)) FROM channel_emotes e JOIN channel_users c ON c.id=e.channel_id AND c.eligible WHERE e.signature AND e.reviewed_at IS NOT NULL AND e.status='VISIBLE'";
 async fn present(app: &App, mut rows: Vec<Value>) -> Res<Vec<Value>> {
     let held = hidden(app, &rows).await?;
     rows.retain(|row| !held.contains(row["image_key"].as_str().unwrap_or("")));
@@ -319,7 +341,7 @@ async fn review_queue(
 ) -> Res<Json<Value>> {
     safety::staff(&app, &jar).await?;
     let cursor = profiles::parse_cursor(&query.cursor)?;
-    let rows: Vec<(chrono::DateTime<chrono::Utc>,String,Value)> = sqlx::query_as("SELECT e.created_at,e.id,jsonb_build_object('id',e.id,'code',e.code,'image_key',e.image_key,'username',c.username,'created_at',e.created_at) FROM channel_emotes e JOIN channel_users c ON c.id=e.channel_id WHERE e.reviewed_at IS NULL AND e.status='VISIBLE' AND c.eligible AND ($1::timestamptz IS NULL OR (e.created_at,e.id)>($1,$2)) ORDER BY e.created_at,e.id LIMIT 51")
+    let rows: Vec<(chrono::DateTime<chrono::Utc>,String,Value)> = sqlx::query_as("SELECT e.created_at,e.id,jsonb_build_object('id',e.id,'code',e.code,'image_key',e.image_key,'animated',e.animated,'username',c.username,'created_at',e.created_at) FROM channel_emotes e JOIN channel_users c ON c.id=e.channel_id WHERE e.reviewed_at IS NULL AND e.status='VISIBLE' AND c.eligible AND ($1::timestamptz IS NULL OR (e.created_at,e.id)>($1,$2)) ORDER BY e.created_at,e.id LIMIT 51")
         .bind(cursor.as_ref().map(|c|c.0)).bind(cursor.as_ref().map(|c|c.1.as_str()).unwrap_or("")).fetch_all(&app.db).await?;
     let next = (rows.len() > 50).then(|| profiles::make_cursor(rows[49].0, &rows[49].1));
     let mut items: Vec<Value> = rows.into_iter().take(50).map(|r| r.2).collect();
@@ -327,6 +349,7 @@ async fn review_queue(
     for row in &mut items {
         if held.contains(row["image_key"].as_str().unwrap_or("")) {
             row.as_object_mut().unwrap().remove("image_key");
+            row.as_object_mut().unwrap().remove("animated");
             row["unavailable"] = json!(true);
         } else {
             urls(&app, row);

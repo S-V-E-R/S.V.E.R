@@ -13,13 +13,15 @@ import { PlayerSettings, Uptime } from "./PlayerSettings";
 import { CaptionOverlay, type CaptionStyle } from "./CaptionOverlay";
 import { AdBreak } from "./Ads";
 import { takeSource } from "../lib/view-source";
+import { startPlaying } from "../lib/playback-start";
+import { tagHref } from "../lib/tags";
 
 type Playback = { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls" };
 type Raid = { id: string; status: "countdown" | "cancelled" | "moved" | "failed"; execute_at: string; target: { username: string; display_name: string; mature?: boolean } };
 type WarActivity = { code: string; title: string; detail: string; counts: boolean; rules: string[]; checkpoint_at: string | null; faction: string | null };
 type Live =
   | { live: false; hosting?: { username: string; display_name: string } }
-  | { live: true; broadcast_id: string; state: "LIVE" | "RECONNECTING"; title: string; category: string | null; started_at: string; viewers: number; is_owner: boolean; banned?: boolean; mature?: boolean; mature_warn?: boolean; mature_blocked?: boolean; playback: Playback | null; raid?: Raid | null; captions?: boolean; caption_style?: CaptionStyle; ad_break?: { id: string; ends_at: string } | null; war?: WarActivity };
+  | { live: true; broadcast_id: string; state: "LIVE" | "RECONNECTING"; title: string; category: string | null; tags?: string[]; started_at: string; viewers: number; is_owner: boolean; banned?: boolean; mature?: boolean; mature_warn?: boolean; mature_blocked?: boolean; playback: Playback | null; raid?: Raid | null; captions?: boolean; caption_style?: CaptionStyle; ad_break?: { id: string; ends_at: string } | null; war?: WarActivity };
 type Phase = "loading" | "playing" | "reconnecting" | "blocked" | "failed";
 
 let cachedBrowserId = "";
@@ -66,7 +68,7 @@ function setCaptionsPreferred(on: boolean) {
 }
 function onCaptions(listener: () => void) { captionListeners.add(listener); return () => { captionListeners.delete(listener); }; }
 
-async function startWebRtc(video: HTMLVideoElement, url: string, onFatal: () => void): Promise<() => void> {
+export async function startWebRtc(video: HTMLVideoElement, url: string, onFatal: () => void): Promise<() => void> {
   const pc = new RTCPeerConnection();
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("audio", { direction: "recvonly" });
@@ -106,7 +108,7 @@ export async function startHls(video: HTMLVideoElement, url: string, onFatal: ()
 }
 
 /** Resolves when media is actually playing, rejects after `ms` (the WebRTC startup timeout). */
-function playingWithin(video: HTMLVideoElement, ms: number) {
+export function playingWithin(video: HTMLVideoElement, ms: number) {
   return new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => { video.removeEventListener("playing", done); reject(new Error("timeout")); }, ms);
     function done() { clearTimeout(timer); resolve(); }
@@ -116,10 +118,11 @@ function playingWithin(video: HTMLVideoElement, ms: number) {
 
 /**
  * Live player for a channel. Shows `children` (the offline banner) when the channel isn't live.
+ * `initialLive` (what the server saw) shows a loading note instead of that banner until the first load.
  * WebRTC first when offered; on failure or an 8-second startup timeout it falls back to HLS.
  * Uses native controls for keyboard, fullscreen, volume and captions.
  */
-export function LivePlayer({ username, focused = false, signedIn = false, nested = false, magnetLane, muted, onUnmute, followRaids = true, children }: { username: string; focused?: boolean; signedIn?: boolean; nested?: boolean; magnetLane?: string; muted?: boolean; onUnmute?: () => void; followRaids?: boolean; children?: React.ReactNode }) {
+export function LivePlayer({ username, focused = false, signedIn = false, nested = false, magnetLane, muted, onUnmute, followRaids = true, initialLive = false, children }: { username: string; focused?: boolean; signedIn?: boolean; nested?: boolean; magnetLane?: string; muted?: boolean; onUnmute?: () => void; followRaids?: boolean; initialLive?: boolean; children?: React.ReactNode }) {
   const router = useRouter();
   const [live, setLive] = useState<Live | null>(null);
   const [unreachable, setUnreachable] = useState(false);
@@ -256,16 +259,11 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
           if (cancelled) break;
           const started = playingWithin(element, 8000);
           started.catch(() => {});
-          // Browsers may refuse autoplay with sound: start muted with an Unmute button instead. If
-          // even muted autoplay is refused, keep the stream loaded behind a Play button (no
-          // startup timeout tears it down while the viewer decides).
-          const allowed = await Promise.race([dropped, element.play().then(() => true, async () => {
-            if (element.muted) return false;
-            element.muted = true;
-            return element.play().then(() => { if (!cancelled) setAutoMuted(true); return true; }, () => false);
-          })]);
+          // Muted autoplay if sound is refused; behind a Play button if even that is refused. The
+          // 8-second timeout also covers a play() still waiting for a first frame, so a direct
+          // connection that never gets through moves on to HLS instead of loading forever.
+          const allowed = await startPlaying(element, started, dropped, () => { if (!cancelled) setAutoMuted(true); });
           if (!allowed) { playing = true; if (!cancelled) { setPhase("blocked"); setTransport(url === webrtc ? "webrtc" : "hls"); } return; }
-          await Promise.race([dropped, started]);
           playing = true;
           if (!cancelled) { setPhase("playing"); setTransport(url === webrtc ? "webrtc" : "hls"); }
           return;
@@ -312,10 +310,11 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   }, [broadcast, isOwner, path, magnetLane]);
 
   const raidBar = counting && <div className="raid-countdown" role="status">
-    {isOwner ? <>Raiding <strong>{counting.target.display_name}</strong> in {Math.max(0, Math.ceil((Date.parse(counting.execute_at) - now) / 1000))}s{counting.target.mature && <> (labeled mature: viewers under 18 stay behind)</>} <button type="button" className="small quiet" onClick={() => void send("DELETE", "/api/me/raids").then(r => { if (r.ok) setPushed(null); })}>Cancel raid</button></>
-      : <>Raiding <strong>{counting.target.display_name}</strong> in {Math.max(0, Math.ceil((Date.parse(counting.execute_at) - now) / 1000))}s <button type="button" className="small quiet" onClick={() => setStayed(counting.id)}>Stay here</button></>}
+    {isOwner ? <>Raiding <strong>{counting.target.display_name}</strong> <span aria-hidden="true">in {Math.max(0, Math.ceil((Date.parse(counting.execute_at) - now) / 1000))}s</span><span className="sr-only">within 10 seconds</span>{counting.target.mature && <> (labeled mature: viewers under 18 stay behind)</>} <button type="button" className="small quiet" onClick={() => void send("DELETE", "/api/me/raids").then(r => { if (r.ok) setPushed(null); })}>Cancel raid</button></>
+      : <>Raiding <strong>{counting.target.display_name}</strong> <span aria-hidden="true">in {Math.max(0, Math.ceil((Date.parse(counting.execute_at) - now) / 1000))}s</span><span className="sr-only">within 10 seconds</span> <button type="button" className="small quiet" onClick={() => setStayed(counting.id)}>Stay here</button></>}
   </div>;
   if (!live && unreachable) return <div className="live-player"><div className="panel" role="alert"><p>The stream couldn&apos;t be loaded.</p><button type="button" className="small" onClick={() => void load()}>Try again</button></div></div>;
+  if (!live && initialLive) return <div className="live-player"><p className="panel" role="status">Loading the stream…</p></div>;
   if (!live?.live) {
     // An offline channel hosting a live one shows that stream; its viewers count for the target.
     if (live?.hosting && !nested) return <div className="hosting">
@@ -324,10 +323,11 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     </div>;
     return <>{counting ? raidBar : ended && !nested && <UpNext username={username} focused={focused} />}{children}</>;
   }
-  // What's on shows whatever the player can do: title, category, LIVE and uptime.
-  const meta = <div className="live-meta"><span className="live badge">Live</span>{live.mature && <> <span className="chip mature-tag">Mature</span></>} <strong>{live.title}</strong>{live.category && <span className="chip">{live.category}</span>} <span className="muted">{live.viewers.toLocaleString()} watching · <Uptime since={live.started_at} /></span> {!focused && !nested && <Link href={`/${username}/live`}>Watch with chat</Link>}</div>;
+  // What's on shows whatever the player can do: title, category, tags, LIVE and uptime.
+  const tags = live.tags?.map(tag => <Link key={tag} href={tagHref(tag)} className="chip stream-tag">{tag}</Link>);
+  const meta = <div className="live-meta"><span className="live badge">Live</span>{live.mature && <> <span className="chip mature-tag">Mature</span></>} <strong>{live.title}</strong>{live.category && <span className="chip">{live.category}</span>}{tags} <span className="muted">{live.viewers.toLocaleString()} watching · <Uptime since={live.started_at} /></span> {!focused && !nested && <Link href={`/${username}/live`}>Watch with chat</Link>}</div>;
   if (live.mature_blocked) return <div className="live-player"><p className="panel" role="status">This stream is labeled mature, so it isn&apos;t available on your account.</p>{meta}{!nested && <UpNext username={username} focused={focused} />}</div>;
-  if (warning) return <div className="live-player"><div className="panel mature-warning" role="dialog" aria-label="Mature stream">
+  if (warning) return <div className="live-player"><div className="panel mature-warning" role="region" aria-label="Mature stream">
     <p><span className="chip mature-tag">Mature</span> <strong>{live.title}</strong> is labeled mature: it may include violent or horror games, strong language or mature themes.</p>
     <div className="row"><button type="button" onClick={() => acceptMature(username, !!signedIn)}>Watch</button><button type="button" className="quiet" onClick={() => history.length > 1 ? history.back() : router.push("/")}>Go back</button></div>
   </div></div>;
@@ -356,7 +356,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   </div><div className="live-details">
     <LiveVideoTools username={username} signedIn={signedIn || live.is_owner} rewind={!!rewind} onRewind={setRewind} />
     {sitekey && <Turnstile sitekey={sitekey} action="playback" onToken={onToken} size={nested ? "compact" : "normal"} />}
-    <div className="live-meta"><span className="live badge">Live</span>{live.mature && <> <span className="chip mature-tag">Mature</span></>} <strong>{live.title}</strong>{live.category && <span className="chip">{live.category}</span>} <span className="muted">{live.viewers.toLocaleString()} watching · <Uptime since={live.started_at} /></span> {!focused && !nested && <Link href={`/${username}/live`}>Watch with chat</Link>}
+    <div className="live-meta"><span className="live badge">Live</span>{live.mature && <> <span className="chip mature-tag">Mature</span></>} <strong>{live.title}</strong>{live.category && <span className="chip">{live.category}</span>}{tags} <span className="muted">{live.viewers.toLocaleString()} watching · <Uptime since={live.started_at} /></span> {!focused && !nested && <Link href={`/${username}/live`}>Watch with chat</Link>}
       {!rewind && <PlayerSettings username={username} broadcast={live.broadcast_id} video={video} transport={transport} browserId={browserId} />}
       {signedIn && !live.is_owner ? <ReportButton target={{ target_type: "live_stream", target_id: live.broadcast_id }} label="Report stream" /> : <TakeDownLink target={{ target_type: "live_stream", target_id: live.broadcast_id }} />}</div>
     {live.war && <WarActivityNote war={live.war} />}

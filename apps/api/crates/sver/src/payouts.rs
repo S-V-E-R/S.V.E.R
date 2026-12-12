@@ -15,6 +15,7 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono_tz::America::New_York;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -24,18 +25,28 @@ pub const EARLY_PERCENT: i64 = 75;
 pub const INSTANT_FEE_PERCENT: i64 = 1;
 const PERIOD_DAYS: i64 = 14;
 
-/// The first payday: Friday, October 9, 2026, noon Eastern; then every 14 days.
-fn anchor() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 10, 9, 16, 0, 0).unwrap()
+/// Payday `n`: the first is Friday, October 9, 2026, then every 14 days, always at noon Eastern
+/// (16:00 UTC in daylight time, 17:00 in standard time).
+fn payday_at(n: i64) -> DateTime<Utc> {
+    let day =
+        chrono::NaiveDate::from_ymd_opt(2026, 10, 9).unwrap() + Duration::days(PERIOD_DAYS * n);
+    New_York
+        .from_local_datetime(&day.and_hms_opt(12, 0, 0).unwrap())
+        .unwrap()
+        .with_timezone(&Utc)
+}
+/// The number of the most recent payday at or before `now` (-1 before the first).
+fn period(now: DateTime<Utc>) -> i64 {
+    let n = (now - payday_at(0)).num_days().div_euclid(PERIOD_DAYS);
+    (if now < payday_at(n) { n - 1 } else { n }).max(-1)
 }
 /// The most recent payday at or before `now` (None before the first).
 pub fn last_payday(now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-    let anchor = anchor();
-    (now >= anchor)
-        .then(|| anchor + Duration::days(PERIOD_DAYS * ((now - anchor).num_days() / PERIOD_DAYS)))
+    let n = period(now);
+    (n >= 0).then(|| payday_at(n))
 }
 pub fn next_payday(now: DateTime<Utc>) -> DateTime<Utc> {
-    last_payday(now).map_or_else(anchor, |p| p + Duration::days(PERIOD_DAYS))
+    payday_at(period(now) + 1)
 }
 
 fn earnings(user: &str) -> String {
@@ -59,11 +70,12 @@ async fn held(db: &mut PgConnection, user: &str) -> Res<bool> {
     .fetch_one(db)
     .await?)
 }
-/// Whole cents payable now: earnings (rounded down only here) less payouts still pending.
+/// Whole cents payable now: earnings (rounded down only here) less payouts still pending. One
+/// statement, so one snapshot: finish() moves a run from pending to the ledger without the payout
+/// lock, and two reads could see it in neither place and pay it again.
 async fn available(db: &mut PgConnection, user: &str) -> Res<i64> {
-    let balance = ledger::balance(db, &earnings(user), "usd").await?;
-    let pending: i64 = sqlx::query_scalar("SELECT coalesce(sum(amount_cents+fee_cents),0)::bigint FROM payout_runs WHERE user_id=$1 AND status='pending'")
-        .bind(user).fetch_one(db).await?;
+    let (balance, pending): (i64, i64) = sqlx::query_as("SELECT (SELECT coalesce(sum(amount),0) FROM ledger_entries WHERE account=$1 AND unit='usd')::bigint, (SELECT coalesce(sum(amount_cents+fee_cents),0) FROM payout_runs WHERE user_id=$2 AND status='pending')::bigint")
+        .bind(earnings(user)).bind(user).fetch_one(db).await?;
     Ok((balance.div_euclid(10) - pending).max(0))
 }
 /// (Early Pay limit in cents, whether today's Early Pay is used).
@@ -338,6 +350,89 @@ pub async fn payday(app: &App, period: DateTime<Utc>) -> Res<()> {
     eprintln!("payout_event=payday paid={paid}");
     Ok(())
 }
+/// Before a deleted account is erased (profile_jobs::tick): everything it is owed is paid as one
+/// `final` run, with no Early Pay limit and no fee. True only when nothing more is owed and the
+/// erasure may proceed; until then the account stays, with the rows that say what it is owed.
+pub async fn settle_before_erasure(app: &App, user: &str) -> Res<bool> {
+    const PENDING: &str =
+        "SELECT EXISTS(SELECT 1 FROM payout_runs WHERE user_id=$1 AND status='pending')";
+    let mut tx = app.db.begin().await?;
+    ledger::lock(&mut tx, &format!("payout:{user}")).await?;
+    // Erasing would delete a run Stripe may already have paid; `resume` finishes it first.
+    let pending: bool = sqlx::query_scalar(PENDING)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+    if pending {
+        return Ok(false);
+    }
+    let cents = available(&mut tx, user).await?;
+    // ponytail: a negative balance (refunds, disputes) is a debt S.V.E.R absorbs when the
+    // account is erased; recover it first if that ever matters.
+    if cents < 1 {
+        return Ok(true);
+    }
+    // Switched off or held: the money waits here, and the creator has nothing to fix.
+    let off = crate::switches::off(&mut tx, "payouts").await?;
+    if off || held(&mut tx, user).await? {
+        eprintln!(
+            "payout_event=final outcome={}",
+            if off { "switched_off" } else { "held" }
+        );
+        return Ok(false);
+    }
+    let Some(account) = account(&mut tx, user).await? else {
+        // Only the creator can fix this, so they are told, at most once every 7 days. The
+        // statement that claims the 7 days also reads the address.
+        let email: Option<String> = sqlx::query_scalar("UPDATE users SET erasure_payout_notice_at=now() WHERE id=$1 AND (erasure_payout_notice_at IS NULL OR erasure_payout_notice_at<=now()-interval '7 days') RETURNING email::text")
+            .bind(user).fetch_optional(&mut *tx).await?;
+        if let Some(email) = email {
+            let body = format!(
+                "Your S.V.E.R account is scheduled to be erased, and it still has ${}.{:02} in earnings.\n\nWe can't send them until payouts work again on your Stripe Express account. Sign in to Stripe at https://connect.stripe.com/express_login to fix it.\n\nOnce payouts work, we'll pay you and then finish erasing the account.",
+                cents / 100,
+                cents % 100
+            );
+            // jobs returns the crate-level Result, not Res, so its error isn't passed on with `?`.
+            // A notice that can't be queued leaves the transaction uncommitted, and the next
+            // pass tries again.
+            let queued = crate::jobs::queue_address(
+                app,
+                &mut tx,
+                Some(user),
+                &email,
+                "Your S.V.E.R earnings are waiting",
+                &body,
+            )
+            .await
+            .is_ok();
+            if queued {
+                tx.commit().await?;
+                eprintln!("payout_event=final outcome=notice");
+            } else {
+                eprintln!("payout_event=final outcome=notice_retry");
+            }
+        }
+        return Ok(false);
+    };
+    // A declined transfer isn't sent again on every pass: one try a day.
+    let declined: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payout_runs WHERE user_id=$1 AND kind='final' AND status='failed' AND completed_at>now()-interval '24 hours')")
+        .bind(user).fetch_one(&mut *tx).await?;
+    if declined {
+        return Ok(false);
+    }
+    let id = reserve(&mut tx, user, "final", cents, 0).await?;
+    tx.commit().await?;
+    execute(app, &id, user, &account, "final", cents, 0).await?;
+    // Stripe accepted: nothing is owed, and the account can be erased in this pass. An unknown
+    // result left the run pending, so the account waits for `resume`.
+    let mut tx = app.db.begin().await?;
+    ledger::lock(&mut tx, &format!("payout:{user}")).await?;
+    let pending: bool = sqlx::query_scalar(PENDING)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?;
+    Ok(!pending && available(&mut tx, user).await? == 0)
+}
 
 async fn summary_json(app: &App, user: &str) -> Res<Value> {
     let mut db = app.db.acquire().await?;
@@ -424,15 +519,24 @@ mod tests {
 
     #[test]
     fn paydays_every_two_weeks() {
-        let first = anchor();
+        let first = payday_at(0);
         assert_eq!(last_payday(first - Duration::seconds(1)), None);
         assert_eq!(next_payday(first - Duration::days(3)), first);
+        assert_eq!(next_payday(first - Duration::days(30)), first);
         assert_eq!(last_payday(first + Duration::days(13)), Some(first));
         let second = first + Duration::days(14);
         assert_eq!(last_payday(second), Some(second));
-        assert_eq!(
-            next_payday(second + Duration::hours(1)),
-            first + Duration::days(28)
-        );
+        assert_eq!(next_payday(second + Duration::hours(1)), payday_at(2));
+    }
+
+    #[test]
+    fn paydays_stay_at_noon_eastern() {
+        let at = |m, d, h| Utc.with_ymd_and_hms(2026, m, d, h, 0, 0).unwrap();
+        assert_eq!(payday_at(0), at(10, 9, 16));
+        assert_eq!(payday_at(3), at(11, 20, 17));
+        // 16:30 UTC on November 20 is still before that day's payday.
+        let early = at(11, 20, 16) + Duration::minutes(30);
+        assert_eq!(last_payday(early), Some(at(11, 6, 17)));
+        assert_eq!(next_payday(early), at(11, 20, 17));
     }
 }

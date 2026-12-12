@@ -136,6 +136,9 @@ pub async fn emit_after(app: &App, channel: &str, kind: &str, data: Value) -> Re
 }
 
 static CURSOR: AtomicI64 = AtomicI64::new(-1);
+/// IDs the cursor passed without a row (an insert not yet committed, or rolled back), with when:
+/// rechecked every tick for 2 minutes, so an event that commits late still goes out, once.
+static GAPS: LazyLock<Mutex<HashMap<i64, std::time::Instant>>> = LazyLock::new(Mutex::default);
 /// Every second: new outbox rows go out on the hub (one API instance, as for chat).
 pub async fn drain(app: &App) -> Res<()> {
     if CURSOR.load(Ordering::Relaxed) < 0 {
@@ -144,15 +147,42 @@ pub async fn drain(app: &App) -> Res<()> {
             .await?;
         CURSOR.store(start, Ordering::Relaxed);
     }
+    let gaps: Vec<i64> = {
+        let mut gaps = GAPS.lock().unwrap_or_else(|e| e.into_inner());
+        gaps.retain(|_, at| at.elapsed() < std::time::Duration::from_secs(120));
+        gaps.keys().copied().collect()
+    };
+    if !gaps.is_empty() {
+        let late: Vec<Row> =
+            sqlx::query_as("SELECT id,topic,data,at FROM events WHERE id=ANY($1) ORDER BY id")
+                .bind(&gaps)
+                .fetch_all(&app.db)
+                .await?;
+        for row in late {
+            GAPS.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&row.0);
+            app.chat.publish(HUB, None, row.0, event(row));
+        }
+    }
     let rows: Vec<Row> =
         sqlx::query_as("SELECT id,topic,data,at FROM events WHERE id>$1 ORDER BY id LIMIT 1000")
             .bind(CURSOR.load(Ordering::Relaxed))
             .fetch_all(&app.db)
             .await?;
+    if let Some(last) = rows.last() {
+        let mut gaps = GAPS.lock().unwrap_or_else(|e| e.into_inner());
+        let seen: HashSet<i64> = rows.iter().map(|r| r.0).collect();
+        // ponytail: tracks at most 10,000 skipped IDs per tick; a bigger jump (setval) is not chased.
+        for id in (CURSOR.load(Ordering::Relaxed) + 1..last.0).take(10_000) {
+            if !seen.contains(&id) {
+                gaps.insert(id, std::time::Instant::now());
+            }
+        }
+        CURSOR.store(last.0, Ordering::Relaxed);
+    }
     for row in rows {
-        let id = row.0;
-        app.chat.publish(HUB, None, id, event(row));
-        CURSOR.store(id, Ordering::Relaxed);
+        app.chat.publish(HUB, None, row.0, event(row));
     }
     Ok(())
 }
@@ -198,6 +228,7 @@ async fn own_topic(app: &App, topic: &str, user: Option<&Person>) -> Res<Option<
 }
 type Notice = (Value, chrono::DateTime<chrono::Utc>);
 /// New in-site notifications for a person since a time, as the notifications list shows them.
+/// The guild clause is `guilds::notify_allowed` in SQL; keep the two in step.
 async fn notifications_since(
     app: &App,
     user: &str,
@@ -207,6 +238,7 @@ async fn notifications_since(
         FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible
         WHERE n.user_id=$1 AND n.site_visible AND n.created_at>$2
         AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1))
+        AND (n.guild_id IS NULL OR (EXISTS(SELECT 1 FROM guilds g WHERE g.id=n.guild_id AND g.status='ACTIVE') AND NOT EXISTS(SELECT 1 FROM guild_mutes m WHERE m.guild_id=n.guild_id AND m.user_id=$1)))
         ORDER BY n.created_at LIMIT 50")
         .bind(user).bind(since).fetch_all(&app.db).await?)
 }
@@ -253,7 +285,9 @@ async fn allowed(app: &App, topic: &str, user: Option<&Person>) -> Res<bool> {
     if !PRIVATE.contains(&kind) {
         return Ok(false);
     }
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_users c WHERE lower(c.username)=$1 AND c.eligible AND (c.id=$2 OR EXISTS(SELECT 1 FROM channel_moderators m WHERE m.channel_id=c.id AND m.user_id=$2)))")
+    // Moderators count only while verified and in good standing, as in moderation::role_of: a
+    // ban or deletion ends their private feeds at the next recheck.
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_users c WHERE lower(c.username)=$1 AND c.eligible AND (c.id=$2 OR EXISTS(SELECT 1 FROM channel_moderators m JOIN channel_users u ON u.id=m.user_id WHERE m.channel_id=c.id AND m.user_id=$2 AND u.eligible AND u.email_verified)))")
         .bind(name).bind(user).fetch_one(&app.db).await?)
 }
 
@@ -324,16 +358,20 @@ async fn reply(ws: &mut WebSocket, value: Value) -> bool {
         .is_ok()
 }
 async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mut ws: WebSocket) {
+    // Chat topics come and go, so this socket reads every event and keeps its own.
     let mut events = app.chat.subscribe();
-    let mut dms = app.dms.subscribe();
+    // The person's own DM room, only while they follow their whispers topic.
+    let mut dms = crate::chat::Rooms::default();
     let mut topics: HashSet<String> = HashSet::new();
     // Chat topics: channel ID -> topic. Messages come straight from the chat hub, not the outbox.
     let mut chats: HashMap<String, String> = HashMap::new();
     // The person's own topics: DM hub channel `dm:{id}` -> whispers topic; notifications are polled.
     let mut own = Own::default();
-    // ponytail: one indexed query per socket every 5 s (two with notifications), so a removed
-    // grant stops events within 5 s; publish revocations and notifications on the hub if many
-    // sockets connect.
+    // Per chat topic's channel: its owner, moderators and staff still see who blocks them.
+    let mut blocks: HashMap<String, crate::chat::Hidden> = HashMap::new();
+    // ponytail: one indexed query per socket every 5 s (two with notifications, plus two per chat
+    // topic), so a removed grant stops events within 5 s; publish revocations and notifications on
+    // the hub (or batch the chat recheck by channel) if many sockets connect.
     let mut poll = tokio::time::interval(std::time::Duration::from_secs(5));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // At most 10 method calls a second, as on the integration gateway.
@@ -348,6 +386,8 @@ async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mu
                     let _ = reply(&mut ws, json!({"type": "revoked"})).await;
                     return;
                 }
+                blocks.retain(|channel, _| chats.contains_key(channel));
+                blocks.values_mut().for_each(crate::chat::Hidden::recheck);
                 let mut lost = Vec::new();
                 for topic in topics.iter().filter(|t| private(t)) {
                     match allowed(&app, topic, user.as_ref()).await {
@@ -356,8 +396,19 @@ async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mu
                         Err(_) => return,
                     }
                 }
+                // Chat topics pass the subscribe gate again, as the browser chat rechecks: a chat
+                // labeled mature (for an under-18 person), a restricted or deleted channel, or a
+                // name that now leads elsewhere is dropped.
+                for (channel, topic) in &chats {
+                    match chat_channel(&app, topic, user.as_ref()).await {
+                        Ok(Some(id)) if id == *channel => {}
+                        Ok(_) => lost.push(topic.clone()),
+                        Err(_) => return,
+                    }
+                }
                 if !lost.is_empty() {
                     topics.retain(|t| !lost.contains(t));
+                    chats.retain(|_, t| !lost.contains(t));
                     if !reply(&mut ws, json!({"type": "revoked", "topics": lost})).await { return; }
                 }
                 let Some((user, topic, since)) = own.notifications.clone() else { continue; };
@@ -374,7 +425,8 @@ async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mu
                     }
                 }
                 Ok(e) if chats.contains_key(&e.channel) => {
-                    let Ok(hidden) = crate::chat::hidden(&app, user.as_ref().map(|u| u.0.as_str())).await else { return; };
+                    let blocks = blocks.entry(e.channel.clone()).or_insert_with(|| crate::chat::Hidden::new(vec![e.channel.clone()]));
+                    let Ok(hidden) = blocks.current(&app, user.as_ref().map(|u| u.0.as_str())).await else { return; };
                     if e.author.as_ref().is_some_and(|a| hidden.contains(a)) { continue; }
                     let mut data = e.payload.clone();
                     match data["type"].as_str() {
@@ -382,8 +434,7 @@ async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mu
                         // no S.V.E.R author to block; hiding it later sends a delete.
                         Some("message") if !data["message"]["outside"].is_null() => {}
                         Some("message") => {
-                            let Ok(message) = crate::chat::fresh(&app, &data, &hidden).await else { return; };
-                            let Some(message) = message else { continue; };
+                            let Some(message) = crate::chat::fresh(&app.chat, &data, hidden) else { continue; };
                             data["message"] = message;
                         }
                         Some("delete") => {}
@@ -428,7 +479,9 @@ async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mu
                         continue;
                     };
                     let mut out = json!({"type": "reply", "id": call["id"]});
-                    match handle(&app, user.as_ref(), &mut topics, &mut chats, &mut own, &call).await {
+                    let handled = handle(&app, user.as_ref(), &mut topics, &mut chats, &mut own, &call).await;
+                    dms.set(&app.dms, own.whispers.as_ref().map(|w| w.0.clone()).as_slice());
+                    match handled {
                         Ok((result, replay)) => {
                             out["result"] = result;
                             if !reply(&mut ws, out).await { return; }
@@ -500,9 +553,13 @@ async fn handle(
                 .await
                 .map_err(retry)?
                 .ok_or("Use a chat:{name} topic you can read.")?;
-            let hidden = crate::chat::hidden(app, user.map(|u| u.0.as_str()))
-                .await
-                .map_err(retry)?;
+            let (hidden, _) = crate::chat::hidden_for(
+                app,
+                user.map(|u| u.0.as_str()),
+                std::slice::from_ref(&channel),
+            )
+            .await
+            .map_err(retry)?;
             let mut messages = crate::chat::history(app, &channel, &hidden, None)
                 .await
                 .map_err(retry)?;
@@ -734,6 +791,15 @@ type Due = (
 /// send time: a revoked or suspended app removes its hooks, and a topic the person may no longer
 /// receive (a moderator removed, a channel gone) is dropped. 50 failures in a row turn the hook
 /// off and tell its owner.
+/// Removes webhooks registered while signed in (no app): they carry the account's private events
+/// with no grant to revoke, so a password reset ends them here. App webhooks end with their grant.
+pub(crate) async fn drop_own_hooks(db: &mut sqlx::PgConnection, user: &str) -> Res<()> {
+    sqlx::query("DELETE FROM event_hooks WHERE user_id=$1 AND app_id IS NULL")
+        .bind(user)
+        .execute(db)
+        .await?;
+    Ok(())
+}
 pub async fn deliver_hooks(app: &App) -> Res<()> {
     // ponytail: sequential, 20 per pass with a 5 s timeout each; send concurrently if hooks back up.
     let due: Vec<Due> = sqlx::query_as("SELECT d.id,d.hook_id,d.payload,d.attempts,h.url,h.secret,h.user_id,h.app_id FROM hook_deliveries d

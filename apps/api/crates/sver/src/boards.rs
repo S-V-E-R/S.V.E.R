@@ -45,6 +45,13 @@ pub const EFFECTS: &[&str] = &[
 ];
 const KINDS: &[&str] = &["button", "label", "text", "goal", "joystick", "rally"];
 const AUDIENCES: &[&str] = &["everyone", "followers", "subscribers", "moderators"];
+/// Button styles (docs/CROWDSYNC.md "Builder and Studio layout"): the site's four theme palettes
+/// and icons from the site's icon set. The web panel draws them (`components/Board.tsx`).
+pub const COLORS: &[&str] = &["steel", "ember", "violet", "gold"];
+pub const ICONS: &[&str] = &[
+    "heart", "music", "bell", "shield", "flag", "clock", "message", "check", "cross", "ban",
+    "lock", "search",
+];
 const MAX_SCREENS: usize = 4;
 const MAX_CONTROLS: usize = 24;
 /// Text inputs (**Proposed** in the spec).
@@ -103,6 +110,12 @@ pub struct Control {
     /// "Game confirms": a press holds the viewer's Valor until the game captures or releases it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
+    /// Buttons and text inputs: one of `COLORS`. Other kinds ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Buttons and text inputs: one of `ICONS`, drawn before the label. Other kinds ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 fn everyone() -> String {
     "everyone".into()
@@ -225,6 +238,12 @@ pub fn validate(board: &Board) -> Res<()> {
             if !(1..=4).contains(&c.width) {
                 return Err(bad(c, "width is 1 to 4 columns."));
             }
+            if c.color.as_deref().is_some_and(|v| !COLORS.contains(&v)) {
+                return Err(bad(c, "choose a colour from the list."));
+            }
+            if c.icon.as_deref().is_some_and(|v| !ICONS.contains(&v)) {
+                return Err(bad(c, "choose an icon from the list."));
+            }
             if c.confirm && c.effect != "none" {
                 return Err(bad(c, "the game plays the effect, so choose no effect."));
             }
@@ -278,6 +297,8 @@ pub fn templates() -> Vec<(&'static str, Board)> {
         target: None,
         width: if kind == "label" { 4 } else { 1 },
         confirm: false,
+        color: None,
+        icon: None,
     };
     let screen = |name: &str, controls: Vec<Control>| Board {
         screens: vec![Screen {
@@ -463,7 +484,7 @@ async fn studio(app: &App, user: &auth::User) -> Res<Value> {
         "set_by": row.set_by_name,
         "library": library(app, &user.id).await?, "library_max": MAX_LIBRARY,
         "checklist": checklist(&row),
-        "templates": templates, "effects": EFFECTS, "custom_effects": crate::skills::board_options(app, &user.id).await?, "kinds": KINDS, "audiences": AUDIENCES,
+        "templates": templates, "effects": EFFECTS, "custom_effects": crate::skills::board_options(app, &user.id).await?, "kinds": KINDS, "colors": COLORS, "icons": ICONS, "audiences": AUDIENCES,
     }))
 }
 
@@ -1100,13 +1121,18 @@ async fn overlay_token(State(app): State<App>, jar: CookieJar) -> Res<Json<Value
 /// DELETE /api/me/board/overlay
 async fn overlay_revoke(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
+    unlink_overlay(&mut *app.db.acquire().await?, &user.id).await?;
+    studio(&app, &user).await.map(Json)
+}
+/// Ends the board overlay link (also at a password reset).
+pub(crate) async fn unlink_overlay(db: &mut sqlx::PgConnection, channel: &str) -> Res<()> {
     sqlx::query(
         "UPDATE boards SET overlay_token_hash=NULL, overlay_seen_at=NULL WHERE channel_id=$1",
     )
-    .bind(&user.id)
-    .execute(&app.db)
+    .bind(channel)
+    .execute(db)
     .await?;
-    studio(&app, &user).await.map(Json)
+    Ok(())
 }
 
 // ---- Running the board (owner, staff, and moderators when allowed) ----
@@ -1918,8 +1944,9 @@ async fn overlay_socket(
         .on_upgrade(move |ws| overlay_session(app, channel, digest, ws)))
 }
 async fn overlay_session(app: App, channel: String, digest: String, mut ws: WebSocket) {
-    let mut events = app.chat.subscribe();
     let test_room = format!("overlay:{channel}");
+    let mut events = crate::chat::Rooms::default();
+    events.set(&app.chat, &[channel.clone(), test_room.clone()]);
     // The overlay shows the channel's counters from the start.
     let Ok(counters) =
         async { crate::crowd::counters_json(&mut *app.db.acquire().await?, &channel).await }.await
@@ -1942,7 +1969,7 @@ async fn overlay_session(app: App, channel: String, digest: String, mut ws: WebS
                 beat_ok = matches!(still, Ok(r) if r.rows_affected() == 1);
             }
             event = events.recv() => match event {
-                Ok(e) if forward(&e, &channel, &test_room) => {
+                Ok(e) if forward(&e) => {
                     if ws.send(Message::Text(e.payload.to_string().into())).await.is_err() { break; }
                 }
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
@@ -1964,14 +1991,11 @@ async fn overlay_session(app: App, channel: String, digest: String, mut ws: WebS
     .await;
 }
 
-fn forward(e: &Arc<Event>, channel: &str, test_room: &str) -> bool {
-    (e.channel == channel || e.channel == test_room)
-        && matches!(
-            e.payload["type"].as_str(),
-            Some(
-                "board_effect" | "board_input" | "board" | "poll" | "counters" | "rally" | "surge"
-            )
-        )
+fn forward(e: &Arc<Event>) -> bool {
+    matches!(
+        e.payload["type"].as_str(),
+        Some("board_effect" | "board_input" | "board" | "poll" | "counters" | "rally" | "surge")
+    )
 }
 
 // ---- Webhooks (outbox) ----

@@ -10,6 +10,7 @@ type Money = {
 };
 const usd = (cents: unknown) => typeof cents === "number" ? `$${(cents / 100).toFixed(2)}` : "";
 const when = (at: unknown) => typeof at === "string" ? new Date(at).toLocaleString() : "";
+const PAYOUT_KIND: Record<string, string> = { payday: "Payday", early_standard: "Early Pay (standard)", early_instant: "Early Pay (instant)", final: "Final payout" };
 
 function Table({ caption, rows, columns }: { caption: string; rows: Row[]; columns: [string, string, (r: Row) => React.ReactNode][] }) {
   return <section><h2>{caption}</h2>
@@ -55,7 +56,7 @@ export default function MoneyPage() {
       <Table caption="Payments" rows={data.payments} columns={[["at", "When", r => when(r.created_at)], ["user", "Buyer", r => r.user], ["kind", "Kind", r => r.kind], ["cents", "Amount", r => usd(r.cents)], ["status", "Status", r => r.status], ["refund", "Refund", refundCell]]} />
       <Table caption="Subscription invoices" rows={data.invoices} columns={[["at", "When", r => when(r.created_at)], ["user", "Subscriber", r => r.user], ["channel", "Channel", r => r.channel], ["tier", "Tier", r => r.tier], ["cents", "Amount", r => usd(r.cents)], ["refund", "Refund", refundCell]]} />
       <Table caption="Tributes" rows={data.tributes} columns={[["at", "When", r => when(r.created_at)], ["from", "From", r => r.from], ["channel", "Channel", r => r.channel], ["valor", "Valor", r => r.valor]]} />
-      <Table caption="Payouts and Early Pay" rows={data.payouts} columns={[["at", "When", r => when(r.created_at)], ["user", "Creator", r => r.user], ["kind", "Kind", r => r.kind], ["cents", "Amount", r => usd(r.cents)], ["fee", "Fee", r => usd(r.fee_cents)], ["status", "Status", r => <>{r.status}{r.error && <span className="muted small"> · {r.error}</span>}</>]]} />
+      <Table caption="Payouts and Early Pay" rows={data.payouts} columns={[["at", "When", r => when(r.created_at)], ["user", "Creator", r => r.user], ["kind", "Kind", r => PAYOUT_KIND[String(r.kind)] ?? r.kind], ["cents", "Amount", r => usd(r.cents)], ["fee", "Fee", r => usd(r.fee_cents)], ["status", "Status", r => <>{r.status}{r.error && <span className="muted small"> · {r.error}</span>}</>]]} />
       <Table caption="Refunds and chargebacks" rows={data.reversals} columns={[["at", "When", r => when(r.created_at)], ["kind", "Kind", r => r.kind], ["pi", "Payment", r => <code>{r.payment_intent}</code>], ["cents", "Amount", r => usd(r.cents)]]} />
       <Table caption="Negative balances" rows={data.negative} columns={[["user", "Account", r => r.user], ["unit", "Unit", r => r.unit === "usd" ? "Earnings" : "Valor"], ["balance", "Balance", r => r.unit === "usd" ? usd(Number(r.balance) / 10) : r.balance]]} />
       <Table caption="Payout accounts and tax forms" rows={data.accounts} columns={[["user", "Creator", r => r.user], ["tax", "Tax information", r => r.tax_complete ? "Complete" : "Not complete"], ["payouts", "Payouts", r => r.payouts_enabled ? "Enabled" : "Not yet"], ["guardian", "Guardian", r => r.guardian ? (r.payouts_enabled ? "Approved" : "Waiting for guardian") : ""]]} />

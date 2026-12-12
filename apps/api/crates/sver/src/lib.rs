@@ -21,6 +21,7 @@ pub mod analytics;
 pub mod auth;
 pub mod bans;
 pub mod beacons;
+pub mod bluesky;
 pub mod boards;
 pub mod bot;
 pub mod catalog;
@@ -213,6 +214,13 @@ impl Config {
                     .map_err(|_| "Invalid TRUSTED_PROXY_IP")?,
             )
         };
+        // Production always sits behind a same-host proxy; without this every client would share
+        // one per-IP rate-limit bucket (the proxy's address).
+        if production && trusted_proxy.is_none() {
+            return Err(
+                "Production requires TRUSTED_PROXY_IP (the reverse proxy's address)".into(),
+            );
+        }
         let media = media::MediaConfig::from_env(production, &origin)?;
         Ok(Self {
             origin,
@@ -458,6 +466,20 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
     }
     response
 }
+/// Readiness: 200 only while the database answers, 503 otherwise. This is what the uptime
+/// monitor polls. Liveness (`/api/health`) never touches dependencies, so a database blip
+/// doesn't restart the API. The one-second cap answers the monitor well before the pool's own
+/// acquire timeout would, and the body never carries error text.
+async fn readiness(State(app): State<App>) -> (StatusCode, Json<serde_json::Value>) {
+    let ping = sqlx::query("SELECT 1").execute(&app.db);
+    match tokio::time::timeout(Duration::from_secs(1), ping).await {
+        Ok(Ok(_)) => (StatusCode::OK, Json(json!({"status":"ready"}))),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status":"unavailable"})),
+        ),
+    }
+}
 pub fn router(app: App) -> Router {
     Router::new()
         .merge(videos::routes())
@@ -468,6 +490,7 @@ pub fn router(app: App) -> Router {
             "/api/health",
             get(|| async { Json(json!({"status":"ok"})) }),
         )
+        .route("/api/ready", get(readiness))
         .route("/api/auth/config", get(auth::public_config))
         .route("/api/roadmap", get(roadmap::read))
         .route(
@@ -478,6 +501,7 @@ pub fn router(app: App) -> Router {
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/mfa/login", post(auth::mfa_login))
         .route("/api/auth/me", get(auth::me))
+        .route("/api/auth/referrals", get(auth::referrals))
         .route("/api/auth/logout", post(auth::logout))
         .route(
             "/api/auth/sessions",
@@ -525,6 +549,7 @@ pub fn router(app: App) -> Router {
         .merge(money::routes())
         .merge(outside_emotes::routes())
         .merge(discord::routes())
+        .merge(bluesky::routes())
         .merge(discord::home::routes())
         .merge(discord::sync::routes())
         .merge(discord::community::routes())

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { SeenCards } from "../../../components/SeenCards";
 import { Board } from "../../../components/Board";
-import { Chat } from "../../../components/Chat";
+import { CoStreamChat } from "../../../components/CoStreamChat";
 import { Crowd } from "../../../components/Crowd";
 import { LivePlayer } from "../../../components/LivePlayer";
 import { WatchLayout } from "../../../components/WatchLayout";
@@ -20,6 +20,8 @@ import { TurfStrip } from "../../../components/TurfStrip";
 import { TrailerCard } from "../../../components/TrailerCard";
 import type { War } from "../../../lib/war";
 import { apiGet } from "../../../lib/server-api";
+import { JsonLd } from "../../../components/JsonLd";
+import { broadcastJsonLd } from "../../../lib/seo";
 import { CoStreamPlayers, type Squad } from "../../../components/Squads";
 import "../../../styles/profiles.css";
 import "../../../styles/home.css";
@@ -41,17 +43,18 @@ export default async function Live({ params }: { params: ChannelParams }) {
   const genreId = listing.data?.items.find(s => s.username === c.username)?.genre ?? null;
   const ground = genreId ? war.data?.genres.find(g => g.id === genreId) ?? null : null;
   const squad = costream.data?.squad ?? null;
-  const squadHost = squad?.members.find(m => m.host)?.username;
   const next = suggestions.data?.items.slice(0, 4) ?? [];
   // The streamer's colors frame their stream (player and streamer bar); everything that belongs to
   // the viewer (Up next, rally, chat) stays in the viewer's own colors, so ALLY and "Rally for
   // Myria" always mean the viewer's side.
+  const description = c.bio?.trim() ? c.bio.slice(0, 200) : c.streaming_category ? `Live: ${c.streaming_category}` : `${c.display_name} is live on S.V.E.R`;
   return <WatchLayout play={!!(c.plays || c.board)}><SeenCards surface="suggestion" />
+    {c.live && <JsonLd data={broadcastJsonLd({ username: c.username, name: c.display_name, description, image: c.live_preview ? `https://sver.tv${c.live_preview}` : c.avatar?.["400"], started: c.live_started_at ?? undefined })} />}
     <div className="watch-main">
     {ground && <TurfStrip genre={{ id: ground.id, name: ground.name }} holder={ground.holder} viewer={account?.faction ?? null} />}
     <div className="watch-stage" data-theme={c.faction ?? "neutral"}>
     {squad ? <CoStreamPlayers initial={squad} focus={c.username} account={account?.username ?? null} /> : <div className="watch-player">
-    <LivePlayer username={c.username} focused signedIn={!!account}>
+    <LivePlayer username={c.username} focused signedIn={!!account} initialLive={!!c.live}>
       <section className={c.trailer ? "watch-offline has-trailer" : "watch-offline"} aria-label="Stream">
         {c.trailer ? <TrailerCard trailer={c.trailer} heading="Watch the trailer" /> : <h2>{c.display_name} is offline</h2>}
         <p>{c.trailer && <span className="muted">{c.display_name} is offline right now. </span>}<Link className="button quiet" href={`/${c.username}?home`}>Go to the channel</Link></p>
@@ -62,7 +65,7 @@ export default async function Live({ params }: { params: ChannelParams }) {
       <Link href={`/${c.username}?home`} aria-label={`${c.display_name}'s channel`}>{c.faction ? <Crest faction={c.faction} size={48} /> : <Avatar sizes={c.avatar} name={c.display_name} size={48} />}</Link>
       <div className="streamer-name"><h1><Link href={`/${c.username}?home`}>{c.display_name}</Link></h1><p className="handle">@{c.username}</p><p className="streamer-tags">{c.faction && <Link href={`/factions/${c.faction}`} className="badge faction-tag">{factionInfo(c.faction).name}</Link>}<span className="muted">{c.follower_count.toLocaleString()} followers</span></p></div>
       {account && <StandingPill username={c.username} />}
-      <ChannelActions username={c.username} displayName={c.display_name} viewer={data.viewer} path={`/${c.username}/live`} />
+      <ChannelActions username={c.username} displayName={c.display_name} viewer={data.viewer} path={`/${c.username}/live`} credit={account?.username ?? null} />
       {account && <EditStreamInfo username={c.username} />}
     </section>
     </div>
@@ -73,6 +76,6 @@ export default async function Live({ params }: { params: ChannelParams }) {
     </div>
     <section className="watch-next" aria-labelledby="up-next"><SectionHead id="up-next" title="Up next" note="Same genre first, then same faction" href="/browse" link="Browse" />{next.length ? <StreamGrid streams={next} viewerFaction={account?.faction ?? null} /> : <p className="shelf-empty panel">{suggestions.data ? "No other streams are live right now." : "Live channels couldn’t be loaded."} <Link href="/">Explore the homepage</Link></p>}</section>
     </div>
-    {squad?.mode === "MERGED" && squadHost ? <Chat key={squad.id} username={squadHost} squad={squad.id} account={account?.username ?? null} /> : <Chat username={c.username} account={account?.username ?? null} top={<EffortLeaders username={c.username} />} />}
+    <CoStreamChat initial={squad} username={c.username} account={account?.username ?? null} top={<EffortLeaders username={c.username} />} />
   </WatchLayout>;
 }
