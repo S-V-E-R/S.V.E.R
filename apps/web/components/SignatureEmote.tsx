@@ -23,6 +23,7 @@ export function SignatureEmote({ emote, owner, focusable = true }: { emote: Chan
     const below = r.top < 64;
     setAt({ left: Math.max(8, Math.min(r.left, window.innerWidth - CARD_WIDTH - 8)), top: below ? r.bottom + 6 : r.top - 6, below });
   };
+  // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- focus is the keyboard way to show the owner card that hover shows
   return <span ref={ref} className="signature-emote" tabIndex={focusable ? 0 : undefined} onMouseEnter={show} onMouseLeave={() => setAt(null)} onFocus={show} onBlur={() => setAt(null)}>
     <EmoteImage emote={emote} alt={label} />
     {at && <span className="signature-card" data-below={at.below || undefined} style={{ left: at.left, top: at.top, maxWidth: CARD_WIDTH }} aria-hidden="true">

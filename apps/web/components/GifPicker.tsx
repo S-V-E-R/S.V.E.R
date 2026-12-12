@@ -45,9 +45,11 @@ export function GifPicker({ access, account, onPick, onClose }: { access: NonNul
     }, 300);
     return () => { stale = true; clearTimeout(timer); };
   }, [query, access.key, account]);
+  // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape bubbles up from the controls inside; the rule itself allows key handlers on a <dialog> element
   return <div className="gif-picker" role="dialog" aria-label="GIFs" onKeyDown={e => { if (e.key === "Escape") onClose(); }}>
     <div className="gif-picker-head">
       <label htmlFor="gif-search" className="sr-only">Search GIFs</label>
+      {/* eslint-disable-next-line jsx-a11y/no-autofocus -- focus moves into the picker the viewer just opened, not on page load */}
       <input id="gif-search" type="search" placeholder="Search KLIPY" autoFocus value={query} onChange={e => setQuery(e.target.value)} maxLength={100} />
       <button type="button" className="small quiet" onClick={onClose}>Close</button>
     </div>
