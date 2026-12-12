@@ -50,7 +50,13 @@ export type SearchChannel = {
 
 export type SearchResult = { query: string; channels: SearchChannel[]; categories: { id: string; name: string; genre: string }[] };
 
-export type Playback = { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls" };
+export type Playback = {
+  webrtc: string | null;
+  hls: string | null;
+  preferred: "webrtc" | "hls";
+  /** The 480p option, present while the stream offers it (docs/LIVE_STREAMS.md). */
+  low?: { webrtc: string | null; hls: string | null } | null;
+};
 
 export type Live =
   | { live: false; hosting?: { username: string; display_name: string } }

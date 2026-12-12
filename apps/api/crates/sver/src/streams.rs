@@ -204,6 +204,8 @@ fn playback_id(uri: &str) -> Option<String> {
             parts[0].to_string()
         }
     };
+    // A 480p rendition (low_quality.rs) plays under its broadcast's rules.
+    let id = crate::low_quality::base(&id).unwrap_or(&id).to_string();
     (id.len() == 32
         && id
             .bytes()
@@ -1026,6 +1028,16 @@ pub async fn hook(
     {
         return Err(Error::denied("Invalid media callback."));
     }
+    // A 480p rendition (low_quality.rs) is the API's own encode: accepted only with the key the
+    // running encode was given, and it never starts or ends a broadcast.
+    if crate::low_quality::base(&input.stream).is_some() {
+        return if action == "unpublish" || crate::low_quality::accepts(&input.stream, &input.param)
+        {
+            Ok(Json(json!({"code":0})))
+        } else {
+            Err(Error::denied("Invalid publishing credential."))
+        };
+    }
     if action == "publish" {
         let instance = srs_get(&app, "/api/v1/versions").await?;
         if instance["server"] != input.server_id || instance["service"] != input.service_id {
@@ -1503,5 +1515,24 @@ mod tests {
             clean_tags(&list(&["r3tard"])).is_err(),
             "digit substitutions"
         );
+    }
+    #[test]
+    fn renditions_play_under_their_broadcast() {
+        let id = "0123456789abcdef0123456789abcdef";
+        for uri in [
+            format!("/rebuild/{id}.m3u8"),
+            format!("/rebuild/{id}_480.m3u8"),
+            format!("/rebuild/{id}_480-1765500000000-42.ts"),
+            format!("/rebuild/whep/?app=rebuild&stream={id}_480"),
+        ] {
+            assert_eq!(playback_id(&uri).as_deref(), Some(id), "{uri}");
+        }
+        for uri in [
+            format!("/rebuild/{id}_720.m3u8"),
+            format!("/rebuild/{id}_480_480.m3u8"),
+            "/rebuild/_480.m3u8".to_string(),
+        ] {
+            assert_eq!(playback_id(&uri), None, "{uri}");
+        }
     }
 }

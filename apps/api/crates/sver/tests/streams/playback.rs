@@ -101,7 +101,7 @@ pub async fn exercise(e: &Env) {
     assert_eq!(live["is_owner"], false);
     assert_eq!(
         live["playback"],
-        json!({"webrtc":"https://media.example/rtc/v1/whep/?app=rebuild&stream=pub-play","hls":"https://media.example/rebuild/pub-play.m3u8","preferred":"webrtc"})
+        json!({"webrtc":"https://media.example/rtc/v1/whep/?app=rebuild&stream=pub-play","hls":"https://media.example/rebuild/pub-play.m3u8","preferred":"webrtc","low":null})
     );
     assert!(!live.to_string().contains("key="), "no secret in playback");
     let (_, hls_only) = guest(
@@ -165,7 +165,7 @@ pub async fn exercise(e: &Env) {
     let (_, scaled) = guest(e, "GET", "/api/channels/streamer/live", Value::Null).await;
     assert_eq!(
         scaled["playback"],
-        json!({"webrtc":null,"hls":"https://media.example/rebuild/pub-play.m3u8","preferred":"hls"})
+        json!({"webrtc":null,"hls":"https://media.example/rebuild/pub-play.m3u8","preferred":"hls","low":null})
     );
     e.sql("UPDATE broadcasts SET delivery='webrtc' WHERE public_id='pub-play'")
         .await;

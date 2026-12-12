@@ -23,6 +23,8 @@ export default function WatchScreen() {
   const [error, setError] = useState("");
   const [accepted, setAccepted] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // The 480p choice, for this visit.
+  const [low, setLow] = useState(false);
   const [reporting, setReporting] = useState<SafetyTarget | null>(null);
 
   const load = useCallback(async () => {
@@ -69,7 +71,9 @@ export default function WatchScreen() {
   }
   const followButton = following !== null ? <Button label={following ? "Unfollow" : "Follow"} kind={following ? "quiet" : "primary"} disabled={followBusy} onPress={() => { void toggleFollow(); }} /> : null;
 
-  const hls = live?.live ? live.playback?.hls ?? null : null;
+  // The 480p option plays while the stream offers it; otherwise the source does.
+  const lowHls = live?.live ? live.playback?.low?.hls ?? null : null;
+  const hls = (low && lowHls) || (live?.live ? live.playback?.hls ?? null : null);
   const warn = live?.live && live.mature_warn && !accepted;
 
   return (
@@ -119,6 +123,9 @@ export default function WatchScreen() {
             ) : null}
             {!live.mature_blocked && !live.banned && !warn && hls ? (
               <HlsPlayer key={`${playbackKey(hls)}:${attempt}`} url={hls} username={username} broadcastId={live.broadcast_id} isOwner={live.is_owner} />
+            ) : null}
+            {!live.mature_blocked && !live.banned && !warn && lowHls ? (
+              <Button label={low ? "Back to source quality" : "Play at 480p (uses less data)"} kind="quiet" onPress={() => setLow(!low)} />
             ) : null}
             {!live.mature_blocked && !live.banned && !warn && !hls ? (
               <Frame>

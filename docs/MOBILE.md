@@ -11,7 +11,7 @@ Decided by Joe on October 21, 2026:
 ## How it talks to the API
 
 - The same endpoints and session cookie as the website. The app keeps the cookies the API sets in the device secure store and sends them back. Writes and the chat socket send the site `Origin`; the API's origin check is browser CSRF protection, which a native app gains nothing from bypassing.
-- Live playback asks for `?transport=hls` and uses the native player (AVPlayer, ExoPlayer). WebRTC stays web-only.
+- Live playback asks for `?transport=hls` and uses the native player (AVPlayer, ExoPlayer). WebRTC stays web-only. When the stream offers the 480p option (`docs/LIVE_STREAMS.md`), a "Play at 480p" button under the player switches to it for that visit (December 12, 2026).
 - The `/live/beat` heartbeat is sent only while media advances. Guests asked for Turnstile are told the view may not count; the app never invents a token.
 - Signup (it needs Turnstile) and password recovery open sver.tv. Account deletion is in the app, as the stores require: the Account screen lists what deletion affects, asks for the password (and an authenticator or recovery code when two-factor is on), and schedules it. Logging in during the 14-day grace period offers Keep my account.
 - Go-live and existing push kinds reach the phone through Expo push, under the same switches as browser push (`docs/NOTIFICATIONS.md`).

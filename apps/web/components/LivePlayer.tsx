@@ -16,7 +16,7 @@ import { takeSource } from "../lib/view-source";
 import { startPlaying } from "../lib/playback-start";
 import { tagHref } from "../lib/tags";
 
-type Playback = { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls" };
+type Playback = { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls"; low?: { webrtc: string | null; hls: string | null } | null };
 type Raid = { id: string; status: "countdown" | "cancelled" | "moved" | "failed"; execute_at: string; target: { username: string; display_name: string; mature?: boolean } };
 type WarActivity = { code: string; title: string; detail: string; counts: boolean; rules: string[]; checkpoint_at: string | null; faction: string | null };
 type Live =
@@ -67,6 +67,20 @@ function setCaptionsPreferred(on: boolean) {
   captionListeners.forEach(listener => listener());
 }
 function onCaptions(listener: () => void) { captionListeners.add(listener); return () => { captionListeners.delete(listener); }; }
+
+// The 480p option (docs/LIVE_STREAMS.md), remembered per browser like captions.
+const qualityListeners = new Set<() => void>();
+let lowMemory: boolean | null = null;
+function lowPreferred(): boolean {
+  if (lowMemory !== null) return lowMemory;
+  try { return localStorage.getItem("sver-quality") === "480"; } catch { return false; }
+}
+function setLowPreferred(on: boolean) {
+  lowMemory = on;
+  try { localStorage.setItem("sver-quality", on ? "480" : "source"); } catch { /* storage blocked: this page only */ }
+  qualityListeners.forEach(listener => listener());
+}
+function onQuality(listener: () => void) { qualityListeners.add(listener); return () => { qualityListeners.delete(listener); }; }
 
 export async function startWebRtc(video: HTMLVideoElement, url: string, onFatal: () => void): Promise<() => void> {
   const pc = new RTCPeerConnection();
@@ -139,6 +153,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   // Closed captions from OBS (docs/COMMUNITY.md). Browsers drop caption data from WebRTC, so
   // turning them on plays the stream over HLS, a few seconds further behind live.
   const captionsOn = useSyncExternalStore(onCaptions, captionsPreferred, () => false);
+  const lowOn = useSyncExternalStore(onQuality, lowPreferred, () => false);
   const video = useRef<HTMLVideoElement>(null);
   // During a streamer's ad break the stream keeps playing behind the ad, muted (docs/ADVERTISERS.md).
   const [adOn, setAdOn] = useState(false);
@@ -190,8 +205,11 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
 
   const broadcast = live?.live ? live.broadcast_id : null;
   // Plain strings so a poll returning the same URLs does not restart playback.
-  const webrtc = live?.live ? live.playback?.webrtc ?? null : null;
-  const hls = live?.live ? live.playback?.hls ?? null : null;
+  // The 480p choice applies while the stream offers it; otherwise the source plays.
+  const low = live?.live ? live.playback?.low ?? null : null;
+  const source = low && lowOn ? low : live?.live ? live.playback : null;
+  const webrtc = source?.webrtc ?? null;
+  const hls = source?.hls ?? null;
   // A renewed CDN token changes the URL but not the stream: keep playing, use the newest on a restart.
   const hlsKey = hls?.replace(/\/bcdn_token=[^/]*/, "") ?? null;
   const hlsUrl = useRef(hls);
@@ -358,7 +376,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     <LiveVideoTools username={username} signedIn={signedIn || live.is_owner} rewind={!!rewind} onRewind={setRewind} />
     {sitekey && <Turnstile sitekey={sitekey} action="playback" onToken={onToken} size={nested ? "compact" : "normal"} />}
     <div className="live-meta"><span className="live badge">Live</span>{live.mature && <> <span className="chip mature-tag">Mature</span></>} <strong>{live.title}</strong>{live.category && <span className="chip">{live.category}</span>}{tags} <span className="muted">{live.viewers.toLocaleString()} watching · <Uptime since={live.started_at} /></span> {!focused && !nested && <Link href={`/${username}/live`}>Watch with chat</Link>}
-      {!rewind && <PlayerSettings username={username} broadcast={live.broadcast_id} video={video} transport={transport} browserId={browserId} />}
+      {!rewind && <PlayerSettings username={username} broadcast={live.broadcast_id} video={video} transport={transport} browserId={browserId} low={live.playback?.low ? { on: lowOn, set: setLowPreferred } : undefined} />}
       {signedIn && !live.is_owner ? <ReportButton target={{ target_type: "live_stream", target_id: live.broadcast_id }} label="Report stream" /> : <TakeDownLink target={{ target_type: "live_stream", target_id: live.broadcast_id }} />}</div>
     {live.war && <WarActivityNote war={live.war} />}
   </div></div>;

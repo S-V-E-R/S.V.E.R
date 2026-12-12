@@ -323,22 +323,19 @@ pub async fn live(
         .as_ref()
         .map_or("rebuild", |c| c.app.as_str());
     let p = &app.config.playback;
-    let webrtc = p
-        .whep_url
-        .as_ref()
-        .map(|u| format!("{u}/?app={stream_app}&stream={}", b.public_id));
-    let hls = match &p.cdn_url {
-        Some(cdn) => Some(cdn_hls(
-            cdn,
-            &p.cdn_key,
-            &b.public_id,
-            Utc::now().timestamp(),
-        )),
-        None => p
-            .hls_url
+    // The WHEP and HLS addresses of one stream: the broadcast, or its 480p rendition.
+    let urls = |stream: &str| {
+        let webrtc = p
+            .whep_url
             .as_ref()
-            .map(|u| format!("{u}/{}.m3u8", b.public_id)),
+            .map(|u| format!("{u}/?app={stream_app}&stream={stream}"));
+        let hls = match &p.cdn_url {
+            Some(cdn) => Some(cdn_hls(cdn, &p.cdn_key, stream, Utc::now().timestamp())),
+            None => p.hls_url.as_ref().map(|u| format!("{u}/{stream}.m3u8")),
+        };
+        (webrtc, hls)
     };
+    let (webrtc, hls) = urls(&b.public_id);
     // Over the measured WebRTC limit the broadcast is on the CDN (`tick`): no WHEP URL is offered,
     // and open players move within one 15-second poll. Otherwise WebRTC first; the player falls
     // back to HLS on failure, and `?transport=hls` (latency tests, or a viewer who prefers it)
@@ -350,12 +347,18 @@ pub async fn live(
     } else {
         "hls"
     };
+    // The 480p option (crate::low_quality), offered once its encode is running; it follows the
+    // same delivery as the broadcast.
+    let low = crate::low_quality::ready(&b.public_id).then(|| {
+        let (low_webrtc, low_hls) = urls(&crate::low_quality::rendition(&b.public_id));
+        json!({"webrtc": low_webrtc.filter(|_| webrtc.is_some()), "hls": low_hls})
+    });
     Ok(private_json(json!({
         "live": true, "broadcast_id": b.id, "state": b.state, "title": b.title,
         "category": b.category, "tags": b.tags, "started_at": b.started_at, "viewers": b.viewers,
         "is_owner": viewer.as_ref().is_some_and(|v| v.id == owner), "mature": mature,
         "mature_warn": mature && !skip_warning,
-        "playback": {"webrtc": webrtc, "hls": hls, "preferred": preferred},
+        "playback": {"webrtc": webrtc, "hls": hls, "preferred": preferred, "low": low},
         // Browsers drop caption data from WebRTC, so the player shows captions over HLS.
         "captions": b.captions && hls.is_some(),
         "caption_style": {"size": b.caption_size.as_deref().unwrap_or("m"), "x": b.caption_x.unwrap_or(0.5), "y": b.caption_y.unwrap_or(0.85)},
