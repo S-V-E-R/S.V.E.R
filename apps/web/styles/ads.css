@@ -3,6 +3,8 @@
 .ad img, .ad video { width: 100%; height: auto; display: block; }
 .ad-label { font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted, #aaa); }
 .ad-link { justify-self: start; }
+.ad-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+.ad-pause { min-height: 32px; padding: 0 12px; }
 .ad-site { max-width: 960px; margin: 1.5rem auto; }
 .ad-site img { aspect-ratio: 16 / 9; object-fit: cover; }
 /* Ad breaks never cover the stream (docs/ADS.md): it shrinks to the top-left, the ad takes the

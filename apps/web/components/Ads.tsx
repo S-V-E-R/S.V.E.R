@@ -58,15 +58,25 @@ function useImpression(ad: ServedAd, box: RefObject<HTMLElement | null>, media: 
   }, [ad, box, media]);
 }
 
-/** One ad, always labelled with its advertiser. */
+/** One ad, always labelled with its advertiser. A video ad plays by itself, so it has a Pause
+ * button (WCAG 2.2.2); a paused ad isn't watched, so it doesn't count toward the impression. */
 export function AdFrame({ ad, className = "", muted = true, onEnd }: { ad: ServedAd; className?: string; muted?: boolean; onEnd?: () => void }) {
   const box = useRef<HTMLDivElement>(null);
   const media = useRef<HTMLVideoElement>(null);
+  const [paused, setPaused] = useState(false);
   useImpression(ad, box, media);
+  function playPause() {
+    const video = media.current;
+    if (!video) return;
+    if (video.paused) void video.play().catch(() => {}); else video.pause();
+  }
   return <aside ref={box} className={`ad ${className}`} aria-label={`Ad from ${ad.advertiser ?? "an advertiser"}`}>
-    <span className="ad-label">Ad{ad.advertiser ? ` · ${ad.advertiser}` : ""}</span>
+    <span className="ad-head">
+      <span className="ad-label">Ad{ad.advertiser ? ` · ${ad.advertiser}` : ""}</span>
+      {ad.kind === "video" && <button type="button" className="small quiet ad-pause" onClick={playPause}>{paused ? "Play" : "Pause"}<span className="sr-only"> ad</span></button>}
+    </span>
     {ad.kind === "video"
-      ? <video ref={media} src={ad.src} poster={ad.poster} autoPlay playsInline muted={muted} onEnded={onEnd} aria-label={ad.title} />
+      ? <video ref={media} src={ad.src} poster={ad.poster} autoPlay playsInline muted={muted} onEnded={onEnd} onPlay={() => setPaused(false)} onPause={() => setPaused(true)} aria-label={ad.title} />
       : <img src={ad.src} alt={ad.title} />}
     <a className="button small ad-link" href={ad.click} target="_blank" rel="sponsored noopener">{ad.title}</a>
   </aside>;

@@ -14,6 +14,7 @@ import { HeartIcon, MessageIcon } from "./shell/Icons";
 import { AdFrame, fetchAd, type ServedAd } from "./Ads";
 import { Turnstile } from "./Turnstile";
 import { DonateLink } from "./DonateLink";
+import { useDialogFocus } from "../lib/dialog-focus";
 import "../styles/beacons.css";
 
 const SOUND = "sver-beacon-sound";
@@ -165,6 +166,8 @@ function BeaconPlayer({ item, sound, onUnmute, ageAck, signedIn, credit = null }
   const [likes, setLikes] = useState(item.beacon.likes);
   const [paused, setPaused] = useState(false);
   const [panel, setPanel] = useState<"report" | "more" | "comments" | null>(null);
+  const panelBox = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelBox, panel, () => setPanel(null));
   const [message, setMessage] = useState("");
   const [followed, setFollowed] = useState(false);
   const [sitekey, setSitekey] = useState<string | null>(null);
@@ -203,6 +206,12 @@ function BeaconPlayer({ item, sound, onUnmute, ageAck, signedIn, credit = null }
     const element = video.current;
     if (!element) return;
     if (!sound) { onUnmute(); element.muted = false; void element.play().catch(() => {}); return; }
+    playPause();
+  }
+  // Pauses or plays without touching sound, so a muted Beacon can be stopped too (WCAG 2.2.2).
+  function playPause() {
+    const element = video.current;
+    if (!element) return;
     if (element.paused) void element.play().catch(() => {}); else element.pause();
   }
   async function like() {
@@ -233,7 +242,8 @@ function BeaconPlayer({ item, sound, onUnmute, ageAck, signedIn, credit = null }
             onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onClick={tap} aria-label={sound ? "Pause or play" : "Unmute"} />
         : <div className="beacon-gate"><p role="status">{b.status === "PROCESSING" ? "This Beacon is still processing." : "This Beacon isn't available."}</p></div>}
       {item.playback && !sound && <button type="button" className="beacon-unmute small" onClick={tap}>Tap for sound</button>}
-      {item.playback && sound && <button type="button" className="beacon-paused" aria-pressed={paused} onClick={tap}>{paused ? "Paused" : "Pause"}</button>}
+      {item.playback && <button type="button" className="beacon-pause small quiet" onClick={playPause}>{paused ? "Play" : "Pause"}</button>}
+      {item.playback && sound && paused && <span className="beacon-paused" aria-hidden="true">Paused</span>}
       <div className="beacon-caption">
         <h2>{b.title}</h2>
         <p>{c.username ? <Link href={`/${c.username}`}>@{c.username}</Link> : c.display_name}{b.category && <> · {b.category}</>}</p>
@@ -255,7 +265,7 @@ function BeaconPlayer({ item, sound, onUnmute, ageAck, signedIn, credit = null }
       <ShareButton path={`/beacons/${b.id}`} title={b.title} className="beacon-action" credit={credit} label={<><span aria-hidden="true">↗</span><span>Share</span></>} />
       <button type="button" className="beacon-action" onClick={() => setPanel(panel === "more" ? null : "more")} aria-expanded={panel === "more"} aria-label="More actions"><span aria-hidden="true">⋯</span><span>More</span></button>
     </aside>
-    {panel === "more" && <div className="beacon-panel panel" role="dialog" aria-label="More actions">
+    {panel === "more" && <div ref={panelBox} tabIndex={-1} className="beacon-panel panel" role="dialog" aria-label="More actions">
       {signedIn && !item.is_owner && <button type="button" className="link-button" onClick={() => setPanel("report")}>Report this Beacon</button>}
       {signedIn && !item.is_owner && <button type="button" className="link-button" onClick={() => void mute()}>Mute {c.display_name}</button>}
       {!signedIn && <p><Link href="/login">Sign in</Link> to report or mute.</p>}
@@ -263,8 +273,8 @@ function BeaconPlayer({ item, sound, onUnmute, ageAck, signedIn, credit = null }
       {item.is_owner && <Link href="/studio/beacons">Manage in Creator Studio</Link>}
       <button type="button" className="small quiet" onClick={() => setPanel(null)}>Close</button>
     </div>}
-    {panel === "comments" && <div className="beacon-panel panel" role="dialog" aria-label="Comments"><BeaconComments id={b.id} signedIn={signedIn} /><button type="button" className="small quiet" onClick={() => setPanel(null)}>Close</button></div>}
-    {panel === "report" && <div className="beacon-panel panel" role="dialog" aria-label="Report this Beacon"><ReportForm target={{ target_type: "beacon", target_id: b.id }} onDone={() => setPanel(null)} /></div>}
+    {panel === "comments" && <div ref={panelBox} tabIndex={-1} className="beacon-panel panel" role="dialog" aria-label="Comments"><BeaconComments id={b.id} signedIn={signedIn} /><button type="button" className="small quiet" onClick={() => setPanel(null)}>Close</button></div>}
+    {panel === "report" && <div ref={panelBox} tabIndex={-1} className="beacon-panel panel" role="dialog" aria-label="Report this Beacon"><ReportForm target={{ target_type: "beacon", target_id: b.id }} onDone={() => setPanel(null)} /></div>}
     {message && <p className="beacon-message" role="status">{message}</p>}
     {sitekey && <Turnstile sitekey={sitekey} action="playback" onToken={onToken} />}
   </article>;

@@ -145,7 +145,7 @@ export function Crowd({ username, signedIn }: { username: string; signedIn?: boo
   const counter = async (id: string, body: unknown) => { await send("POST", `${path}/counters/${encodeURIComponent(id)}`, body); };
   const surgeLeft = state.surge ? Math.max(0, Math.ceil((Date.parse(state.surge.ends_at) - now) / 1000)) : 0;
   return <div className="crowd">
-    {state.surge && <p className="surge-banner" role="status"><strong>Surge level {state.surge.level}</strong> · {state.surge.participants} taking part · next level at {state.surge.threshold * (state.surge.level + 1)} · {Math.floor(surgeLeft / 60)}:{String(surgeLeft % 60).padStart(2, "0")} left</p>}
+    {state.surge && <p className="surge-banner" role="status"><strong>Surge level {state.surge.level}</strong> · {state.surge.participants} taking part · next level at {state.surge.threshold * (state.surge.level + 1)}<span aria-hidden="true"> · {Math.floor(surgeLeft / 60)}:{String(surgeLeft % 60).padStart(2, "0")} left</span><span className="sr-only"> · ends at {new Date(state.surge.ends_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span></p>}
     {state.rally && <section className="crowd-card panel" aria-label="Faction rally">
       <span className="eyebrow">Faction rally</span>
       <p className="muted small rally-note">Viewers rally for their side on this stream. A rally counts like a chat message toward your faction&apos;s influence here.</p>
