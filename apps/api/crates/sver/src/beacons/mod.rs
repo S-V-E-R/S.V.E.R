@@ -9,6 +9,7 @@ mod counters;
 mod create;
 pub(crate) use create::auto_from_clip;
 mod delivery;
+pub mod export;
 mod feed;
 pub use feed::search;
 pub mod review;
@@ -71,6 +72,10 @@ pub struct Beacon {
     pub clean_key: Option<String>,
     #[serde(skip_serializing)]
     pub thumbnail_key: Option<String>,
+    #[serde(skip_serializing)]
+    pub export_key: Option<String>,
+    pub export_caption: Option<String>,
+    pub export_failure: Option<String>,
     pub revision: i64,
     pub views: i64,
     pub likes: i64,
@@ -85,6 +90,7 @@ pub fn routes() -> Router<App> {
         .merge(comments::routes())
         .merge(create::routes())
         .merge(delivery::routes())
+        .merge(export::routes())
         .merge(feed::routes())
         .merge(counters::routes())
         .merge(review::routes())
@@ -257,8 +263,8 @@ pub async fn verify_ticket(
     }
     match ticket.scope.as_str() {
         "play" => accessible(app, &beacon, user.as_ref(), ticket.age_ack).await?,
-        // The clean copy is reachable only by its creator.
-        "clean" => {
+        // The clean copy and the vertical export are reachable only by their creator.
+        "clean" | "export" => {
             let user = user
                 .as_ref()
                 .ok_or_else(|| Fail::denied("Sign in to download."))?;

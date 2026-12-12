@@ -13,7 +13,8 @@ import "../../../styles/beacons.css";
 
 type Crop = { x: number; y: number; width: number };
 type Clip = { id: string; title: string; duration_ms: number; category: string | null; mature: boolean; created_at: string; clipper: Chip | null; file: string; thumbnail: string | null };
-type Studio = { eligible: boolean; configured: boolean; uploads: boolean; daily_limit: number; remaining: number; last_crop: Crop | null; beacons: (BeaconItem & { clip_restricted: boolean })[]; clips: Clip[] };
+type Export = { making: boolean; ready: boolean; caption: string | null; failure: string | null };
+type Studio = { eligible: boolean; configured: boolean; uploads: boolean; daily_limit: number; remaining: number; last_crop: Crop | null; beacons: (BeaconItem & { clip_restricted: boolean; export: Export })[]; clips: Clip[] };
 
 const STATUS: Record<string, string> = { DRAFT: "Waiting for upload", PROCESSING: "Processing", READY: "Ready to publish", PUBLISHED: "Published", REMOVED: "Removed by staff", FAILED: "Failed" };
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -89,6 +90,7 @@ function BeaconStudio() {
   const [file, setFile] = useState<File | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<string | null>(null);
   const picked = useRef(false);
   const choose = useCallback((c: Clip, last: Crop | null) => { setClip(c); setTitle(c.title.slice(0, 120)); if (last) setCrop(last); }, []);
   const load = useCallback(async () => {
@@ -105,7 +107,7 @@ function BeaconStudio() {
   }, [params, choose]);
   useLoad(load);
   // Keep the list fresh while anything is processing.
-  const pending = data?.beacons.some(b => ["PROCESSING", "DELETING"].includes(b.beacon.status)) ?? false;
+  const pending = data?.beacons.some(b => ["PROCESSING", "DELETING"].includes(b.beacon.status) || b.export.making) ?? false;
   useEffect(() => { if (!pending) return; const timer = setInterval(() => void load(), 4000); return () => clearInterval(timer); }, [pending, load]);
   async function act(method: string, path: string, body?: unknown, done = "Saved.") {
     setMessage("");
@@ -134,15 +136,15 @@ function BeaconStudio() {
     await act("POST", `/api/beacons/${created.data.id}/complete`, undefined, "Uploaded. We're checking and processing your video.");
     setBusy(false); setFile(null); setUploadTitle("");
   }
-  async function download(id: string) {
-    const result = await send<{ url: string }>("POST", `/api/beacons/${id}/download`);
+  async function download(id: string, path = "download") {
+    const result = await send<{ url: string }>("POST", `/api/beacons/${id}/${path}`);
     if (result.ok) window.location.assign(result.data.url); else setMessage(result.error);
   }
 
   if (!data) return <p role="status">{message || "Loading Beacons…"}</p>;
   const canPost = data.eligible && data.configured && data.remaining > 0;
   return <><h1>Beacons</h1>
-    <p className="intro">Short vertical videos that lead people to your channel and your live stream. They carry a small @username · sver.tv mark that moves between corners, so a repost still points back to you. Your clean copy is yours to download.</p>
+    <p className="intro">Short vertical videos that lead people to your channel and your live stream. They carry a small @username · sver.tv mark that moves between corners, so a repost still points back to you. Your clean copy is yours to download, and you can export a captioned copy to post on TikTok, Shorts and Reels.</p>
     {!data.configured && <p className="notice">Beacon storage is not available yet.</p>}
     {!data.eligible && <p className="notice">Go live on S.V.E.R once and you can post Beacons. <Link href="/studio/stream">Set up your stream</Link></p>}
     {data.eligible && <p className="muted">{data.remaining} of {data.daily_limit} Beacons left today.</p>}
@@ -176,26 +178,35 @@ function BeaconStudio() {
 
     <Section title="Your Beacons" intro="Views count after 3 seconds of real watching. Completions, follows and live joins show whether your Beacons bring people to you; only you can see them.">
       {!data.beacons.length ? <p className="muted">No Beacons yet.</p> : <ul className="beacon-studio-list">{data.beacons.map(item => {
-        const b = item.beacon, s = item.stats;
+        const b = item.beacon, s = item.stats, x = item.export, done = ["READY", "PUBLISHED"].includes(b.status);
         return <li key={b.id}>
           <span className="beacon-poster">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             {item.thumbnail ? <img src={item.thumbnail} alt="" width={72} height={128} /> : <span>{b.mature ? "18+" : "…"}</span>}
           </span>
           <div>
-            <h3>{["READY", "PUBLISHED"].includes(b.status) ? <Link href={beaconPath(b.id)}>{b.title}</Link> : b.title}</h3>
+            <h3>{done ? <Link href={beaconPath(b.id)}>{b.title}</Link> : b.title}</h3>
             <p className="muted">{STATUS[b.status] ?? b.status}{b.hidden && b.status === "PUBLISHED" ? " · Hidden by staff" : ""}{item.clip_restricted && b.status === "PUBLISHED" ? " · Hidden: its clip isn't public" : ""} · {b.source === "CLIP" ? "From a clip" : "Upload"}{b.duration_ms ? ` · ${duration(b.duration_ms)}` : ""}{item.clipper?.display_name ? ` · clipped by ${item.clipper.display_name}` : ""}</p>
             {b.failure && <p className="notice">{b.failure}</p>}
             {b.status === "PUBLISHED" && <p className="muted">{compact(b.views)} views · {compact(b.likes)} likes{s ? ` · ${s.completions} completions · ${s.follows} follows · ${s.live_joins} live joins` : ""}</p>}
             <div className="video-actions">
               {b.status === "READY" && <button className="small" onClick={() => void act("POST", `/api/beacons/${b.id}/publish`, undefined, "Published.")}>Publish</button>}
               {b.status === "FAILED" && <button className="small" onClick={() => void act("POST", `/api/beacons/${b.id}/retry`, undefined, "Trying again.")}>Retry</button>}
-              {["READY", "PUBLISHED"].includes(b.status) && <button className="small quiet" onClick={() => void download(b.id)}>Download clean copy</button>}
+              {done && <button className="small quiet" onClick={() => void download(b.id)}>Download clean copy</button>}
+              {done && <button className="small quiet" aria-expanded={exporting === b.id} onClick={() => setExporting(exporting === b.id ? null : b.id)}>Export for TikTok, Shorts and Reels</button>}
+              {done && x.ready && !x.making && <button className="small" onClick={() => void download(b.id, "export/download")}>Download vertical export</button>}
               <button className="small quiet" onClick={() => setDeleting(b.id)}>Delete</button>
             </div>
             <form className="row" onSubmit={e => { e.preventDefault(); void act("PATCH", `/api/beacons/${b.id}`, { title: new FormData(e.currentTarget).get("title") }, "Title saved."); }}>
               <label className="field"><span className="sr-only">Title</span><input key={b.title} name="title" defaultValue={b.title} maxLength={120} required /></label><button className="small quiet">Rename</button>
             </form>
+            {x.making && <p className="muted" role="status">Making your vertical export…</p>}
+            {x.failure && !x.making && <p className="notice">Export: {x.failure}</p>}
+            {done && exporting === b.id && <form className="panel video-manage" onSubmit={async e => { e.preventDefault(); if (await act("POST", `/api/beacons/${b.id}/export`, { caption: new FormData(e.currentTarget).get("caption") }, "Making your vertical export. It's ready to download in a minute or two.")) setExporting(null); }}>
+              <p>A 1080×1920 MP4 with your caption near the top and the moving @username · sver.tv mark, ready to post. Only you can download it.</p>
+              <label className="field"><span>Caption (optional, up to 80 characters)</span><input name="caption" defaultValue={x.caption ?? b.title.slice(0, 80)} maxLength={80} /></label>
+              <button disabled={x.making}>{x.ready ? "Make a new export" : "Make export"}</button> <button type="button" className="quiet" onClick={() => setExporting(null)}>Cancel</button>
+            </form>}
             {deleting === b.id && <div className="panel video-manage"><p>Delete this Beacon, every copy and its clean download? This cannot be undone.</p><button className="danger" onClick={async () => { if (await act("DELETE", `/api/beacons/${b.id}`, undefined, "Deleting.")) setDeleting(null); }}>Delete permanently</button> <button className="quiet" onClick={() => setDeleting(null)}>Cancel</button></div>}
           </div>
         </li>;

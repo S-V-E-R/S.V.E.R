@@ -1,5 +1,5 @@
 //! Ticketed playback from private storage: the two watermarked renditions for everyone allowed to
-//! watch, the clean copy for its creator only, and the thumbnail.
+//! watch, the clean copy and the vertical export for their creator only, and the thumbnail.
 use super::*;
 use axum::{
     body::{Body, Bytes},
@@ -23,14 +23,16 @@ async fn file(
     Query(link): Query<Link>,
 ) -> Res<Response> {
     let (beacon, ticket) = verify_ticket(&app, &jar, &id, &link.ticket).await?;
-    let clean = link.q == "clean";
-    if clean != (ticket.scope == "clean") {
+    // A creator-only file needs a ticket for exactly that file, and such a ticket opens nothing else.
+    let private = |q: &str| matches!(q, "clean" | "export");
+    if (private(&link.q) || private(&ticket.scope)) && ticket.scope != link.q {
         return Err(Fail::missing());
     }
     let key = match link.q.as_str() {
         "hd" => beacon.mp4_key,
         "sd" => beacon.mp4_small_key,
         "clean" => beacon.clean_key,
+        "export" => beacon.export_key,
         _ => None,
     }
     .ok_or_else(Fail::missing)?;
@@ -76,10 +78,15 @@ async fn file(
             format!("bytes {start}-{end}/{length}"),
         );
     }
-    if clean {
+    let name = match link.q.as_str() {
+        "clean" => Some(format!("sver-beacon-{id}.mp4")),
+        "export" => Some(format!("sver-beacon-{id}-vertical.mp4")),
+        _ => None,
+    };
+    if let Some(name) = name {
         response = response.header(
             header::CONTENT_DISPOSITION,
-            format!("attachment; filename=\"sver-beacon-{id}.mp4\""),
+            format!("attachment; filename=\"{name}\""),
         );
     }
     response
@@ -93,7 +100,7 @@ async fn thumbnail(
     Query(link): Query<Link>,
 ) -> Res<Response> {
     let (beacon, ticket) = verify_ticket(&app, &jar, &id, &link.ticket).await?;
-    if ticket.scope == "clean" {
+    if matches!(ticket.scope.as_str(), "clean" | "export") {
         return Err(Fail::missing());
     }
     let key = beacon.thumbnail_key.as_deref().ok_or_else(Fail::missing)?;
