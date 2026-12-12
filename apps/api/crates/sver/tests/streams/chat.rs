@@ -549,6 +549,8 @@ pub async fn exercise(e: &Env) {
     // VIPs (docs/LIVE_STREAMS.md "VIPs"): a moderator makes the slowed chatter a VIP, who then
     // skips slow mode, the link block and subscribers-only chat, but not banned words. Ordinary
     // chatters can't hand it out, and it needs a verified account.
+    // The general send cap still applies to VIPs, so it's cleared between bursts here; the
+    // slow-mode turn from above is kept.
     let vip_path = "/api/channels/streamer/vips";
     assert_eq!(
         call(
@@ -602,9 +604,13 @@ pub async fn exercise(e: &Env) {
             .iter()
             .any(|l| l["action"] == "add_vip")
     );
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-second:%' OR key LIKE 'chat-ten:%'")
+        .await;
     let (status, sent) = say(e, &plain, "vip skips slow mode").await;
     assert_eq!(status, StatusCode::OK, "{sent}");
     e.sql("UPDATE chat_settings SET block_links=true, subs_only=true, banned_words='{zorp}' WHERE channel_id='stream-owner'").await;
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-second:%' OR key LIKE 'chat-ten:%'")
+        .await;
     assert_eq!(
         say(e, &plain, "vip link example.com").await.0,
         StatusCode::OK
@@ -639,6 +645,8 @@ pub async fn exercise(e: &Env) {
     )
     .await;
     assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-second:%' OR key LIKE 'chat-ten:%'")
+        .await;
     assert_eq!(
         say(e, &plain, "no longer a vip").await.0,
         StatusCode::FORBIDDEN
