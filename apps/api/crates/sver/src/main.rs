@@ -164,6 +164,16 @@ async fn main() -> Result<(), String> {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     });
+    // Bluesky go-live posts wait on Bluesky; keep them off the shared loops too.
+    let bluesky = app.clone();
+    tokio::spawn(async move {
+        loop {
+            if sver::bluesky::tick(&bluesky).await.is_err() {
+                eprintln!("bluesky_event=tick outcome=retry");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
     // The community bot's Gateway connection (docs/DISCORD_BOT.md); off unless DISCORD_GATEWAY=1.
     if sver::discord::gateway::enabled() {
         tokio::spawn(sver::discord::gateway::run(app.clone()));
