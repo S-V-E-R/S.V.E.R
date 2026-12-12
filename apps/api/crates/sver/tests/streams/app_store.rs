@@ -128,13 +128,13 @@ fn configured(base: &str, production: bool) -> Config {
     config.resend_key.clear();
     config.production = production;
     let rsa = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
-    config.store = sver::store::Config {
-        apple: Some(sver::store::apple::Key {
+    config.app_store = sver::app_store::Config {
+        apple: Some(sver::app_store::apple::Key {
             issuer: "synthetic-issuer".into(),
             key_id: "SYNTHETIC1".into(),
             pem: ES256KeyPair::generate().to_pem().unwrap(),
         }),
-        google: Some(sver::store::google::Account {
+        google: Some(sver::app_store::google::Account {
             email: "synthetic@example.test".into(),
             pem: rsa.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
         }),
@@ -311,7 +311,7 @@ async fn sweep(app: &App) {
         .execute(&app.db)
         .await
         .unwrap();
-    sver::store::tick(app).await.unwrap();
+    sver::app_store::tick(app).await.unwrap();
 }
 async fn tribute(app: &App, cookie: &str, valor: i64) -> (StatusCode, Value) {
     let body = json!({"id": uuid::Uuid::new_v4().to_string(), "body": "For the stream!", "tribute": valor});

@@ -28,6 +28,8 @@ mod ads;
 mod alerts;
 #[path = "streams/analytics.rs"]
 mod analytics;
+#[path = "streams/app_store.rs"]
+mod app_store;
 #[path = "streams/bans.rs"]
 mod bans;
 #[path = "streams/beacons.rs"]
@@ -118,8 +120,6 @@ mod skirmish;
 mod staff_streams;
 #[path = "streams/staff_window.rs"]
 mod staff_window;
-#[path = "streams/store.rs"]
-mod store;
 #[path = "streams/subs.rs"]
 mod subs;
 #[path = "streams/support.rs"]
@@ -715,7 +715,7 @@ async fn kick_linked_chat() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn store_purchases() {
     let (admin, db, schema) = isolated_database().await;
-    let result = tokio::spawn(store::exercise(db.clone())).await;
+    let result = tokio::spawn(app_store::exercise(db.clone())).await;
     db.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)

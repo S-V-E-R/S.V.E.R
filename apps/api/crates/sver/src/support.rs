@@ -123,7 +123,7 @@ pub async fn wallet(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> 
         "allow_gifts": allow_gifts,
         "month_cents": if minor { Some(spent) } else { None },
         "cap_cents": if minor { Some(MINOR_CAP_CENTS) } else { None },
-        "store": crate::store::catalog(&app.config.store),
+        "store": crate::app_store::catalog(&app.config.app_store),
     })))
 }
 
@@ -796,7 +796,7 @@ async fn disputed_cents(tx: &mut PgConnection, intent: &str) -> Res<i64> {
 /// is taken back, newest spend first, for as much Valor as the dispute left the wallet short. The
 /// buyer's balance stays negative, so spending stays locked; a creator's earnings may go negative
 /// and are recovered from later earnings. Winning the dispute posts the same amounts back. The
-/// caller holds the wallet's lock. Store refunds (store.rs) use it too.
+/// caller holds the wallet's lock. Store refunds (app_store.rs) use it too.
 pub(crate) async fn claw_back_spent(
     tx: &mut PgConnection,
     dispute: &str,

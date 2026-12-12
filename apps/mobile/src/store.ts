@@ -1,6 +1,6 @@
 import type { Result } from "./api";
 
-/** One Valor pack both stores sell (`store::PACKS` in the API). */
+/** One Valor pack both stores sell (`app_store::PACKS` in the API). */
 export type StorePack = { product: string; valor: number };
 
 /** `GET /api/me/wallet`. `store` lists the packs; each flag is true when that store is set up on the server. */

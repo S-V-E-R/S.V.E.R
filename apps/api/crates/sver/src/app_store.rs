@@ -232,7 +232,7 @@ pub(crate) async fn settle(
         pack_cents * i64::from(quantity),
     );
     let sandbox = found.env == Env::Sandbox;
-    let c = &app.config.store;
+    let c = &app.config.app_store;
     if !sandbox && !app.config.production {
         // Development never moves real money (as with live Stripe keys).
         return Err(Fail::denied(
@@ -405,7 +405,7 @@ async fn precheck(Ax(app): Ax<App>, jar: CookieJar, Json(input): Json<Intent>) -
     let user = profiles::signed_in(&app, &jar).await?;
     profiles::ensure_verified(&user, "Verify your email address to buy Valor.")?;
     crate::switches::guard(&mut *app.db.acquire().await?, "purchases").await?;
-    let c = &app.config.store;
+    let c = &app.config.app_store;
     let configured = match input.store.as_str() {
         "apple" => c.apple.is_some(),
         "google" => c.google.is_some(),
@@ -447,7 +447,7 @@ async fn claim_apple(
     Json(input): Json<AppleClaim>,
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
-    let c = &app.config.store;
+    let c = &app.config.app_store;
     if c.apple.is_none() {
         return Err(Fail::unavailable(UNAVAILABLE));
     }
@@ -490,7 +490,7 @@ async fn claim_google(
     Json(input): Json<GoogleClaim>,
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
-    let c = &app.config.store;
+    let c = &app.config.app_store;
     if c.google.is_none() {
         return Err(Fail::unavailable(UNAVAILABLE));
     }
@@ -543,7 +543,7 @@ async fn consume(app: &App, found: &Found) {
     let Some(product) = product else {
         return;
     };
-    match google::consume(&app.http, &app.config.store, &product, &found.id).await {
+    match google::consume(&app.http, &app.config.app_store, &product, &found.id).await {
         Ok(()) => {
             let _ = sqlx::query(
                 "UPDATE store_purchases SET consumed=true WHERE store='google' AND store_id=$1",
@@ -563,7 +563,7 @@ async fn consume(app: &App, found: &Found) {
 /// `voided` is the quantity Google's voided list reports for it (`i64::MAX` for a full refund): a
 /// floor for the refund, since productsv2 may leave `refundableQuantity` out once it reaches 0.
 async fn refresh(app: &App, store: &str, id: &str, env: Env, voided: Option<i64>) -> Res<()> {
-    let c = &app.config.store;
+    let c = &app.config.app_store;
     let mut tx = app.db.begin().await?;
     ledger::lock(&mut tx, &format!("store:{store}:{id}")).await?;
     let found = match store {
@@ -620,7 +620,7 @@ async fn apple_notification(
     Path(secret): Path<String>,
     body: Bytes,
 ) -> Res<Json<Value>> {
-    let c = &app.config.store;
+    let c = &app.config.app_store;
     notify_secret(c, &secret)?;
     sec::reserve(&app, vec!["store-notify:apple".into()], 600, 60).await?;
     let signal = serde_json::from_slice(&body)
@@ -649,7 +649,7 @@ async fn google_notification(
     Path(secret): Path<String>,
     body: Bytes,
 ) -> Res<Json<Value>> {
-    let c = &app.config.store;
+    let c = &app.config.app_store;
     notify_secret(c, &secret)?;
     sec::reserve(&app, vec!["store-notify:google".into()], 600, 60).await?;
     let signal = serde_json::from_slice(&body)
@@ -680,7 +680,7 @@ pub async fn tick(app: &App) -> Res<()> {
 }
 
 async fn sweep_google(app: &App) -> Res<()> {
-    let c = &app.config.store;
+    let c = &app.config.app_store;
     if c.google.is_none() {
         return Ok(());
     }
@@ -734,7 +734,7 @@ async fn sweep_google(app: &App) -> Res<()> {
 }
 
 async fn sweep_apple(app: &App) -> Res<()> {
-    let c = &app.config.store;
+    let c = &app.config.app_store;
     if c.apple.is_none() {
         return Ok(());
     }
