@@ -25,9 +25,9 @@ async function request<T = Reply>(path: string, data?: unknown, method?: string)
   if (!response.ok) throw new Error(result.error || "The request could not be completed.");
   return result as T;
 }
-function Field({ label, name, type = "text", autoComplete, minLength, maxLength, hint, required = true, pattern, autoFocus, min, max }: { label: string; name: string; type?: string; autoComplete?: string; minLength?: number; maxLength?: number; hint?: string; required?: boolean; pattern?: string; autoFocus?: boolean; min?: string; max?: string }) {
+function Field({ label, name, type = "text", autoComplete, minLength, maxLength, hint, required = true, pattern, min, max }: { label: string; name: string; type?: string; autoComplete?: string; minLength?: number; maxLength?: number; hint?: string; required?: boolean; pattern?: string; min?: string; max?: string }) {
   // Names, emails and codes are never capitalized or spell-checked by a phone keyboard.
-  return <label className="field" htmlFor={name}><span>{label}</span><input id={name} name={name} type={type} autoComplete={autoComplete} required={required} minLength={minLength} maxLength={maxLength} pattern={pattern} autoFocus={autoFocus} min={min} max={max} autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-describedby={hint ? `${name}-hint` : undefined} />{hint && <small id={`${name}-hint`}>{hint}</small>}</label>;
+  return <label className="field" htmlFor={name}><span>{label}</span><input id={name} name={name} type={type} autoComplete={autoComplete} required={required} minLength={minLength} maxLength={maxLength} pattern={pattern} min={min} max={max} autoCapitalize="none" autoCorrect="off" spellCheck={false} aria-describedby={hint ? `${name}-hint` : undefined} />{hint && <small id={`${name}-hint`}>{hint}</small>}</label>;
 }
 /** The latest birth date that is 13 today, as the date picker's limit (the API checks it too). */
 function thirteenYearsAgo() {
@@ -318,12 +318,12 @@ export default function AuthScreen({ screen }: { screen: string }) {
         {pendingSignup && <p className="small-text">Connected with {providerNames[pendingSignup.provider]}. Confirm your username and age to finish.</p>}
         {screen === "signup" && <Field label="Email" name="email" type="email" autoComplete="email" maxLength={320} />}
         {isSignup && <UsernameField initialUsername={pendingSignup?.username} />}
-        {screen === "login" && <Field label="Email or username" name="identifier" autoComplete="username" maxLength={320} autoFocus />}
-        {screen === "forgot" && <Field label="Email address" name="email" type="email" autoComplete="email" maxLength={320} autoFocus />}
+        {screen === "login" && <Field label="Email or username" name="identifier" autoComplete="username" maxLength={320} />}
+        {screen === "forgot" && <Field label="Email address" name="email" type="email" autoComplete="email" maxLength={320} />}
         {["login", "signup", "reset"].includes(screen) && <Field label={screen === "reset" ? "New password" : "Password"} name="password" type="password" autoComplete={screen === "login" ? "current-password" : "new-password"} minLength={screen === "login" ? undefined : 10} maxLength={screen === "login" ? 4096 : 128} hint={screen === "login" ? undefined : "At least 10 characters."} />}
         {screen === "login" && <p className="form-meta"><Link href="/forgot">Forgot password?</Link></p>}
         {isSignup && <Field label="Date of birth" name="date_of_birth" type="date" autoComplete="bday" min="1900-01-01" max={thirteenYearsAgo()} hint="You must be 13 or older. Never shown on your profile." />}
-        {screen === "mfa" && <Field label="Authenticator or recovery code" name="code" autoComplete="one-time-code" maxLength={64} autoFocus />}
+        {screen === "mfa" && <Field label="Authenticator or recovery code" name="code" autoComplete="one-time-code" maxLength={64} />}
         {botRequired && config && <Turnstile key={botKey} sitekey={config.turnstile_site_key} action={isSignup ? "signup" : "recovery"} onToken={setBotToken} />}
         {botRequired && config && !botToken && !busy && <p className="small-text" role="status">Finish the security check above to continue.</p>}
         {(screen === "reset" || screen === "verify") && !linkToken && !message && <p className="notice">Open the link from your email to continue.</p>}

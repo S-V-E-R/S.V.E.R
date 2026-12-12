@@ -58,6 +58,7 @@ export function TerritoryMap({ genres, selected, onSelect, season, rules }: { ge
       <text textAnchor="middle" y={top + words.length * 11 + 1} className="territory-detail">{c.contested ? "Contested" : c.top?.score ? `${c.lead.toFixed(0)}% lead` : ""}</text>
     </g>;
   };
+  // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- catches Escape bubbling up from the map's controls; the div itself is never focused
   return <div className="war-theater" onKeyDown={e => { if (e.key === "Escape" && selected) onSelect(null); }}><div className="war-stage">
     <svg ref={svg} viewBox={`0 0 ${geo.width} ${geo.height}`} className={dragging ? "dragging" : camera.s > 1 ? "zoomed" : undefined} role="group" aria-label="War map. Each territory is a genre, colored by the faction holding it. Select one to zoom in and see its scores."
       onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={() => setHover(null)}>

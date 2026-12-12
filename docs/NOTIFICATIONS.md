@@ -27,7 +27,7 @@ The goal is fewer, better notifications. Each one should be something the person
 
 ## Rules every notification follows
 
-- **No notification from someone you've blocked**, or from a channel or guild you've muted. System notices (a guild leadership transfer accepted, lapsing, completing or stopping) arrive even when the other side is blocked. Every leadership notice (transfer or staff reassignment) also ignores guild mutes and the guild decisions setting. See [GUILDS.md](GUILDS.md).
+- **No notification from someone you've blocked**, or from a channel or guild you've muted. System notices (a guild leadership transfer accepted, lapsing, completing or stopping) arrive even when the other side is blocked. Every leadership notice (transfer or staff reassignment) also ignores guild mutes and the guild decisions setting, and is emailed to a verified address whatever the person's email settings. See [GUILDS.md](GUILDS.md).
 - **Grouping:** related notifications merge into one ("Ana and 11 others followed you", "6 clips are waiting for approval") instead of stacking up. A group updates in place and becomes unread again when something new joins it.
 - **Limits:** a cap on push messages per person per hour and per day. Above the cap, they wait for the next summary. Exact caps live in the private tuning config.
   - Go-live alerts keep their existing limit: one per channel every 6 hours.
@@ -52,7 +52,7 @@ Defaults: **S** in-site, **P** push, **E** email. **Required** means always on f
 | Profiles | New wall post, or a reply to your post | Wall owner, post author | S |
 | Profiles | Report outcome | Reporter | S; E opt-in (the existing generic digest) |
 | Profiles | Strike or appeal decision | The account | S + E, Required (the existing generic email) |
-| Live streams | A followed channel went live | Followers, minus muted channels | S + P + E |
+| Live streams | A followed channel went live | Followers, minus muted channels | S + P; E opt-in |
 | Live streams | Incoming raid, or someone is hosting you | Streamer | S, plus a toast in Studio while live |
 | Take It Down | Request received, status changes, outcome | Requester (by email; may have no account) | E, Required |
 | Take It Down | A request about your content | Uploader | S + E, Required |
@@ -61,7 +61,7 @@ Defaults: **S** in-site, **P** push, **E** email. **Required** means always on f
 | Factions | War council vote is open; switching window is open | Members | S |
 | Guilds | New application | Guild leaders and officers | S + P |
 | Guilds | Your application was accepted or declined; you were invited | Applicant or invitee | S + P |
-| Guilds | Leadership offered, accepted, cancelled (including when one side leaves or is removed), lapsed, completed or stopped, or reassigned by staff (can't be muted or turned off) | Leader and the member offered it, except whoever acted; for staff reassignment, the old and new leader and any member whose offer it cancels | S + P |
+| Guilds | Leadership offered, accepted, cancelled (including when one side leaves or is removed), lapsed, completed or stopped, or reassigned by staff (can't be muted or turned off) | Leader and the member offered it, except whoever acted; for staff reassignment, the old and new leader and any member whose offer it cancels | S + P + E, Required (E to a verified address) |
 | Direct messages | New message (grouped per conversation) | Recipient | S + P |
 | MAGNet | You're up next, or you're in the spotlight now | Streamer | S + P, plus a Studio toast |
 | Support | New subscriber, gift sub, tribute (grouped) | Streamer | S |
@@ -106,7 +106,7 @@ Legacy kept notification preferences and a notifications list, but most types we
 
 ## Done when
 
-**Status:** not all of this is met yet. Items 2, 3, 6, 8 and 9 hold. Item 1 is partly met: opening `/notifications` marks everything read, there are no filters, and only go-live notifications are grouped. Item 4 is not met: there is no email digest setting, and only go-live email has one-click unsubscribe. Item 5 (quiet hours) and item 7 (hourly and daily push caps) are not built. Settings also has no muted-channels list.
+**Status:** not all of this is met yet. Items 2, 6, 8 and 9 hold. Item 3 holds in desktop browsers and is pending a real iPhone test: install to the home screen, `PushManager` present, a go-live push arrives, OAuth sign-in returns into the installed app, and the session persists. Item 1 is partly met: opening `/notifications` marks everything read, there are no filters, and only go-live notifications are grouped. Item 4 is not met: there is no email digest setting, and only go-live email has one-click unsubscribe. Item 5 (quiet hours) and item 7 (hourly and daily push caps) are not built. Settings also has no muted-channels list.
 
 1. The bell, the panel and `/notifications` show live unread counts and grouped notifications, and mark as read across tabs.
 2. Each type obeys its settings. Required notices can't be turned off. Per-channel mutes and blocks always suppress.

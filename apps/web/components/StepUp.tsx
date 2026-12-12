@@ -57,7 +57,9 @@ export function StaffStepUp() {
       <label className="field">
         <span>{usePassword ? "Password" : "Authenticator or recovery code"}</span>
         {usePassword
+          // eslint-disable-next-line jsx-a11y/no-autofocus -- showModal() focuses this: focus moves into the modal just opened, not on page load
           ? <input key="password" name="secret" type="password" autoComplete="current-password" required autoFocus />
+          // eslint-disable-next-line jsx-a11y/no-autofocus -- same, after switching to a code
           : <input key="code" name="secret" inputMode="numeric" autoComplete="one-time-code" required autoFocus maxLength={64} />}
       </label>
       <div className="row">
