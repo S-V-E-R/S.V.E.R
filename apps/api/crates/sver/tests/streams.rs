@@ -118,6 +118,8 @@ mod skirmish;
 mod staff_streams;
 #[path = "streams/staff_window.rs"]
 mod staff_window;
+#[path = "streams/store.rs"]
+mod store;
 #[path = "streams/subs.rs"]
 mod subs;
 #[path = "streams/support.rs"]

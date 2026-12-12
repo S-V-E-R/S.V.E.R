@@ -78,6 +78,7 @@ pub mod squads;
 pub mod staff_console;
 pub mod staff_push;
 pub mod staff_streams;
+pub mod store;
 pub mod streams;
 pub mod stripe;
 pub mod studio;
@@ -160,6 +161,8 @@ pub struct Config {
     pub stripe: stripe::Config,
     pub videos: videos::Config,
     pub beacons: beacons::Config,
+    /// ClamAV's clamd (`host:port`) for store uploads. Production refuses uploads without it.
+    pub store_clamd: Option<String>,
 }
 impl Config {
     pub fn from_env() -> std::result::Result<Self, String> {
@@ -248,6 +251,7 @@ impl Config {
             stripe: stripe::Config::from_env(production)?,
             videos: videos::Config::from_env(production)?,
             beacons: beacons::Config::from_env(production)?,
+            store_clamd: Some(env("STORE_CLAMD_ADDR")).filter(|a| !a.is_empty()),
             youtube_oembed_url: "https://www.youtube.com/oembed".into(),
             soundcloud_oembed_url: "https://soundcloud.com/oembed".into(),
             thumbnail_hosts: vec!["ytimg.com".into(), "sndcdn.com".into()],
@@ -557,6 +561,7 @@ pub fn router(app: App) -> Router {
         .merge(ravens_eye::routes())
         .merge(achievements::routes())
         .merge(lights::routes())
+        .merge(store::routes())
         .merge(username_claims::routes())
         .merge(ads::routes())
         .merge(alerts::routes())
