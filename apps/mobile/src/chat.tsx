@@ -6,7 +6,7 @@ import { useAuth } from "./auth";
 import { factionColor, factionLabel } from "./brand";
 import { CREATOR_TIERS, PLATFORM_NAMES, SUPPORTER_TIERS, mentions, merge, outsideRole, retryDelay, subBadge } from "./chat-rules";
 import { cookieHeader } from "./cookies";
-import { canDelete, chatRules, modRole, type ChatRules, type ModRole } from "./mod-rules";
+import { canDelete, chatRules, lostRole, modRole, type ChatRules, type ModRole } from "./mod-rules";
 import { ChatModes, MessageActions } from "./mod-tools";
 import { SafetySheet, type SafetyTarget } from "./safety";
 import { loadJar, newId } from "./session";
@@ -81,7 +81,8 @@ export function Chat({ username, squad, host, onRoomGone }: { username: string; 
     }
     const result = await send<{ role?: unknown; settings?: unknown; followers_only_until?: unknown }>("GET", `${path}/moderation`);
     if (!result.ok) {
-      setRole(null);
+      // A timeout or server error keeps the tools; only a refusal takes them away.
+      if (lostRole(result.status)) setRole(null);
       return;
     }
     setRole(modRole(result.data.role));

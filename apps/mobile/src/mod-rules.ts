@@ -61,6 +61,12 @@ export function slowModeBody(rules: ChatRules, seconds: number): ChatRules & { r
   return { slow_mode_seconds: seconds, block_links: rules.block_links, banned_words: rules.banned_words, reason: seconds ? `Slow mode ${seconds}s from the app` : "Slow mode off from the app" };
 }
 
+/** Whether a failed moderation lookup means the account can't moderate here (signed out, no role,
+ * channel gone). Any other failure, like a timeout or a server error, keeps the tools it had. */
+export function lostRole(status: number): boolean {
+  return status === 401 || status === 403 || status === 404;
+}
+
 export function slowLabel(seconds: number): string {
   return seconds === 0 ? "Off" : seconds < 60 ? `${seconds} seconds` : seconds === 60 ? "1 minute" : `${seconds / 60} minutes`;
 }

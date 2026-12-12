@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { send } from "./api";
 import { useAuth } from "./auth";
-import { SHIELD_MINUTES, SLOW_SECONDS, TIMEOUTS, canDelete, canSanction, canVip, restriction, slowLabel, slowModeBody, type ChatRules, type ModRole } from "./mod-rules";
+import { SHIELD_MINUTES, SLOW_SECONDS, TIMEOUTS, canDelete, canSanction, canVip, chatRules, restriction, slowLabel, slowModeBody, type ChatRules, type ModRole } from "./mod-rules";
 import type { ChatMessage } from "./types";
 import { Button, Frame, Notice, bg, ink, inkMuted } from "./ui";
 
@@ -130,12 +130,20 @@ export function ChatModes({ visible, path, followersOnly, subsOnly, rules, onClo
     if (result.ok) onChanged({ subsOnly: result.data.subs_only ?? on }); else setError(result.error);
   }
   async function slow(seconds: number) {
-    if (!rules) return;
     setBusy(true);
     setError("");
-    const result = await send("PUT", `${path}/settings`, slowModeBody(rules, seconds));
+    // Saving replaces link blocking and banned words too, so read them fresh first: the copy this
+    // sheet opened with may be older than a change made since on the website.
+    const current = await send<{ settings?: unknown }>("GET", `${path}/moderation`);
+    const fresh = current.ok ? chatRules(current.data.settings) : null;
+    if (!fresh) {
+      setBusy(false);
+      setError(current.ok ? "Slow mode couldn't be read. Try again." : current.error);
+      return;
+    }
+    const result = await send("PUT", `${path}/settings`, slowModeBody(fresh, seconds));
     setBusy(false);
-    if (result.ok) onChanged({ rules: { ...rules, slow_mode_seconds: seconds } }); else setError(result.error);
+    if (result.ok) onChanged({ rules: { ...fresh, slow_mode_seconds: seconds } }); else setError(result.error);
   }
 
   const until = followersOnly ? new Date(followersOnly).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : null;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canDelete, canSanction, canVip, chatRules, modRole, restriction, slowLabel, slowModeBody } from "./mod-rules.ts";
+import { canDelete, canSanction, canVip, chatRules, lostRole, modRole, restriction, slowLabel, slowModeBody } from "./mod-rules.ts";
 import type { ChatMessage } from "./types";
 
 const line = (author: string, over: Partial<ChatMessage> = {}): ChatMessage => ({ id: "m1", seq: 1, body: "hi", created_at: "2026-12-12T12:00:00Z", author: { username: author, display_name: author }, ...over });
@@ -69,4 +69,13 @@ test("a slow mode change sends the link block and banned words back unchanged", 
 
 test("slow mode labels read plainly", () => {
   assert.deepEqual([0, 5, 60, 120].map(slowLabel), ["Off", "5 seconds", "1 minute", "2 minutes"]);
+});
+
+test("only a refusal takes the moderation tools away", () => {
+  assert.equal(lostRole(403), true);
+  assert.equal(lostRole(401), true);
+  assert.equal(lostRole(404), true);
+  assert.equal(lostRole(0), false, "unreachable");
+  assert.equal(lostRole(500), false);
+  assert.equal(lostRole(429), false);
 });
