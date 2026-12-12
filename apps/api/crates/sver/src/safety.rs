@@ -181,7 +181,7 @@ pub async fn profile_snapshot(
     user_id: &str,
     field: Option<&str>,
 ) -> Res<Value> {
-    let base: Value = sqlx::query_scalar("SELECT jsonb_build_object('username',c.username,'display_name',c.display_name,'bio',c.bio,'status',c.status_text,'mood',c.mood_emoji,'avatar',c.avatar_key,'banner',c.banner_key,'song',(SELECT CASE WHEN p.song_url IS NULL THEN NULL ELSE jsonb_build_object('url',p.song_url,'title',p.song_title,'artist',p.song_artist,'thumbnail',p.song_thumb_key) END FROM profiles p WHERE p.user_id=c.id),'links',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'platform',platform,'url',url) ORDER BY position),'[]') FROM social_links WHERE user_id=c.id),'war_council',(SELECT coalesce(jsonb_agg(u.username ORDER BY w.position),'[]') FROM war_council w JOIN users u ON u.id=w.member_id WHERE w.user_id=c.id),'sponsors',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'description',description,'link',link,'discount_code',discount_code,'logo',logo_key) ORDER BY position),'[]') FROM sponsors WHERE user_id=c.id),'setup',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'category',category,'name',name,'note',note,'link',link) ORDER BY position),'[]') FROM setup_items WHERE user_id=c.id),'blocks',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'type',type,'config',config) ORDER BY position),'[]') FROM profile_blocks WHERE user_id=c.id),'setup_text',(SELECT jsonb_build_object('title',p.setup_title,'description',p.setup_description) FROM profiles p WHERE p.user_id=c.id),'header',(SELECT jsonb_build_object('page_label',p.page_label,'welcome_line',p.welcome_line,'intro_title',p.intro_title,'intro_body',p.intro_body,'page_vibe',p.page_vibe) FROM profiles p WHERE p.user_id=c.id)) FROM channel_users c WHERE c.id=$1")
+    let base: Value = sqlx::query_scalar("SELECT jsonb_build_object('username',c.username,'display_name',c.display_name,'bio',c.bio,'status',c.status_text,'mood',c.mood_emoji,'avatar',c.avatar_key,'banner',c.banner_key,'song',(SELECT CASE WHEN p.song_url IS NULL THEN NULL ELSE jsonb_build_object('url',p.song_url,'title',p.song_title,'artist',p.song_artist,'thumbnail',p.song_thumb_key) END FROM profiles p WHERE p.user_id=c.id),'links',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'platform',platform,'url',url) ORDER BY position),'[]') FROM social_links WHERE user_id=c.id),'war_council',(SELECT coalesce(jsonb_agg(coalesce(u.username,'g/'||g.slug) ORDER BY w.position),'[]') FROM war_council w LEFT JOIN users u ON u.id=w.member_id LEFT JOIN guilds g ON g.id=w.guild_id WHERE w.user_id=c.id),'sponsors',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'name',name,'description',description,'link',link,'discount_code',discount_code,'logo',logo_key) ORDER BY position),'[]') FROM sponsors WHERE user_id=c.id),'setup',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'category',category,'name',name,'note',note,'link',link) ORDER BY position),'[]') FROM setup_items WHERE user_id=c.id),'blocks',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'type',type,'config',config) ORDER BY position),'[]') FROM profile_blocks WHERE user_id=c.id),'setup_text',(SELECT jsonb_build_object('title',p.setup_title,'description',p.setup_description) FROM profiles p WHERE p.user_id=c.id),'header',(SELECT jsonb_build_object('page_label',p.page_label,'welcome_line',p.welcome_line,'intro_title',p.intro_title,'intro_body',p.intro_body,'page_vibe',p.page_vibe) FROM profiles p WHERE p.user_id=c.id)) FROM channel_users c WHERE c.id=$1")
         .bind(user_id)
         .fetch_optional(&mut *db)
         .await?
@@ -1303,6 +1303,10 @@ pub async fn admin_action(
     .fetch_one(&mut *tx)
     .await?;
     let owner = owner_of(&mut tx, &kind, &id).await?;
+    // An outside message's sender isn't the channel owner, so staff may handle reports in their own chat.
+    if kind != "outside_message" {
+        not_self(&owner, &actor)?;
+    }
     let snapshot = match reports.first() {
         Some((_, snap)) => snap.clone(),
         None => match kind.as_str() {
@@ -1413,6 +1417,23 @@ pub async fn admin_action(
             crate::chat::publish_delete(&app, channel.as_deref(), origin.as_deref(), &id);
         }
     }
+    // Both people's open conversations drop a direct message staff just removed.
+    if kind == "dm_message" && removed[0]["previous"] == "VISIBLE" {
+        let people: Option<(String, String, String, String)> = sqlx::query_as("SELECT c.user_a,c.user_b,ua.username,ub.username FROM dm_messages m JOIN dm_conversations c ON c.id=m.conversation_id JOIN users ua ON ua.id=c.user_a JOIN users ub ON ub.id=c.user_b WHERE m.id=$1")
+            .bind(&id)
+            .fetch_optional(&app.db)
+            .await?;
+        if let Some((a, b, a_name, b_name)) = people {
+            for (to, with) in [(a, b_name), (b, a_name)] {
+                app.dms.publish(
+                    &format!("dm:{to}"),
+                    None,
+                    0,
+                    json!({"type": "dm_remove", "with": with, "id": id}),
+                );
+            }
+        }
+    }
     log(&input.action, "ok");
     Ok(Json(
         json!({"closed_reports": report_ids.len(), "strike_id": strike_id}),
@@ -1467,6 +1488,16 @@ async fn set_interim(
     log("interim_restriction_set", "ok");
     Ok(id)
 }
+/// docs/ADMIN.md: nobody acts on their own account, not even an admin.
+fn not_self(user_id: &str, actor: &User) -> Res<()> {
+    if user_id == actor.id {
+        log("self_action", "denied");
+        return Err(Fail::denied(
+            "You can't act on your own account. Another staff member must do this.",
+        ));
+    }
+    Ok(())
+}
 pub(crate) async fn admin_target(db: &mut PgConnection, name: &str) -> Res<String> {
     sqlx::query_scalar("SELECT id FROM users WHERE lower(username)=lower($1)")
         .bind(name)
@@ -1518,6 +1549,7 @@ pub async fn admin_strike(
     let note = note(input.note.as_deref(), "note", false)?;
     let mut tx = app.db.begin().await?;
     let user_id = admin_target(&mut tx, &name).await?;
+    not_self(&user_id, &actor)?;
     let snapshot = profile_snapshot(&mut tx, &user_id, None)
         .await
         .unwrap_or(json!({"field": null, "value": null}));
@@ -1551,6 +1583,7 @@ pub async fn admin_interim(
     let note = note(input.note.as_deref(), "note", true)?;
     let mut tx = app.db.begin().await?;
     let user_id = admin_target(&mut tx, &name).await?;
+    not_self(&user_id, &actor)?;
     let id = set_interim(&mut tx, &actor, &user_id, input.hours, &note).await?;
     tx.commit().await?;
     Ok(Json(json!({"interim_restriction_id": id})))
@@ -1574,6 +1607,7 @@ pub async fn admin_interim_lift(
     )?;
     let mut tx = app.db.begin().await?;
     let user_id = admin_target(&mut tx, &name).await?;
+    not_self(&user_id, &actor)?;
     let lifted = sqlx::query("UPDATE interim_restrictions SET resolution='LIFTED',resolved_at=now(),resolved_by=$2 WHERE user_id=$1 AND resolution='OPEN'").bind(&user_id).bind(&actor.id).execute(&mut *tx).await?;
     if lifted.rows_affected() == 0 {
         return Err(Fail::missing());
@@ -1606,6 +1640,7 @@ pub async fn admin_lift(
     let note = note(input.as_ref().and_then(|i| i.note.as_deref()), "note", true)?;
     let mut tx = app.db.begin().await?;
     let user_id = admin_target(&mut tx, &name).await?;
+    not_self(&user_id, &actor)?;
     sqlx::query("UPDATE strikes SET penalty_lifted_at=now() WHERE user_id=$1 AND status='ACTIVE' AND penalty<>'WARNING' AND penalty_lifted_at IS NULL").bind(&user_id).execute(&mut *tx).await?;
     sqlx::query("UPDATE interim_restrictions SET resolution='LIFTED',resolved_at=now(),resolved_by=$2 WHERE user_id=$1 AND resolution='OPEN'").bind(&user_id).bind(&actor.id).execute(&mut *tx).await?;
     recompute(&mut tx, &user_id).await?;
@@ -1674,9 +1709,14 @@ pub async fn decide(
     if status != "PENDING" {
         return Err(Fail::conflict("This appeal has already been decided."));
     }
+    if user_id == actor.id {
+        log("appeal_decided", "denied");
+        return Err(Fail::denied("Another moderator must review this appeal."));
+    }
     let mut self_review = false;
     if issuer == actor.id {
-        let other: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM staff_roles r JOIN users u ON u.id=r.user_id WHERE r.role='admin' AND u.mfa_enabled AND u.deleted_at IS NULL AND u.id<>$1)").bind(&actor.id).fetch_one(&mut *tx).await?;
+        // The appellant can't review, so they don't count as another reviewer.
+        let other: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM staff_roles r JOIN users u ON u.id=r.user_id WHERE r.role='admin' AND u.mfa_enabled AND u.deleted_at IS NULL AND u.id<>$1 AND u.id<>$2)").bind(&actor.id).bind(&user_id).fetch_one(&mut *tx).await?;
         if other {
             log("appeal_decided", "denied");
             return Err(Fail::denied("Another moderator must review this appeal."));
@@ -1844,5 +1884,8 @@ pub async fn tick(app: &App) -> Res<()> {
     }
     // Snapshots are purged 90 days after the report closes.
     sqlx::query("UPDATE reports SET snapshot='{\"purged\":true}' WHERE status<>'OPEN' AND closed_at<=now()-interval '90 days' AND NOT snapshot ? 'purged'").execute(&app.db).await?;
+    // Chat evidence on channel timeouts and bans goes after 90 days too, with its clip, a batch
+    // per tick (channel_moderation_log_evidence finds them).
+    sqlx::query("UPDATE channel_moderation_log SET detail=detail-'chat'-'clip' WHERE ctid IN (SELECT ctid FROM channel_moderation_log WHERE detail ? 'chat' AND created_at<=now()-interval '90 days' LIMIT 1000)").execute(&app.db).await?;
     Ok(())
 }

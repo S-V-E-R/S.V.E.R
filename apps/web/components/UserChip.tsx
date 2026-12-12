@@ -3,18 +3,21 @@ import { FounderMark, SupporterBadge, type SupporterMarks } from "./Supporter";
 import Link from "next/link";
 import { type CSSProperties, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { send } from "../lib/client-api";
-import { joined, platformNames, type Chip, type Sizes } from "../lib/types";
+import { CREATOR_TIERS, joined, platformNames, subBadge, type Chip, type Sizes } from "../lib/types";
 import { Crest } from "./FactionIdentity";
 import { Avatar } from "./Avatar";
 
-type Card = { username: string; display_name: string; avatar: Sizes; bio: string; follower_count: number; joined_at: string; faction?: Chip["faction"]; viewer: { signed_in: boolean; is_self: boolean; following: boolean; blocked: boolean; can_message?: boolean }; live: boolean; level?: number; title?: string; frame?: number; showcase?: { key: string; name: string }[]; also_known_as?: { platform: string; handle: string; url: string | null }[]; supporter?: SupporterMarks };
+type Card = { username: string; display_name: string; avatar: Sizes; bio: string; follower_count: number; joined_at: string; faction?: Chip["faction"]; viewer: { signed_in: boolean; is_self: boolean; following: boolean; blocked: boolean; can_message?: boolean }; live: boolean; level?: number; title?: string; frame?: number; showcase?: { key: string; name: string }[]; also_known_as?: { platform: string; handle: string; url: string | null }[]; supporter?: SupporterMarks; creator_tier?: number | null; staff?: boolean; in_channel?: InChannel | null };
+/** The person's role in the channel whose chat opened the card. Broadcaster is the owner only. */
+type InChannel = { channel: string; role: "owner" | "moderator" | null; editor: boolean; vip?: boolean; sub: { tier: number; months: number } | null };
 
 /**
  * A button that opens someone's player card (docs/PROFILES.md, "User card"): used by name chips,
  * chat names and anywhere else a name is shown. The card is fixed to the screen, so a scrolling
- * list like chat never clips it; on phones it's a bottom sheet.
+ * list like chat never clips it; on phones it's a bottom sheet. `channel`: opened from that
+ * channel's chat, the card also shows the person's role there.
  */
-export function PlayerCardButton({ username, className, title, data, children }: { username: string; className?: string; title?: string; data?: Record<string, string | undefined>; children: ReactNode }) {
+export function PlayerCardButton({ username, channel, className, title, data, children }: { username: string; channel?: string; className?: string; title?: string; data?: Record<string, string | undefined>; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [card, setCard] = useState<Card | null>(null);
   const [error, setError] = useState("");
@@ -33,7 +36,7 @@ export function PlayerCardButton({ username, className, title, data, children }:
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); window.removeEventListener("scroll", scrolled, true); };
   }, [open]);
   async function load() {
-    const result = await send<Card>("GET", `/api/users/${encodeURIComponent(username)}/card`);
+    const result = await send<Card>("GET", `/api/users/${encodeURIComponent(username)}/card${channel ? `?channel=${encodeURIComponent(channel)}` : ""}`);
     if (result.ok) setCard(result.data); else setError(result.error);
   }
   async function toggle(event: MouseEvent<HTMLButtonElement>) {
@@ -71,6 +74,14 @@ export function PlayerCardButton({ username, className, title, data, children }:
           {card.live && <span className="live badge">Live</span>}
         </span>
         {(card.supporter?.tier || card.supporter?.founder) && <span className="card-supporter">{card.supporter.tier && <SupporterBadge tier={card.supporter.tier} monthsSupported={card.supporter.months ?? undefined} />}{!!card.supporter.founder && <FounderMark number={card.supporter.founder} />}</span>}
+        {card.in_channel && (card.in_channel.role || card.in_channel.editor || card.in_channel.vip || card.in_channel.sub) && <span className="card-supporter card-role">
+          <span className="muted small">In @{card.in_channel.channel}:</span>
+          {card.in_channel.role && <span className="badge">{card.in_channel.role === "owner" ? "Broadcaster" : "Moderator"}</span>}
+          {card.in_channel.editor && <span className="badge">Editor</span>}
+          {card.in_channel.vip && <span className="badge">VIP</span>}
+          {card.in_channel.sub && <span className="badge sub-badge">Tier {card.in_channel.sub.tier} sub · {subBadge(card.in_channel.sub.months)}</span>}
+        </span>}
+        {(card.staff || !!card.creator_tier) && <span className="card-supporter">{card.staff && <span className="badge">Staff</span>}{card.creator_tier ? <Link href="/help/creator-tiers" className="badge tier-badge" title={`${CREATOR_TIERS[card.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[card.creator_tier]}<span className="sr-only"> creator tier</span></Link> : null}</span>}
         {card.level ? <span className="card-level"><span className="player-level" data-frame={card.frame ?? 0}>Level {card.level}</span>{!card.faction && card.title && ` ${card.title}`}</span> : null}
         {card.bio && <span className="card-bio">{card.bio}</span>}
         <span className="small-text">{card.follower_count.toLocaleString()} followers · Joined {joined(card.joined_at)}</span>

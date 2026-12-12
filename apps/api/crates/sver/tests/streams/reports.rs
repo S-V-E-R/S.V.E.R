@@ -3,6 +3,7 @@ use super::Env;
 use super::chat::{call, id, person};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 async fn report(e: &Env, token: &str, kind: &str, target: &str) -> (StatusCode, Value) {
     call(
@@ -97,6 +98,59 @@ pub async fn exercise(e: &Env) {
         StatusCode::NOT_FOUND
     );
 
+    // Direct messages: a message staff remove leaves both people's open conversations at once.
+    e.sql("INSERT INTO follows(follower_id,following_id) VALUES('rep-author','rep-reporter'),('rep-reporter','rep-author')").await;
+    let (status, sent) = call(
+        e,
+        "POST",
+        "/api/dms/RepReporter",
+        Some(&author),
+        json!({"body":"a harassing message"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    let dm = sent["message"]["id"].as_str().unwrap().to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = sver::router(e.app.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let mut request = format!("ws://{address}/api/dms/socket")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("origin", e.app.config.origin.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("cookie", format!("sver_dev={reporter}").parse().unwrap());
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    assert_eq!(
+        report(e, &reporter, "dm_message", &dm).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        act(e, &staff, "dm_message", &dm, "remove_content").await.0,
+        StatusCode::OK
+    );
+    let removed = super::chat::next_json(&mut socket).await;
+    assert_eq!(
+        (&removed["type"], &removed["with"], &removed["id"]),
+        (&json!("dm_remove"), &json!("RepAuthor"), &json!(dm))
+    );
+    server.abort();
+    let (_, thread) = call(e, "GET", "/api/dms/RepAuthor", Some(&reporter), Value::Null).await;
+    assert!(
+        !thread.to_string().contains("harassing"),
+        "removed DM leaves the thread: {thread}"
+    );
+
     // Live streams: only a public broadcast is reportable; removal stops it and queues the disconnect.
     e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('rep-b','stream-owner','pub-rep',1,'STARTING','s','v','c',now(),now(),now()+interval '15 seconds')").await;
     assert_eq!(
@@ -144,7 +198,19 @@ pub async fn exercise(e: &Env) {
         .await;
     e.sql("DELETE FROM broadcasts WHERE id='rep-b'").await;
     e.sql("DELETE FROM reports").await;
-    e.sql("DELETE FROM moderation_actions").await;
+    // The audit log refuses edits and deletes in the database itself. Seed a row so the
+    // row-level trigger always has something to refuse.
+    e.sql("INSERT INTO moderation_actions(id,action,target_type,target_id) VALUES ('rep-guard','guard_check','user','rep-guard')").await;
+    for statement in [
+        "UPDATE moderation_actions SET note='x'",
+        "DELETE FROM moderation_actions",
+        "TRUNCATE moderation_actions",
+    ] {
+        let refused = sqlx::query(statement).execute(&e.app.db).await;
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains("append-only"), "{statement}: {err}");
+    }
+    e.clear_audit("").await;
     e.sql("DELETE FROM chat_messages").await;
     e.sql("DELETE FROM users WHERE id LIKE 'rep-%'").await;
 }

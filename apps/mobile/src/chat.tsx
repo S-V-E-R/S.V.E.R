@@ -1,31 +1,27 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DeviceEventEmitter, FlatList, Keyboard, LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions, type KeyboardEvent, type ListRenderItemInfo } from "react-native";
+import { AccessibilityInfo, AppState, DeviceEventEmitter, FlatList, Keyboard, LayoutAnimation, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions, type KeyboardEvent, type ListRenderItemInfo } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BOARD_EVENT, BOARD_TYPES } from "./crowd";
 import { send } from "./api";
 import { useAuth } from "./auth";
 import { factionColor } from "./brand";
+import { CREATOR_TIERS, PLATFORM_NAMES, SUPPORTER_TIERS, mentions, merge, outsideRole, retryDelay, subBadge } from "./chat-rules";
 import { cookieHeader } from "./cookies";
 import { SendIcon } from "./icons";
 import { SafetySheet, type SafetyTarget } from "./safety";
 import { loadJar, newId } from "./session";
-import { fill, font, ink, inkDim, line, onAccent, space } from "./theme";
-import { isChatMessage, type ChatMessage, type ChatRoom } from "./types";
+import { fill, font, hexAlpha, ink, inkDim, inkMuted, line, onAccent, space } from "./theme";
+import { isChatMessage, type ChatMessage } from "./types";
 import { Button, Notice, Panel, Skeleton, type } from "./ui";
 import { appOrigin, chatSocketUrl } from "./urls";
 
-/** The newest messages kept on screen. */
-const CAP = 200;
-/** The website's role badges (apps/web/components/Chat.tsx). */
-const ROLES: Record<string, string> = { owner: "Broadcaster", moderator: "Moderator", staff: "Staff" };
+/** What a chat read and the socket snapshot carry besides the messages (chat.rs `read`). */
+type Room = { messages?: unknown; pinned?: unknown; followers_only_until?: unknown; subs_only?: unknown };
+
 const LOADING = ["40%", "75%", "55%", "90%", "65%", "80%"] as const;
 
-function merge(current: ChatMessage[], incoming: ChatMessage[]): ChatMessage[] {
-  const byId = new Map(current.map(message => [message.id, message]));
-  for (const message of incoming) byId.set(message.id, message);
-  return [...byId.values()].sort((a, b) => a.seq - b.seq).slice(-CAP);
-}
+const time = (iso: string) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 
 function openSocket(url: string, headers: Record<string, string>): WebSocket {
   const Socket = WebSocket as unknown as new (url: string, protocols?: string[], options?: { headers?: Record<string, string> }) => WebSocket;
@@ -33,15 +29,20 @@ function openSocket(url: string, headers: Record<string, string>): WebSocket {
 }
 
 /**
- * A channel's chat: dense rows, newest at the bottom, and the composer. It owns its keyboard
- * avoidance, so the player and streamer bar above it never move. Its bottom edge is the window's
- * bottom (Watch's pane and side panel), so the lift is the keyboard's height less the home inset. `onUnread` fires when messages
- * arrive while `active` is false. The socket also carries CrowdSync events (BOARD_EVENT), so keep
- * this mounted while the stream's Play panels are.
+ * A channel's chat, or a merged co-stream's shared chat when `squad` (and its `host`) is set: dense rows,
+ * newest at the bottom, and the composer. It owns its keyboard avoidance, so the player and streamer bar
+ * above it never move. Its bottom edge is the window's bottom (Watch's pane and side panel), so the lift is
+ * the keyboard's height less the home inset. `onUnread` fires when messages arrive while `active` is false.
+ * Live over the socket, which reconnects with backoff; polls only while it's down and the app is in front.
+ * `onRoomGone` runs on a 409 or a `room` frame (the channel merged into a co-stream or left one), so the
+ * watch screen can re-check the co-stream and switch rooms. The socket also carries CrowdSync events
+ * (BOARD_EVENT), so keep this mounted while the stream's Play panels are.
  */
-export function Chat({ username, active, onUnread, readOnly }: { username: string; active: boolean; onUnread: () => void; readOnly?: boolean }) {
+export function Chat({ username, squad, host, onRoomGone, active, onUnread, readOnly }: { username: string; squad?: string | null; host?: string | null; onRoomGone?: () => unknown; active: boolean; onUnread: () => void; readOnly?: boolean }) {
   const insets = useSafeAreaInsets();
   const { account, colors } = useAuth();
+  const room = squad && host ? host : username;
+  const path = squad ? `/api/squads/${encodeURIComponent(squad)}/chat` : `/api/channels/${encodeURIComponent(username)}/chat`;
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [pinned, setPinned] = useState<ChatMessage | null>(null);
@@ -71,20 +72,26 @@ export function Chat({ username, active, onUnread, readOnly }: { username: strin
   // A window the system already shrank for the keyboard (Android resize) needs no lift.
   const lift = keyTop > 0 ? Math.max(0, height - keyTop - insets.bottom) : 0;
 
+  const apply = useCallback((data: Room) => {
+    buffer.current = [];
+    setMessages(Array.isArray(data.messages) ? data.messages.filter(isChatMessage).slice(-100) : []);
+    setPinned(isChatMessage(data.pinned) ? data.pinned : null);
+    setFollowersOnly(typeof data.followers_only_until === "string" ? data.followers_only_until : null);
+    setSubsOnly(data.subs_only === true);
+    setLoaded(true);
+  }, []);
+
   const pull = useCallback(async () => {
-    const result = await send<Partial<ChatRoom>>("GET", `/api/channels/${encodeURIComponent(username)}/chat`);
+    const result = await send<Room>("GET", path);
     if (!result.ok) {
       setError(result.error);
+      if (result.status === 409) onRoomGone?.();
       return;
     }
-    const incoming = Array.isArray(result.data.messages) ? result.data.messages.filter(isChatMessage) : [];
-    setMessages(current => merge(current, incoming));
-    setPinned(isChatMessage(result.data.pinned) ? result.data.pinned : null);
-    setFollowersOnly(result.data.followers_only_until ?? null);
-    setSubsOnly(!!result.data.subs_only);
-    setLoaded(true);
+    // Replace, not merge: lines deleted or moderated since the last read disappear.
+    apply(result.data);
     setError("");
-  }, [username]);
+  }, [path, apply, onRoomGone]);
 
   // Socket messages land in a buffer drawn every 150 ms, so a busy chat renders a few times a second, not per message.
   useEffect(() => {
@@ -101,76 +108,125 @@ export function Chat({ username, active, onUnread, readOnly }: { username: strin
 
   useEffect(() => {
     let closed = false;
+    // Close code 4003: the chat is now mature-gated for this account, or the shared chat ended or barred
+    // them. Final, no reconnect (chat.rs); one read shows why (an ended one answers 409).
+    let final = false;
+    let connecting = false;
     let socket: WebSocket | null = null;
     let poll: ReturnType<typeof setInterval> | null = null;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    const active = () => AppState.currentState === "active";
     const stopPoll = () => {
       if (poll) clearInterval(poll);
       poll = null;
     };
     const startPoll = () => {
       if (poll || closed) return;
-      poll = setInterval(() => { void pull(); }, 5000);
+      poll = setInterval(() => { if (active()) void pull(); }, 5000);
     };
-    // History arrives after the request. The rule treats the call itself as a render update.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void pull();
-    startPoll();
-    void (async () => {
+    const schedule = (soon: boolean) => {
+      if (closed || final || retry || !active()) return;
+      retry = setTimeout(() => { retry = null; void open(); }, soon ? 1000 * Math.random() : retryDelay(attempt++));
+    };
+    const open = async () => {
+      if (closed || final || socket || connecting || !active()) return;
+      connecting = true;
       const jar = await loadJar();
-      if (closed) return;
+      connecting = false;
+      if (closed || socket) return;
       const headers: Record<string, string> = { Origin: appOrigin };
       const cookie = cookieHeader(jar);
       if (cookie) headers.Cookie = cookie;
+      let ws: WebSocket;
       try {
-        socket = openSocket(chatSocketUrl(username), headers);
+        ws = openSocket(chatSocketUrl(username, squad), headers);
       } catch {
+        schedule(false);
         return;
       }
-      socket.onopen = () => stopPoll();
-      socket.onclose = () => startPoll();
-      socket.onerror = () => socket?.close();
-      socket.onmessage = event => {
+      socket = ws;
+      ws.onopen = () => stopPoll();
+      ws.onclose = event => {
+        if (socket === ws) socket = null;
+        if (closed) return;
+        if (event.code === 4003) {
+          final = true;
+          stopPoll();
+          void pull();
+          return;
+        }
+        if (!active()) return;
+        startPoll();
+        // 4000 is the server asking for a resync: come back at once, with jitter only.
+        schedule(event.code === 4000);
+      };
+      ws.onerror = () => ws.close();
+      ws.onmessage = event => {
         if (typeof event.data !== "string") return;
         let payload: unknown;
         try { payload = JSON.parse(event.data); } catch { return; }
         if (!payload || typeof payload !== "object") return;
-        const record = payload as Partial<ChatRoom> & { type?: string; message?: unknown; id?: unknown; until?: unknown; on?: unknown };
-        if (record.type === "snapshot" && Array.isArray(record.messages)) {
-          buffer.current = [];
-          setMessages(record.messages.filter(isChatMessage).slice(-CAP));
-          setPinned(isChatMessage(record.pinned) ? record.pinned : null);
-          setFollowersOnly(record.followers_only_until ?? null);
-          setSubsOnly(!!record.subs_only);
-          setLoaded(true);
+        const record = payload as Room & { type?: string; message?: unknown; id?: unknown; until?: unknown; on?: unknown; source?: unknown };
+        if (record.type === "snapshot") {
+          attempt = 0;
+          apply(record);
         } else if (record.type === "message" && isChatMessage(record.message)) {
           buffer.current.push(record.message);
         } else if (record.type === "delete" && typeof record.id === "string") {
           const id = record.id;
-          buffer.current = buffer.current.filter(message => message.id !== id);
-          setMessages(current => current.filter(message => message.id !== id));
+          const drop = (lines: ChatMessage[]) => lines.filter(message => message.id !== id).map(message => message.reply?.id === id ? { ...message, reply: { id, username: null, body: null } } : message);
+          buffer.current = drop(buffer.current);
+          setMessages(drop);
         } else if (record.type === "pin") {
           setPinned(isChatMessage(record.pinned) ? record.pinned : null);
         } else if (record.type === "protect") {
           setFollowersOnly(typeof record.until === "string" ? record.until : null);
         } else if (record.type === "subs_only") {
           setSubsOnly(record.on === true);
+        } else if (record.type === "room") {
+          onRoomGone?.();
         } else if (record.type && BOARD_TYPES.has(record.type)) {
           // Board presses, polls, counters, rally and Surge go to the CrowdSync panels and player effects (src/crowd.tsx).
-          DeviceEventEmitter.emit(BOARD_EVENT, { channel: username.toLowerCase(), event: payload });
+          // A shared chat forwards each member's events with `source`, so each stays with its own channel.
+          const channel = typeof record.source === "string" ? record.source : room;
+          DeviceEventEmitter.emit(BOARD_EVENT, { channel: channel.toLowerCase(), event: payload });
         }
       };
-    })();
+    };
+    const state = AppState.addEventListener("change", next => {
+      if (next === "active") {
+        attempt = 0;
+        void pull();
+        void open();
+      } else if (next === "background") {
+        if (retry) clearTimeout(retry);
+        retry = null;
+        stopPoll();
+        socket?.close();
+      }
+    });
+    // History arrives after the request. The rule treats the call itself as a render update.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void pull();
+    startPoll();
+    void open();
     return () => {
       closed = true;
       stopPoll();
+      if (retry) clearTimeout(retry);
+      state.remove();
       socket?.close();
     };
-  }, [pull, username, account?.id]);
+  }, [pull, apply, username, squad, room, account?.id, onRoomGone]);
 
   // Newest first for the inverted list.
   const shown = useMemo(() => messages.filter(message => !message.author.username || !blocked.has(message.author.username)).reverse(), [messages, blocked]);
-  const report = useCallback((message: ChatMessage) => setReporting({ type: "chat_message", id: message.id, label: "message", username: message.author.username, displayName: message.author.display_name }), []);
-  const renderItem = useCallback(({ item }: ListRenderItemInfo<ChatMessage>) => <Row message={item} onReport={report} />, [report]);
+  const report = useCallback((target: SafetyTarget) => setReporting(target), []);
+  const highlight = hexAlpha(colors.accent, 0.14);
+  const me = account?.username;
+  const coHost = squad ? host ?? null : null;
+  const renderItem = useCallback(({ item }: ListRenderItemInfo<ChatMessage>) => <Row message={item} host={coHost} me={me} highlight={highlight} onReport={report} />, [coHost, me, highlight, report]);
   const border = line(colors.accent);
 
   return (
@@ -218,10 +274,15 @@ export function Chat({ username, active, onUnread, readOnly }: { username: strin
       <SafetySheet target={reporting} onClose={() => setReporting(null)} onBlocked={name => setBlocked(current => new Set(current).add(name))} />
       {readOnly ? null : (
         <View style={[styles.composer, { borderTopColor: border, paddingBottom: insets.bottom + space.s }]}>
-          {followersOnly ? <Text style={type.small}>Followers-only chat</Text> : null}
+          {followersOnly ? <Text style={type.small}>Shield mode until {time(followersOnly)}: only followers of at least 10 minutes with accounts 7+ days old can chat, links are off and slow mode is on.</Text> : null}
           {subsOnly ? <Text style={type.small}>Subscriber-only chat</Text> : null}
           {account ? (
-            <Composer username={username} border={border} onSent={failure => { setError(failure); if (!failure) void pull(); }} />
+            <Composer path={path} border={border} onRoomGone={onRoomGone} onSent={(failure, sent) => {
+              setError(failure);
+              if (failure) return;
+              if (sent) setMessages(current => merge(current, [sent]));
+              else void pull();
+            }} />
           ) : (
             <Button tone="quiet" label="Log in to chat" onPress={() => router.push("/sign-in")} />
           )}
@@ -231,56 +292,147 @@ export function Chat({ username, active, onUnread, readOnly }: { username: strin
   );
 }
 
-/** The input row. Typing re-renders only this, not the message list. `onSent` gets "" or the error. */
-function Composer({ username, border, onSent }: { username: string; border: string; onSent: (error: string) => void }) {
+/** The input row. Typing re-renders only this, not the message list. `onSent` gets "" (and the stored line, when returned) or the error. */
+function Composer({ path, border, onRoomGone, onSent }: { path: string; border: string; onRoomGone?: () => unknown; onSent: (error: string, sent?: ChatMessage) => void }) {
   const [body, setBody] = useState("");
   const [busy, setBusy] = useState(false);
-  const ready = body.trim().length > 0;
+  const [retryAt, setRetryAt] = useState(0);
+  const [now, setNow] = useState(0);
+  // The id of a send that may have reached the server; resending the same text reuses it, so a retry never posts twice.
+  const pending = useRef<{ id: string; text: string } | null>(null);
+
+  useEffect(() => {
+    const left = retryAt - Date.now();
+    if (left <= 0) return;
+    // Announced once; the visible countdown below ticks without speaking every second.
+    AccessibilityInfo.announceForAccessibility(`You can send again in ${Math.ceil(left / 1000)} seconds.`);
+    const timer = setInterval(() => {
+      const t = Date.now();
+      setNow(t);
+      if (t >= retryAt) clearInterval(timer);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [retryAt]);
+  const wait = Math.max(0, Math.ceil((retryAt - now) / 1000));
+  const ready = body.trim().length > 0 && wait === 0;
+
   async function submit() {
     const text = body.trim();
-    if (!text || busy) return;
+    if (!text || busy || wait > 0) return;
+    const id = pending.current?.text === text ? pending.current.id : newId();
+    pending.current = { id, text };
     setBusy(true);
-    const result = await send("POST", `/api/channels/${encodeURIComponent(username)}/chat`, { id: newId(), body: text });
+    const result = await send<{ message?: unknown }>("POST", path, { id, body: text });
     setBusy(false);
-    if (result.ok) setBody("");
-    onSent(result.ok ? "" : result.error);
+    if (!result.ok) {
+      // A refusal (4xx) is final, so an edited or later send gets a new id. A network failure or
+      // server error keeps it: the message may have been stored, and the server acks a repeated id.
+      if (result.status >= 400 && result.status < 500) pending.current = null;
+      if (result.retry) {
+        const t = Date.now();
+        setNow(t);
+        setRetryAt(t + result.retry * 1000);
+      }
+      if (result.status === 409) onRoomGone?.();
+      onSent(result.error);
+      return;
+    }
+    pending.current = null;
+    setBody("");
+    const sent = result.data.message;
+    onSent("", isChatMessage(sent) ? sent : undefined);
   }
   return (
-    <View style={styles.inputRow}>
-      <TextInput
-        accessibilityLabel="Message"
-        placeholder="Send a message"
-        placeholderTextColor={inkDim}
-        value={body}
-        onChangeText={setBody}
-        maxLength={500}
-        returnKeyType="send"
-        submitBehavior="submit"
-        onSubmitEditing={() => { void submit(); }}
-        style={[styles.input, { borderColor: border }]}
-      />
-      <Button compact label="Send" icon={c => <SendIcon color={c} />} tone={ready ? "primary" : "quiet"} disabled={busy || !ready} onPress={() => { void submit(); }} />
-    </View>
+    <>
+      {wait > 0 ? <Text style={type.small}>You can send again in {wait}s.</Text> : null}
+      <View style={styles.inputRow}>
+        <TextInput
+          accessibilityLabel="Message"
+          placeholder="Send a message"
+          placeholderTextColor={inkDim}
+          value={body}
+          onChangeText={setBody}
+          maxLength={500}
+          returnKeyType="send"
+          submitBehavior="submit"
+          onSubmitEditing={() => { void submit(); }}
+          style={[styles.input, { borderColor: border }]}
+        />
+        <Button compact label="Send" icon={c => <SendIcon color={c} />} tone={ready ? "primary" : "quiet"} disabled={busy || !ready} onPress={() => { void submit(); }} />
+      </View>
+    </>
   );
 }
 
 function Name({ message }: { message: ChatMessage }) {
-  return <Text style={[styles.name, { color: factionColor(message.author.faction) }]}>{message.author.display_name}</Text>;
+  const outside = message.outside;
+  return <Text style={[styles.name, { color: outside ? ink : factionColor(message.author.faction) }]}>{outside ? outside.name : message.author.display_name}</Text>;
 }
 
-/** One dense row: role, the name in the author's faction color, then the message. Press and hold to report or block. */
-const Row = memo(function Row({ message, onReport }: { message: ChatMessage; onReport: (message: ChatMessage) => void }) {
-  const role = message.role ? ROLES[message.role] : undefined;
-  const press = () => onReport(message);
-  return (
-    <Pressable onLongPress={press} accessibilityActions={[{ name: "longpress", label: "Report or block" }]} onAccessibilityAction={press} style={styles.row}>
+type Badge = { text: string; label?: string };
+
+/** The badges before the name, as on the website: platform or guild, role, tiers, sub and MAGNet. */
+function badges(message: ChatMessage, host: string | null): Badge[] {
+  const outside = message.outside;
+  if (outside) {
+    if (outside.platform === "bot") return [{ text: "Bot", label: "This channel's bot" }];
+    const platform = PLATFORM_NAMES[outside.platform] ?? outside.platform;
+    const role = outsideRole(outside);
+    return [
+      { text: `${platform}${outside.channel ? ` · @${outside.channel}` : ""}`, label: `From ${platform}${outside.channel ? ` on @${outside.channel}'s stream` : ""}` },
+      ...(role ? [{ text: role }] : []),
+    ];
+  }
+  // A co-stream's other members are owners of their own channels: "Co-streamer" in the shared chat, as on the website.
+  const role = message.role === "owner" ? (host && message.author.username?.toLowerCase() !== host.toLowerCase() ? "Co-streamer" : "Broadcaster")
+    : message.role === "moderator" ? "Moderator" : message.role === "staff" ? "Staff" : null;
+  const { supporter, sub } = message;
+  const list: (Badge | null)[] = [
+    message.author.guild ? { text: `[${message.author.guild.tag}]`, label: `Guild ${message.author.guild.name}` } : null,
+    role ? { text: role } : null,
+    message.editor ? { text: "Editor" } : null,
+    message.vip ? { text: "VIP", label: "VIP of this channel" } : null,
+    message.creator_tier && CREATOR_TIERS[message.creator_tier] ? { text: CREATOR_TIERS[message.creator_tier] } : null,
+    supporter ? { text: `${SUPPORTER_TIERS[supporter.tier] ?? supporter.tier} supporter` } : null,
+    supporter?.founder ? { text: `Founder #${String(supporter.founder).padStart(3, "0")}` } : null,
+    sub ? { text: `Sub ${subBadge(sub.months)}`, label: `Tier ${sub.tier} subscriber${sub.channel ? ` to ${sub.channel}` : ""}, ${subBadge(sub.months)}` } : null,
+    message.origin ? { text: "MAGNet" } : null,
+  ];
+  return list.filter((badge): badge is Badge => badge !== null);
+}
+
+/** One dense row: badges, the name in the author's faction color, then the message. Press and hold to report (and block a S.V.E.R account). */
+const Row = memo(function Row({ message, host, me, highlight, onReport }: { message: ChatMessage; host: string | null; me?: string; highlight: string; onReport: (target: SafetyTarget) => void }) {
+  const outside = message.outside;
+  const mine = mentions(message, me);
+  const style = [styles.row, message.tribute || message.highlighted || mine ? { backgroundColor: highlight } : null];
+  const content = (
+    <>
+      {message.reply ? (
+        <Text style={styles.quote} numberOfLines={2}>{message.reply.body === null ? "Message deleted" : `${message.reply.username ? `@${message.reply.username}: ` : ""}${message.reply.body}`}</Text>
+      ) : null}
       <Text style={styles.text}>
-        {role ? <Text style={styles.role}>{role} </Text> : null}
+        {message.tribute ? <Text style={styles.dim}>{message.tribute.toLocaleString()} Valor · </Text> : null}
+        {badges(message, host).map((badge, i) => <Text key={i} style={styles.role} accessibilityLabel={badge.label}>{badge.text} </Text>)}
         <Name message={message} />
         {/* Skills are bought and sent on the website; the app only shows them (docs/MOBILE.md). */}
         {message.skill ? <Text style={styles.dim}> played {message.skill}</Text> : null}
         {message.body ? `: ${message.body}` : ""}
       </Text>
+    </>
+  );
+  const label = mine ? "Mentions you" : undefined;
+  // The channel's bot isn't reportable (linked_chat.rs report_target); other platforms' lines are.
+  if (outside?.platform === "bot") return <View style={style} accessibilityHint={label}>{content}</View>;
+  const target: SafetyTarget = outside
+    ? { type: "outside_message", id: message.id, label: "message", username: null, displayName: outside.name }
+    : { type: "chat_message", id: message.id, label: "message", username: message.author.username, displayName: message.author.display_name };
+  const blockable = !outside && !!message.author.username;
+  const press = () => onReport(target);
+  return (
+    <Pressable onLongPress={press} accessibilityHint={[label, blockable ? "Press and hold to report or block" : "Press and hold to report"].filter(Boolean).join(". ")}
+      accessibilityActions={[{ name: "longpress", label: blockable ? "Report or block" : "Report" }]} onAccessibilityAction={press} style={style}>
+      {content}
     </Pressable>
   );
 });
@@ -290,11 +442,12 @@ const styles = StyleSheet.create({
   pinned: { padding: space.m, marginHorizontal: space.m, marginTop: space.s, gap: space.xs },
   loading: { padding: space.m, gap: space.m },
   empty: { textAlign: "center", paddingTop: space.xl },
-  row: { paddingVertical: space.xs, paddingHorizontal: space.m },
+  row: { paddingVertical: space.xs, paddingHorizontal: space.m, gap: 2 },
   text: { fontFamily: font.body, fontSize: 14, lineHeight: 20, color: ink },
   role: { fontFamily: font.label, fontSize: 11, letterSpacing: 1, textTransform: "uppercase", color: inkDim },
   name: { fontFamily: font.bodySemi },
   dim: { color: inkDim },
+  quote: { color: inkMuted, fontFamily: font.body, fontSize: 13, borderLeftWidth: 2, borderLeftColor: inkDim, paddingLeft: space.s },
   pillSpot: { position: "absolute", left: 0, right: 0, bottom: space.s, alignItems: "center" },
   pill: { minHeight: 32, justifyContent: "center", paddingHorizontal: space.m },
   pillText: { fontFamily: font.label, fontSize: 12, letterSpacing: 1.4, textTransform: "uppercase", color: onAccent },

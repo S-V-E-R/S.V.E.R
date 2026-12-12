@@ -68,6 +68,20 @@ The Community Guidelines (`/guidelines`) already ban sexual content, graphic rea
 
 **Built October 9, 2026 (migration 0057).** Studio's Language field (40 languages and Other; the browser's language by default), cards with a language chip when it isn't one of the viewer's, Settings → Preferences → Languages I watch in (up to 10; the browser's until chosen) and "Only show streams in my languages" for home, and Browse's All / My languages filter. `GET /api/discovery/live` takes `language=` as a code, a comma list or `mine` (with `fallback=` for the browser's languages), and cards include `language`. Streams without a language yet are left out only when a language filter is on.
 
+## Stream tags
+
+- Studio → Stream details has a **Tags** field: up to 5, separated by commas (speedrun, first playthrough, cozy). Channel editors can change them from Edit stream info, and they stay on the channel for later streams.
+- A tag is 2–25 letters or numbers with single spaces between words, stored lowercase (fullwidth and other compatibility forms folded). No links, emoji or punctuation, so a tag can't carry a URL.
+- Tag text goes through the shared blocked-word lists. Short entries (4 characters or fewer) count only as whole words or with a plural s, so tycoon, spicy and raccoon pass; longer ones count anywhere, including across spaces and digit swaps.
+- Cards show up to 3 tags under the category. The watch page shows every tag as a link to Browse filtered by it.
+- Browse and category pages get a tag filter: All tags plus the tags on the streams listed (most used first, 12 at most). Search lists tags on live streams that contain the query, each with how many streams carry it, linking to Browse.
+- Filters only narrow a list. The order is still MAGNet's rotation.
+- `GET /api/discovery/live` accepts `tag=` (folded the same way; a tag that can't exist matches nothing), cards and the live payload include `tags`, `GET /api/search` returns `tags`, and `PATCH /api/me/stream` and `PATCH /api/channels/{name}/stream` take `tags` (left out, the saved ones stay, so apps and older clients don't clear them).
+
+**Done when:** tags are saved, checked and shown, the Browse filter and search find streams by tag without reordering them, and the API returns and filters by tag.
+
+**Built December 12, 2026 (migration 0210).** Everything above, with tests in `tests/streams/events.rs` (saving, folding, rejecting) and `tests/streams/discovery.rs` (cards, filter, search). The mobile app doesn't show or edit tags yet.
+
 ## Pop-out chat
 
 - `sver.tv/{username}/chat` shows only the channel's chat: no top bar, sidebar or footer, in the owner's faction theme. It works from 280 px wide, so it fits a narrow window.
@@ -79,7 +93,7 @@ The Community Guidelines (`/guidelines`) already ban sexual content, graphic rea
 
 **Done when:** the pop-out, dock and overlay pages work at 280 px and in OBS, moderation actions work in the pop-out, and the overlay removes deleted messages.
 
-**Built October 9, 2026 (migration 0058).** `/{username}/chat` renders only the chat in the channel's faction theme (no site chrome), with `?dock=1` (no header, compact) and `?overlay=1` (read-only, transparent, messages fade after `chat_settings.overlay_fade_seconds`, set under Creator Studio → Chat → Rules). It is the same Chat component, so sign-in, moderation actions and deletions behave as on the channel page. The chat header's **Pop out** opens it at 400 × 700. Studio → Chat explains adding the dock and overlay in OBS. Still to check in OBS itself.
+**Built October 9, 2026 (migration 0058).** `/{username}/chat` renders only the chat in the channel's faction theme (no site chrome), with `?dock=1` (no header, compact) and `?overlay=1` (read-only, transparent, messages fade after `chat_settings.overlay_fade_seconds`, set under Creator Studio → Chat → Rules). It is the same Chat component, so sign-in, moderation actions and deletions behave as on the channel page. The chat header's **Pop out** opens it at 400 × 700 (in shared co-stream chat too). The overlay shows each line with its crest, guild, faction-coloured name and role or Bot badge, and fades lines by when they reached the overlay, not by the PC's clock (November 20, 2026). Studio → Chat explains adding the dock and overlay in OBS. Still to check in OBS itself. **Co-streams (November 19, 2026):** while the channel is in a live merged co-stream, the pop-out, dock and overlay show the shared chat, as the watch page does. The page re-checks `GET /api/channels/{u}/squad` every 15 seconds while visible (and on becoming visible), so an open watch tab, dock or overlay switches to the shared chat when a co-stream starts and back when it ends. The overlay keeps the channel's own fade setting.
 
 ## Channel editors
 
@@ -92,7 +106,7 @@ The Community Guidelines (`/guidelines`) already ban sexual content, graphic rea
 
 **Done when:** an editor can make exactly those changes and nothing else, every edit is attributed, and removal is immediate.
 
-**Built October 9, 2026 (migration 0059).** `channel_editors` (up to 5; appointing needs a recent sign-in), `GET/PATCH /api/channels/{name}/stream` for editors, sharing the owner's save path and revision check, with `stream_settings.edited_by` recording who edited (cleared when the owner saves). Membership is checked on every request, so removal is immediate. Studio → Stream lists editors and shows "Edited by @name"; the watch page has Edit stream info; the player menu lists Channels you edit.
+**Built October 9, 2026 (migration 0059).** `channel_editors` (up to 5; appointing needs a recent sign-in), `GET/PATCH /api/channels/{name}/stream` for editors, sharing the owner's save path and revision check, with `stream_settings.edited_by` recording who edited (cleared when the owner saves). Membership is checked on every request, so removal is immediate. Studio → Stream lists editors and shows "Edited by @name"; the watch page has Edit stream info; the player menu lists Channels you edit. Since December 11, 2026 an editor's chat lines show an **Editor** badge, live, so removal takes the badge away at once.
 
 ## Keep a gifted subscription
 
@@ -111,12 +125,13 @@ The Community Guidelines (`/guidelines`) already ban sexual content, graphic rea
 - Each channel can pick one of its open emotes (not a subscriber emote) as its **signature emote**.
 - Once staff approve it in the existing emote review (`/admin/media`), anyone can use it in any channel's chat, written as `username/Code` (for example `kilnworks/Walnut`). It shows the owner's crest on hover.
 - The emote picker has a **Signature** tab listing the signature emotes of channels the viewer follows.
+- The Emotes and Signature tabs each have a search box (exact matches, then prefix, then the channel's own emotes before 7TV, BTTV and FFZ). Subscriber emotes are listed after open ones and marked "Tier N"; they stay pickable because the channel's own team can use every tier. The panel takes focus when it opens and Escape closes it.
 - Channel owners can turn off other channels' signature emotes in their own chat (Studio → Chat; default allowed).
 - Reports, removal, banned words and strikes work as for other emotes. Removing the emote, or rejecting it in review, ends cross-channel use immediately.
 
 **Done when:** an approved signature emote renders in other channels only in the `username/Code` form, the owner's opt-out works, and removal stops it everywhere.
 
-**Built October 9, 2026 (migration 0061).** `channel_emotes.signature` (one open emote per channel; Studio → Emotes → Make signature). It works elsewhere only once staff have reviewed it (`reviewed_at`, the existing emote review) and while it is visible. Chat resolves `username/Code` tokens through `GET /api/emotes/signatures` (looked up live, once per code per page, so removal or rejection stops it), and the dock has a Signature tab of followed channels' emotes. `chat_settings.allow_signatures` (Studio → Chat → Rules) turns others' off in a chat. Hovering or focusing one in chat shows the owner's faction crest and name (`components/SignatureEmote.tsx`, October 15, 2026).
+**Built October 9, 2026 (migration 0061).** `channel_emotes.signature` (one open emote per channel; Studio → Emotes → Make signature). It works elsewhere only once staff have reviewed it (`reviewed_at`, the existing emote review) and while it is visible. Chat resolves `username/Code` tokens through `GET /api/emotes/signatures` (looked up live, once per code per page, so removal or rejection stops it), and the dock has a Signature tab of followed channels' emotes. `chat_settings.allow_signatures` (Studio → Chat → Rules) turns others' off in a chat. Hovering or focusing one in chat shows the owner's faction crest and name (`components/SignatureEmote.tsx`, October 15, 2026). **Direct messages (November 20, 2026):** `username/Code` renders in DMs too, the same component and lookup (refreshed every 90 seconds), and the DM composer has a Signature button with the same tab. Only signature emotes render there; subscriber and channel emotes don't, since a DM belongs to no channel. A Private (end-to-end) message's text never goes to the server for a lookup: its tokens resolve only from signatures already looked up for plain messages in that conversation and from the followed channels' list (`GET /api/me/signature-emotes`), and anything else stays text. While a conversation has Private messages, every followed signature's image loads up front, so image requests never show which ones a Private message holds. In a bubble that toggles the time and Report, an emote takes no focus of its own (its alt text names it). Notification and push previews stay plain text.
 
 ## Open data
 

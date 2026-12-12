@@ -43,10 +43,10 @@ export default function EmotesStudio() {
       <p className="muted small">Your signature emote (one open emote) works in every chat, written as yourname/Code, once staff approve it. Channels can turn signature emotes off in their chat.</p>
     </Section>
     <Section title="Upload emote"><form onSubmit={upload}>
-      <p className="muted">Square PNG or WebP, at least 112 × 112 pixels, up to 1 MB. Animated images use their first frame. Emotes publish immediately.</p>
+      <p className="muted">Square PNG, WebP or GIF, at least 112 × 112 pixels, up to 1 MB. Animated emotes can have up to 60 frames and be up to 1024 × 1024 pixels; viewers who reduce motion see the first frame. Emotes publish immediately.</p>
       <label className="field narrow"><span>Code</span><input name="code" required minLength={3} maxLength={20} pattern="[A-Za-z0-9]{3,20}" autoComplete="off" /><small>3–20 ASCII letters and digits.</small></label>
       <label className="field narrow"><span>Who can use it</span><select name="tier" value={tier} onChange={e => setTier(e.target.value)}><option value="">Everyone (open)</option><option value="1">Tier 1 subscribers</option><option value="2">Tier 2 subscribers</option><option value="3">Tier 3 subscribers</option></select></label>
-      <label className="field"><span>Image</span><input type="file" name="file" required accept="image/png,image/webp" /></label>
+      <label className="field"><span>Image</span><input type="file" name="file" required accept="image/png,image/webp,image/gif" /></label>
       <button disabled={busy || !loaded || full}>Upload emote</button>
     </form></Section><Status state={state} /><OutsideEmotes /></>;
 }

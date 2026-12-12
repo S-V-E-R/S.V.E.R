@@ -16,7 +16,7 @@ import { HlsPlayer } from "../../src/player";
 import { PlaysControls } from "../../src/plays";
 import { SafetySheet, type SafetyTarget } from "../../src/safety";
 import { bg, black, font, inkMuted, line, palette, space, themeFor } from "../../src/theme";
-import { isChannelHeader, isChannelRedirect, streamCards, type ChannelHeader, type Live, type StreamCard as Card } from "../../src/types";
+import { isChannelHeader, isChannelRedirect, streamCards, type ChannelHeader, type Live, type Squad, type StreamCard as Card } from "../../src/types";
 import { Avatar, Button, IconButton, Notice, SectionHead, Skeleton, type } from "../../src/ui";
 import { playbackKey } from "../../src/urls";
 
@@ -122,6 +122,18 @@ export default function WatchScreen() {
     });
     return () => sub.remove();
   }, [username, tab]);
+
+  // A merged co-stream shares one chat across its members; follow it as it starts and ends (the chat
+  // says when, so this re-check is only a slow fallback).
+  const [squad, setSquad] = useState<Squad | null>(null);
+  const loadSquad = useCallback(async () => {
+    if (!username) return;
+    const result = await send<{ squad?: Squad | null }>("GET", `/api/channels/${encodeURIComponent(username)}/squad`);
+    if (result.ok) setSquad(result.data.squad ?? null);
+  }, [username]);
+  useLoad(loadSquad, 60000);
+  const squadHost = squad?.mode === "MERGED" && !squad.ended ? squad.members.find(m => m.host)?.username ?? null : null;
+  const sharedChat = squad && squadHost ? squad.id : null;
 
   const name = channel?.display_name ?? username;
   async function setFollow(on: boolean) {
@@ -252,7 +264,7 @@ export default function WatchScreen() {
               </ScrollView>
             </View>
             <View style={[styles.fill, !landscape && tab !== "chat" && styles.hidden]}>
-              <Chat username={username} active={landscape ? sidePanel : tab === "chat"} onUnread={onUnread} readOnly={readOnly} />
+              <Chat key={sharedChat ?? username} username={username} squad={sharedChat} host={squadHost} onRoomGone={loadSquad} active={landscape ? sidePanel : tab === "chat"} onUnread={onUnread} readOnly={readOnly} />
             </View>
           </>
         ) : null}

@@ -190,7 +190,7 @@ Stage spot-checks ran on October 3 against `https://sver.tv` with API `sitepages
 |---|---|---|---|
 | Creator Studio with per-section pages and "View channel" | SHIPPED | `/studio/channel/*` | HTTP: 307 → /login when signed out |
 | Unsaved-changes / last-saved indicator, Preview | SHIPPED | Each section saves on its own with a status message; changes appear at once; "View channel" | Code path |
-| Page Readiness checklist / profile completion banner | SHIPPED (P3) | `/studio/channel` overview checklist (7 steps) and a dismissible banner on Studio channel pages; owner only | API tests; local browser (banner, Dismiss, restore, absent from the channel page) |
+| Page Readiness checklist / profile completion banner | SHIPPED (P3) | `/studio/channel` overview checklist (12 steps) and a dismissible banner on Studio channel pages; owner only | API tests; local browser (banner, Dismiss, restore, absent from the channel page) |
 
 ## Other channel content
 
@@ -201,7 +201,7 @@ Stage spot-checks ran on October 3 against `https://sver.tv` with API `sitepages
 | Featured video, trailer, pinned and recent content | STUB | Module 6 | — |
 | Beacon tab | STUB | Module 9 | — |
 | `/{u}/rewards` | STUB (P8) | Reserved sub-path with "Rewards are coming", no tab; filled by the economy (Module 4 / Phase 2) | Stage: 200 with the placeholder, no Rewards tab, unknown name 404 |
-| Shop / storefront tabs and pages | ARCHIVED | Spec ARCHIVE | — |
+| Shop / storefront tabs and pages | ARCHIVED | Spec ARCHIVE; revived as booths in [STOREFRONTS.md](STOREFRONTS.md) | — |
 | Posts / Community tabs | ARCHIVED | Spec ARCHIVE | — |
 | LFG / open-to-collab status | ARCHIVED | Spec ARCHIVE | — |
 | Raid settings, chat-popout settings | ARCHIVED | Spec ARCHIVE | — |

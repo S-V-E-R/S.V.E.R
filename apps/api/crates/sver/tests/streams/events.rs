@@ -161,6 +161,7 @@ pub async fn exercise(e: &Env) {
     sver::linked_chat::post_system(
         &e.app,
         "stream-owner",
+        None,
         "bot",
         "bot",
         "Channel bot",
@@ -179,6 +180,103 @@ pub async fn exercise(e: &Env) {
     );
     e.sql("DELETE FROM outside_chat_messages WHERE body='From outside'")
         .await;
+    // Someone who blocks a channel's moderator still reaches that moderator's chat topic.
+    let troll = person(e, "ev-troll", "EvTroll", true).await;
+    person(e, "ev-mod", "EvMod", true).await;
+    e.sql("INSERT INTO channel_moderators(channel_id,user_id) VALUES('stream-owner','ev-mod')")
+        .await;
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('ev-troll','ev-mod')")
+        .await;
+    e.sql("INSERT INTO oauth_grants(id,app_id,user_id,scopes) SELECT 'ev-mod-grant',id,'ev-mod',ARRAY['user:read'] FROM dev_apps WHERE name='Alerts Overlay'").await;
+    sqlx::query("INSERT INTO oauth_tokens(token_hash,grant_id,kind,expires_at) VALUES($1,'ev-mod-grant','access',now()+interval '1 hour')")
+        .bind(sver::security::digest("ev-mod-token")).execute(&e.app.db).await.unwrap();
+    let (mut moderating, _) = connect(format!("client_id={client}&access_token=ev-mod-token"))
+        .await
+        .unwrap();
+    moderating
+        .send(send(json!({"type":"method","id":"m","method":"subscribe","params":{"topics":["chat:streamer"]}})))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_json(&mut moderating).await["result"]["subscribed"],
+        json!(["chat:streamer"])
+    );
+    let (status, _) = call(
+        e,
+        "POST",
+        "/api/channels/streamer/chat",
+        Some(&troll),
+        json!({"id":uuid::Uuid::new_v4().to_string(),"body":"blocked you anyway"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next_json(&mut moderating).await["data"]["message"]["body"],
+        "blocked you anyway"
+    );
+    // The anonymous reader of that topic hears it too.
+    assert_eq!(
+        next_json(&mut late).await["data"]["message"]["body"],
+        "blocked you anyway"
+    );
+    // A chat labeled mature while an under-18 person follows it over the socket is dropped at the
+    // next 5-second recheck, as the browser chat closes with 4003.
+    e.sql("UPDATE users SET date_of_birth=current_date-interval '15 years' WHERE id='ev-mod'")
+        .await;
+    e.sql("UPDATE stream_settings SET mature=true WHERE owner_id='stream-owner'")
+        .await;
+    let dropped = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        while let Some(Ok(message)) = futures_util::StreamExt::next(&mut moderating).await {
+            if let tungstenite::Message::Text(text) = message {
+                let m: Value = serde_json::from_str(&text).unwrap();
+                if m["type"] == "revoked" {
+                    return m["topics"].clone();
+                }
+            }
+        }
+        Value::Null
+    })
+    .await;
+    assert_eq!(
+        dropped,
+        Ok(json!(["chat:streamer"])),
+        "a minor's chat topic is dropped once the channel is labeled mature"
+    );
+    e.sql("UPDATE stream_settings SET mature=false WHERE owner_id='stream-owner'")
+        .await;
+    e.sql("UPDATE users SET date_of_birth='1990-01-01' WHERE id='ev-mod'")
+        .await;
+    drop(moderating);
+    // A moderator's private feeds last only while they're in good standing: a restricted (banned)
+    // moderator's token is refused the channel's private topics.
+    e.sql("UPDATE oauth_grants SET scopes=scopes||ARRAY['events:private'] WHERE id='ev-mod-grant'")
+        .await;
+    let subs = json!({"type":"method","id":"p","method":"subscribe","params":{"topics":["channel:streamer:subs"]}});
+    for (restricted, expected) in [(false, json!(["channel:streamer:subs"])), (true, json!([]))] {
+        if restricted {
+            e.sql("INSERT INTO profiles(user_id,display_name,restricted_until) VALUES('ev-mod','EvMod',now()+interval '1 day') ON CONFLICT(user_id) DO UPDATE SET restricted_until=EXCLUDED.restricted_until")
+                .await;
+        }
+        let (mut socket, _) = connect(format!("client_id={client}&access_token=ev-mod-token"))
+            .await
+            .unwrap();
+        socket.send(send(subs.clone())).await.unwrap();
+        assert_eq!(
+            next_json(&mut socket).await["result"]["subscribed"],
+            expected
+        );
+    }
+    e.sql("UPDATE profiles SET restricted_until=NULL WHERE user_id='ev-mod'")
+        .await;
+    for statement in [
+        "DELETE FROM chat_messages WHERE author_id='ev-troll'",
+        "DELETE FROM user_blocks WHERE blocker_id='ev-troll'",
+        "DELETE FROM channel_moderators WHERE user_id='ev-mod'",
+        "DELETE FROM oauth_tokens WHERE grant_id='ev-mod-grant'",
+        "DELETE FROM oauth_grants WHERE id='ev-mod-grant'",
+    ] {
+        e.sql(statement).await;
+    }
 
     // The person's own topics, only with their own token.
     late.send(send(json!({"type":"method","id":9,"method":"subscribe","params":{"topics":["user:streamer:notifications"]}}))).await.unwrap();
@@ -209,6 +307,9 @@ pub async fn exercise(e: &Env) {
         ),
         (Some("user:streamer:whispers"), Some("psst"))
     );
+    // A notice from a guild that's no longer active is skipped, as in the notifications list.
+    e.sql("INSERT INTO guilds(id,slug,name,tag,status) VALUES('ev-guild','ev_guild','Ev Guild','EVG','ARCHIVED')").await;
+    e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload,guild_id) VALUES('ev-guild-note','stream-owner','guild_decision','stream-owner','ev-guild-note',jsonb_build_object('title','Archived','body','Ev Guild','url','/g/ev_guild'),'ev-guild')").await;
     e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) VALUES('ev-note','stream-owner','sub_ending','stream-owner','ev-note',jsonb_build_object('title','Hi','body','There','url','/'))").await;
     // Notifications are polled every 5 seconds; next_json waits 5 more.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
@@ -220,7 +321,9 @@ pub async fn exercise(e: &Env) {
         ),
         (Some("user:streamer:notifications"), Some("Hi"))
     );
-    e.sql("DELETE FROM notifications WHERE id='ev-note'").await;
+    e.sql("DELETE FROM notifications WHERE id IN ('ev-note','ev-guild-note')")
+        .await;
+    e.sql("DELETE FROM guilds WHERE id='ev-guild'").await;
 
     // Stream details are a public update event.
     let settings = e.mine().await["settings"].clone();
@@ -248,6 +351,8 @@ pub async fn exercise(e: &Env) {
         200,
         "channel:edit changes the title"
     );
+    // After the app's edit, which expects the revision right after the one above.
+    stream_tags(e).await;
     let raid = || {
         act(
             reqwest::Method::POST,
@@ -457,4 +562,55 @@ pub async fn exercise(e: &Env) {
     ] {
         e.sql(statement).await;
     }
+}
+
+/// Saving tags in Studio: folded, deduplicated, filtered, at most 5; left out, they stay.
+async fn stream_tags(e: &Env) {
+    let category =
+        e.call("GET", "/api/categories", Value::Null).await["categories"][0]["id"].clone();
+    let save = |tags: Value| {
+        let category = category.clone();
+        async move {
+            let revision = e.mine().await["settings"]["revision"].clone();
+            let mut body =
+                json!({"title":"Tagged stream","category_id":category,"revision":revision});
+            if !tags.is_null() {
+                body["tags"] = tags;
+            }
+            e.request("PATCH", "/api/me/stream", body, true, true, false)
+                .await
+        }
+    };
+    let (status, _) = save(json!(["Speedrun", " First  Playthrough ", "speedrun", ""])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        e.mine().await["settings"]["tags"],
+        json!(["speedrun", "first playthrough"])
+    );
+    let (status, _) = save(Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        e.mine().await["settings"]["tags"],
+        json!(["speedrun", "first playthrough"]),
+        "an older client keeps them"
+    );
+    for bad in [
+        json!(["cozy!"]),
+        json!(["sver.tv"]),
+        json!(["a", "b"]),
+        json!(["one", "two", "three", "four", "five", "six"]),
+        json!(["r3tard"]),
+    ] {
+        let (status, body) = save(bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    let (status, _) = save(json!(["tycoon"])).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "short blocked words only as whole words"
+    );
+    let (status, _) = save(json!([])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(e.mine().await["settings"]["tags"], json!([]));
 }

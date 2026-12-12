@@ -19,6 +19,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 
+mod audience;
+mod content;
+pub mod rollup;
+mod timeline;
+
 /// Sources a player may claim. `magnet_channel` and `raid` are decided by the server.
 const CLAIMABLE: [&str; 15] = [
     "home",
@@ -49,7 +54,8 @@ const SURFACES: [&str; 7] = [
 ];
 /// A visit ends when heartbeats stop for this long (the playback lease's own lapse).
 const VISIT_GAP_SECONDS: i64 = 30;
-/// Kept this long (both tables); the Studio offers 7, 30 or 90 days.
+/// Raw visits, impressions and follows lost are kept this long; the Studio's longer ranges use the
+/// daily totals (`rollup`).
 const KEEP_DAYS: i64 = 90;
 
 /// The source a heartbeat's claim maps to: anything unknown is `other`, a missing claim `direct`.
@@ -77,7 +83,9 @@ pub fn referrer_host(raw: Option<&str>) -> Option<String> {
 }
 
 /// One recorded heartbeat (docs/ANALYTICS.md "Visits"): extends the viewer's open visit on this
-/// broadcast by the time since its last beat (at most 15 s), or starts a new one with `source`.
+/// broadcast by the time since its last beat (at most 15 s), or starts a new one with `source`,
+/// `device` and `country` (set once at visit start, never updated; docs/ANALYTICS.md "Audience").
+#[allow(clippy::too_many_arguments)]
 pub async fn beat(
     app: &App,
     broadcast: &str,
@@ -86,16 +94,18 @@ pub async fn beat(
     source: &str,
     referrer: Option<&str>,
     counted: bool,
+    device: &str,
+    country: Option<&str>,
 ) -> Res<()> {
     // ponytail: one extra write per heartbeat; past a few thousand concurrent viewers, batch
     // these in memory and flush every minute.
     sqlx::query("WITH open AS (UPDATE watch_visits SET seconds=seconds+least(extract(epoch FROM now()-last_at),15),last_at=now(),counted=counted OR $6
             WHERE id=(SELECT id FROM watch_visits WHERE broadcast_id=$1 AND viewer_key=$3 AND last_at>now()-make_interval(secs=>$7) ORDER BY last_at DESC LIMIT 1) RETURNING id)
-        INSERT INTO watch_visits(broadcast_id,channel_id,viewer_key,source,referrer_host,follower,counted)
+        INSERT INTO watch_visits(broadcast_id,channel_id,viewer_key,source,referrer_host,follower,counted,device,country)
         SELECT $1,$2,$3,$4,CASE WHEN $4='external' THEN $5 END,
-            $3 LIKE 'u:%' AND EXISTS(SELECT 1 FROM follows WHERE follower_id=substr($3,3) AND following_id=$2),$6
+            $3 LIKE 'u:%' AND EXISTS(SELECT 1 FROM follows WHERE follower_id=substr($3,3) AND following_id=$2),$6,$8,$9
         WHERE NOT EXISTS(SELECT 1 FROM open)")
-        .bind(broadcast).bind(channel).bind(key).bind(source).bind(referrer).bind(counted).bind(VISIT_GAP_SECONDS as f64)
+        .bind(broadcast).bind(channel).bind(key).bind(source).bind(referrer).bind(counted).bind(VISIT_GAP_SECONDS as f64).bind(device).bind(country)
         .execute(&app.db).await?;
     Ok(())
 }
@@ -109,8 +119,12 @@ pub async fn forget_viewer(db: &mut sqlx::PgConnection, user: &str) -> Res<()> {
     Ok(())
 }
 
-/// With the jobs loop: drop rows older than 90 days.
+/// With the jobs loop: drop raw rows older than 90 days (the daily totals are kept).
 pub async fn tick(app: &App) -> Res<()> {
+    sqlx::query("DELETE FROM follow_losses WHERE at<now()-make_interval(days=>$1)")
+        .bind(KEEP_DAYS as i32)
+        .execute(&app.db)
+        .await?;
     sqlx::query("DELETE FROM watch_visits WHERE started_at<now()-make_interval(days=>$1)")
         .bind(KEEP_DAYS as i32)
         .execute(&app.db)
@@ -156,15 +170,122 @@ async fn seen(
 struct Range {
     #[serde(default)]
     days: Option<i64>,
+    /// The streamer's IANA time zone, for "When your viewers are on S.V.E.R" (creator report only).
+    #[serde(default)]
+    tz: Option<String>,
 }
-/// GET /api/me/analytics?days=7|30|90: the signed-in streamer's viewer analytics.
+/// GET /api/me/analytics?days=7|30|90|365&tz=: the signed-in streamer's viewer analytics. Sections
+/// read from raw visits cover at most the last 90 days (`range.raw_from`); the day series and the
+/// KPIs cover the whole range from the daily totals.
 async fn mine(
     State(app): State<App>,
     jar: CookieJar,
     Query(range): Query<Range>,
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
-    report(&app, Some(&user.id), since(&range)?).await.map(Json)
+    let days = creator_days(&range)?;
+    let tz = range.tz.as_deref().unwrap_or("UTC");
+    let known: bool = tz.len() <= 64
+        && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_timezone_names WHERE name=$1)")
+            .bind(tz)
+            .fetch_one(&app.db)
+            .await?;
+    if !known {
+        return Err(Fail::field("tz", "Unknown time zone."));
+    }
+    let now = Utc::now();
+    let (from, raw_from) = (
+        now - Duration::days(days),
+        now - Duration::days(days.min(KEEP_DAYS)),
+    );
+    let mut out = report(&app, Some(&user.id), raw_from).await?;
+    let mut db = app.db.acquire().await?;
+    let first = now.date_naive() - Duration::days(days - 1);
+    let series = rollup::series(&mut db, &user.id, first, now.date_naive()).await?;
+    let before = rollup::series(
+        &mut db,
+        &user.id,
+        first - Duration::days(days),
+        first - Duration::days(1),
+    )
+    .await?;
+    // The window before is still in the raw visits for 7 and 30 days: its viewers and sources.
+    let (viewers_before, sources_before) = if days * 2 <= KEEP_DAYS {
+        let viewers: i64 = sqlx::query_scalar("SELECT count(DISTINCT viewer_key) FROM watch_visits WHERE channel_id=$1 AND counted AND started_at>=$2 AND started_at<$3")
+            .bind(&user.id).bind(now - Duration::days(days * 2)).bind(from).fetch_one(&mut *db).await?;
+        let sources: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('source',source,'watch_hours',round((sum(seconds)/3600)::numeric,1)) FROM watch_visits
+            WHERE channel_id=$1 AND counted AND started_at>=$2 AND started_at<$3 GROUP BY source ORDER BY sum(seconds) DESC")
+            .bind(&user.id).bind(now - Duration::days(days * 2)).bind(from).fetch_all(&mut *db).await?;
+        (Some(viewers), Some(sources))
+    } else {
+        (None, None)
+    };
+    let mut current = kpis(&series);
+    current["viewers"] = out["totals"]["viewers"].clone();
+    let previous = (!before.iter().all(empty_day)).then(|| {
+        let mut k = kpis(&before);
+        k["viewers"] = json!(viewers_before);
+        k
+    });
+    out["range"] = json!({"days":days,"from":from,"raw_from":raw_from});
+    out["series"] = json!(rollup::rounded(series));
+    out["kpis"] = json!({"current":current,"previous":previous});
+    out["previous_sources"] = json!(sources_before);
+    out["lost_follows"] = json!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM follow_losses WHERE channel_id=$1 AND at>=$2"
+        )
+        .bind(&user.id)
+        .bind(raw_from)
+        .fetch_one(&mut *db)
+        .await?
+    );
+    out["categories"] = json!(content::categories(&mut db, &user.id, raw_from).await?);
+    audience::add(&mut db, &user.id, raw_from, tz, &mut out).await?;
+    Ok(Json(out))
+}
+/// The creator ranges: 7, 30, 90 or 365 days (30 when not given).
+fn creator_days(range: &Range) -> Res<i64> {
+    let days = range.days.unwrap_or(30);
+    if ![7, 30, 90, 365].contains(&days) {
+        return Err(Fail::field("days", "Choose 7, 30, 90 or 365 days."));
+    }
+    Ok(days)
+}
+/// A value rounded to `places` decimals.
+fn round(x: f64, places: i32) -> f64 {
+    let p = 10f64.powi(places);
+    (x * p).round() / p
+}
+/// The sum of one field over day rows (`rollup::series`).
+fn total(rows: &[Value], key: &str) -> f64 {
+    rows.iter().filter_map(|r| r[key].as_f64()).sum()
+}
+/// Whether a day row holds nothing but its date.
+fn empty_day(row: &Value) -> bool {
+    row.as_object().is_none_or(|o| {
+        o.iter()
+            .all(|(k, v)| k == "day" || k == "channel_id" || v.as_f64().is_none_or(|n| n == 0.0))
+    })
+}
+/// The headline numbers over day rows: sums, the highest peak, and the daily average viewers
+/// weighted by hours live. `viewers` (distinct, raw visits only) is set by the caller.
+fn kpis(rows: &[Value]) -> Value {
+    let (live, weighted) = rows
+        .iter()
+        .filter_map(|r| Some((r["live_hours"].as_f64()?, r["avg_viewers"].as_f64()?)))
+        .fold((0.0, 0.0), |(h, w), (l, a)| (h + l, w + l * a));
+    let (gained, lost) = (total(rows, "new_follows"), total(rows, "lost_follows"));
+    let views = ["vod_views", "highlight_views", "clip_views", "beacon_views"]
+        .iter()
+        .map(|k| total(rows, k))
+        .sum::<f64>();
+    json!({"watch_hours":round(total(rows, "watch_hours"), 1),"live_hours":round(total(rows, "live_hours"), 1),
+        "avg_viewers":(live > 0.0).then(|| round(weighted / live, 1)),
+        "peak_viewers":rows.iter().filter_map(|r| r["peak_viewers"].as_f64()).fold(0.0, f64::max) as i64,
+        "new_follows":gained as i64,"lost_follows":lost as i64,"net_follows":(gained - lost) as i64,
+        "visits":total(rows, "visits") as i64,"chat_messages":total(rows, "chat_messages") as i64,
+        "content_views":views as i64,"viewers":null})
 }
 /// GET /api/admin/analytics?days=7|30|90: the same report for the whole platform, with the top
 /// channels (staff, Raven's Eye).
@@ -201,7 +322,7 @@ pub async fn report(app: &App, channel: Option<&str>, from: DateTime<Utc>) -> Re
           'returning_viewers',(SELECT count(DISTINCT v.viewer_key) FROM v JOIN firsts f USING(viewer_key) WHERE f.first<$2),
           'follower_watch_share',coalesce((SELECT round((sum(seconds) FILTER (WHERE follower)/nullif(sum(seconds),0))::numeric,3) FROM v),0),
           'signed_in_share',coalesce((SELECT round((count(*) FILTER (WHERE viewer_key LIKE 'u:%'))::numeric/nullif(count(*),0),3) FROM v),0),
-          'new_follows',(SELECT count(*) FROM follows WHERE ($1::text IS NULL OR following_id=$1) AND created_at>=$2),
+          'new_follows',(SELECT count(*) FROM follow_gains WHERE ($1::text IS NULL OR channel_id=$1) AND at>=$2),
           'chatters',(SELECT count(DISTINCT author_id) FROM chat_messages WHERE ($1::text IS NULL OR channel_id=$1) AND squad_id IS NULL AND created_at>=$2),
           'live_hours',round(coalesce((SELECT sum(extract(epoch FROM coalesce(ended_at,now())-greatest(started_at,$2))) FROM broadcasts WHERE ($1::text IS NULL OR owner_id=$1) AND coalesce(ended_at,now())>$2 AND started_at IS NOT NULL),0)::numeric/3600,1),
           'peak_viewers',coalesce((SELECT max(n) FROM m),0),
@@ -265,7 +386,7 @@ pub async fn report(app: &App, channel: Option<&str>, from: DateTime<Utc>) -> Re
           'watch_hours',round(coalesce((SELECT sum(seconds) FROM watch_visits v WHERE v.broadcast_id=b.id AND v.counted),0)::numeric/3600,1),
           'avg_minutes',round(coalesce((SELECT avg(seconds) FROM watch_visits v WHERE v.broadcast_id=b.id AND v.counted),0)::numeric/60,1),
           'peak_viewers',coalesce((SELECT max(counted+trusted) FROM integrity_snapshots s WHERE s.broadcast_id=b.id),0),
-          'new_follows',(SELECT count(*) FROM follows f WHERE f.following_id=b.owner_id AND f.created_at BETWEEN b.started_at AND coalesce(b.ended_at,now())),
+          'new_follows',(SELECT count(*) FROM follow_gains f WHERE f.channel_id=b.owner_id AND f.at BETWEEN b.started_at AND coalesce(b.ended_at,now())),
           'top_source',(SELECT source FROM watch_visits v WHERE v.broadcast_id=b.id AND v.counted GROUP BY source ORDER BY sum(seconds) DESC LIMIT 1))
         FROM broadcasts b WHERE ($1::text IS NULL OR b.owner_id=$1) AND b.started_at IS NOT NULL AND coalesce(b.ended_at,now())>=$2 ORDER BY b.started_at DESC LIMIT 30")
         .bind(channel).bind(from).fetch_all(&mut *db).await?;
@@ -338,6 +459,11 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/discovery/seen", post(seen))
         .route("/api/me/analytics", get(mine))
+        .route("/api/me/analytics/content", get(content::content))
+        .route(
+            "/api/me/analytics/broadcasts/{id}",
+            get(timeline::broadcast),
+        )
         .route("/api/admin/analytics", get(platform))
         .route("/api/growth", get(growth))
 }

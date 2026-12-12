@@ -9,6 +9,7 @@ mod counters;
 mod create;
 pub(crate) use create::auto_from_clip;
 mod delivery;
+pub mod export;
 mod feed;
 pub use feed::search;
 pub mod review;
@@ -71,6 +72,10 @@ pub struct Beacon {
     pub clean_key: Option<String>,
     #[serde(skip_serializing)]
     pub thumbnail_key: Option<String>,
+    #[serde(skip_serializing)]
+    pub export_key: Option<String>,
+    pub export_caption: Option<String>,
+    pub export_failure: Option<String>,
     pub revision: i64,
     pub views: i64,
     pub likes: i64,
@@ -85,6 +90,7 @@ pub fn routes() -> Router<App> {
         .merge(comments::routes())
         .merge(create::routes())
         .merge(delivery::routes())
+        .merge(export::routes())
         .merge(feed::routes())
         .merge(counters::routes())
         .merge(review::routes())
@@ -112,6 +118,7 @@ pub async fn has_streamed(db: &mut PgConnection, user: &str) -> Res<bool> {
 }
 
 /// Public playback: published, not hidden or held, from an eligible channel the viewer may see.
+/// A clip Beacon is public only while its source clip is.
 /// The creator can always preview their own Beacon while it exists.
 pub async fn accessible(
     app: &App,
@@ -136,6 +143,10 @@ pub async fn accessible(
         return Err(Fail::missing());
     }
     let mut db = app.db.acquire().await?;
+    // A clip Beacon follows its source clip: others see it only while that clip is public.
+    if crate::videos::review::beacon_source_restricted(&mut db, &beacon.id).await? {
+        return Err(Fail::missing());
+    }
     let channel = profiles::channel_user_by_id(&mut db, owner)
         .await?
         .ok_or_else(Fail::missing)?;
@@ -252,8 +263,8 @@ pub async fn verify_ticket(
     }
     match ticket.scope.as_str() {
         "play" => accessible(app, &beacon, user.as_ref(), ticket.age_ack).await?,
-        // The clean copy is reachable only by its creator.
-        "clean" => {
+        // The clean copy and the vertical export are reachable only by their creator.
+        "clean" | "export" => {
             let user = user
                 .as_ref()
                 .ok_or_else(|| Fail::denied("Sign in to download."))?;
