@@ -68,6 +68,20 @@ The Community Guidelines (`/guidelines`) already ban sexual content, graphic rea
 
 **Built October 9, 2026 (migration 0057).** Studio's Language field (40 languages and Other; the browser's language by default), cards with a language chip when it isn't one of the viewer's, Settings → Preferences → Languages I watch in (up to 10; the browser's until chosen) and "Only show streams in my languages" for home, and Browse's All / My languages filter. `GET /api/discovery/live` takes `language=` as a code, a comma list or `mine` (with `fallback=` for the browser's languages), and cards include `language`. Streams without a language yet are left out only when a language filter is on.
 
+## Stream tags
+
+- Studio → Stream details has a **Tags** field: up to 5, separated by commas (speedrun, first playthrough, cozy). Channel editors can change them from Edit stream info, and they stay on the channel for later streams.
+- A tag is 2–25 letters or numbers with single spaces between words, stored lowercase (fullwidth and other compatibility forms folded). No links, emoji or punctuation, so a tag can't carry a URL.
+- Tag text goes through the shared blocked-word lists. Short entries (4 characters or fewer) count only as whole words or with a plural s, so tycoon, spicy and raccoon pass; longer ones count anywhere, including across spaces and digit swaps.
+- Cards show up to 3 tags under the category. The watch page shows every tag as a link to Browse filtered by it.
+- Browse and category pages get a tag filter: All tags plus the tags on the streams listed (most used first, 12 at most). Search lists tags on live streams that contain the query, each with how many streams carry it, linking to Browse.
+- Filters only narrow a list. The order is still MAGNet's rotation.
+- `GET /api/discovery/live` accepts `tag=` (folded the same way; a tag that can't exist matches nothing), cards and the live payload include `tags`, `GET /api/search` returns `tags`, and `PATCH /api/me/stream` and `PATCH /api/channels/{name}/stream` take `tags` (left out, the saved ones stay, so apps and older clients don't clear them).
+
+**Done when:** tags are saved, checked and shown, the Browse filter and search find streams by tag without reordering them, and the API returns and filters by tag.
+
+**Built December 12, 2026 (migration 0210).** Everything above, with tests in `tests/streams/events.rs` (saving, folding, rejecting) and `tests/streams/discovery.rs` (cards, filter, search). The mobile app doesn't show or edit tags yet.
+
 ## Pop-out chat
 
 - `sver.tv/{username}/chat` shows only the channel's chat: no top bar, sidebar or footer, in the owner's faction theme. It works from 280 px wide, so it fits a narrow window.
@@ -92,7 +106,7 @@ The Community Guidelines (`/guidelines`) already ban sexual content, graphic rea
 
 **Done when:** an editor can make exactly those changes and nothing else, every edit is attributed, and removal is immediate.
 
-**Built October 9, 2026 (migration 0059).** `channel_editors` (up to 5; appointing needs a recent sign-in), `GET/PATCH /api/channels/{name}/stream` for editors, sharing the owner's save path and revision check, with `stream_settings.edited_by` recording who edited (cleared when the owner saves). Membership is checked on every request, so removal is immediate. Studio → Stream lists editors and shows "Edited by @name"; the watch page has Edit stream info; the player menu lists Channels you edit.
+**Built October 9, 2026 (migration 0059).** `channel_editors` (up to 5; appointing needs a recent sign-in), `GET/PATCH /api/channels/{name}/stream` for editors, sharing the owner's save path and revision check, with `stream_settings.edited_by` recording who edited (cleared when the owner saves). Membership is checked on every request, so removal is immediate. Studio → Stream lists editors and shows "Edited by @name"; the watch page has Edit stream info; the player menu lists Channels you edit. Since December 11, 2026 an editor's chat lines show an **Editor** badge, live, so removal takes the badge away at once.
 
 ## Keep a gifted subscription
 

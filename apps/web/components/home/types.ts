@@ -10,6 +10,8 @@ export type LiveCard = {
   mature?: boolean;
   /** ISO 639-1 code or "other" (docs/CHANNEL_ADDITIONS.md "Stream language"). */
   language?: string | null;
+  /** The streamer's tags (docs/CHANNEL_ADDITIONS.md "Stream tags"), lowercase. */
+  tags?: string[];
 };
 export type Recent = { user: { username: string | null; display_name: string; avatar: Sizes }; ended_at: string };
 

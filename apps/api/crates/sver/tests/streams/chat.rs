@@ -501,16 +501,41 @@ pub async fn exercise(e: &Env) {
         (
             line["protected"].clone(),
             line["moderator"].clone(),
+            line["editor"].clone(),
             line["role"].clone(),
         )
     };
-    assert_eq!(line().await, (json!(true), json!(true), json!("moderator")));
+    assert_eq!(
+        line().await,
+        (json!(true), json!(true), json!(false), json!("moderator"))
+    );
     e.sql("DELETE FROM channel_moderators WHERE user_id='chat-mod'")
         .await;
     assert_eq!(
         line().await,
-        (json!(false), json!(false), json!("moderator"))
+        (json!(false), json!(false), json!(false), json!("moderator"))
     );
+    // An editor's lines carry the Editor badge, live, without making them protected.
+    e.sql("INSERT INTO channel_editors(channel_id,user_id) VALUES('stream-owner','chat-mod')")
+        .await;
+    assert_eq!(
+        line().await,
+        (json!(false), json!(false), json!(true), json!("moderator"))
+    );
+    // A player card opened from this channel's chat shows the person's role here; only the
+    // owner is the Broadcaster.
+    let card = |path: &'static str| async move { call(e, "GET", path, None, Value::Null).await.1 };
+    let editor_card = card("/api/users/ChatMod/card?channel=streamer").await;
+    assert_eq!(
+        editor_card["in_channel"],
+        json!({"channel": "Streamer", "role": null, "editor": true, "vip": false, "sub": null}),
+        "{editor_card}"
+    );
+    let owner_card = card("/api/users/streamer/card?channel=streamer").await;
+    assert_eq!(owner_card["in_channel"]["role"], "owner", "{owner_card}");
+    assert!(card("/api/users/ChatMod/card").await["in_channel"].is_null());
+    e.sql("DELETE FROM channel_editors WHERE user_id='chat-mod'")
+        .await;
 
     // A slow-mode refusal says when to send again.
     e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%'")
@@ -520,7 +545,116 @@ pub async fn exercise(e: &Env) {
     let (status, slowed) = say(e, &plain, "slow two").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert!(slowed["retry"].as_u64().is_some_and(|s| s > 0), "{slowed}");
-    e.sql("UPDATE chat_settings SET slow_mode_seconds=0 WHERE channel_id='stream-owner'")
+
+    // VIPs (docs/LIVE_STREAMS.md "VIPs"): a moderator makes the slowed chatter a VIP, who then
+    // skips slow mode, the link block and subscribers-only chat, but not banned words. Ordinary
+    // chatters can't hand it out, and it needs a verified account.
+    // The general send cap still applies to VIPs, so it's cleared between bursts here; the
+    // slow-mode turn from above is kept.
+    let vip_path = "/api/channels/streamer/vips";
+    assert_eq!(
+        call(
+            e,
+            "POST",
+            vip_path,
+            Some(&plain),
+            json!({"username":"ChatTroll"})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    e.sql("INSERT INTO channel_moderators(channel_id,user_id) VALUES('stream-owner','chat-mod')")
+        .await;
+    assert_eq!(
+        call(
+            e,
+            "POST",
+            vip_path,
+            Some(&moderator),
+            json!({"username":"Unverified"})
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, added) = call(
+        e,
+        "POST",
+        vip_path,
+        Some(&moderator),
+        json!({"username":"ChatPlain"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let (status, view) = call(
+        e,
+        "GET",
+        "/api/channels/streamer/chat/moderation",
+        Some(&moderator),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["vips"][0]["username"], "ChatPlain", "{view}");
+    assert!(
+        view["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["action"] == "add_vip")
+    );
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-second:%' OR key LIKE 'chat-ten:%'")
+        .await;
+    let (status, sent) = say(e, &plain, "vip skips slow mode").await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    e.sql("UPDATE chat_settings SET block_links=true, subs_only=true, banned_words='{zorp}' WHERE channel_id='stream-owner'").await;
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-second:%' OR key LIKE 'chat-ten:%'")
+        .await;
+    assert_eq!(
+        say(e, &plain, "vip link example.com").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(say(e, &plain, "zorp").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        say(e, &troll, "troll in subs-only").await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, history) = call(e, "GET", "/api/channels/streamer/chat", None, Value::Null).await;
+    let vip_line = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["body"] == "vip link example.com")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (vip_line["vip"].clone(), vip_line["protected"].clone()),
+        (json!(true), json!(false)),
+        "a VIP badge protects nobody"
+    );
+    let vip_card = card("/api/users/ChatPlain/card?channel=streamer").await;
+    assert_eq!(vip_card["in_channel"]["vip"], true, "{vip_card}");
+    // Removed, they're back under the rules.
+    let removed = call(
+        e,
+        "DELETE",
+        &format!("{vip_path}/ChatPlain"),
+        Some(&moderator),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-second:%' OR key LIKE 'chat-ten:%'")
+        .await;
+    assert_eq!(
+        say(e, &plain, "no longer a vip").await.0,
+        StatusCode::FORBIDDEN
+    );
+    e.sql("UPDATE chat_settings SET slow_mode_seconds=0, block_links=false, subs_only=false, banned_words='{}' WHERE channel_id='stream-owner'").await;
+    e.sql("DELETE FROM channel_moderators WHERE user_id='chat-mod'")
+        .await;
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%'")
         .await;
 
     // MAGNet merged with this channel: its linked-platform lines stay in the channel's own chat.

@@ -5,12 +5,14 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Section, Status, type SaveState } from "../../../components/Form";
 import { send, useLoad } from "../../../lib/client-api";
 import { GamePicker } from "../../../components/GamePicker";
+import { TagsField } from "../../../components/TagsField";
 import { onAir as airState } from "../../../lib/obs";
 import { StudioAds } from "../../../components/Ads";
+import { StudioPreview } from "../../../components/StudioPreview";
 
 /** A new channel's language defaults to the browser's (then "other"). */
 const defaultLanguage = () => fromBrowser(typeof navigator === "undefined" ? [] : navigator.languages)[0] ?? "other";
-type Settings = { title: string; category_id: string | null; revision: number; mature?: boolean; mature_locked?: boolean; language?: string | null; edited_by?: string | null };
+type Settings = { title: string; category_id: string | null; revision: number; mature?: boolean; mature_locked?: boolean; language?: string | null; tags?: string[]; edited_by?: string | null };
 type Health = { video_codec?: string | null; audio_codec?: string | null; width?: number | null; height?: number | null; input_kbps?: number | null; codec_warning?: boolean; bitrate_warning?: boolean; keyframe_seconds?: number | null; keyframe_warning?: boolean; b_frames?: boolean | null; captions?: boolean };
 type Detection = { available: boolean; on: boolean; category: string | null; suggestion: { category_id: string; name: string; mature: boolean } | null };
 type Stream = {
@@ -19,7 +21,7 @@ type Stream = {
   credential: { created_at: string; revoked: boolean } | null;
   broadcast: { state: string; started_at: string; reconnect_deadline: string | null; observed_at: string | null; end_reason?: string | null; health: Health; scouts?: number } | null;
 };
-type Account = { has_password: boolean; reauthenticated: boolean };
+type Account = { username: string; has_password: boolean; reauthenticated: boolean };
 type Key = { server: string; key: string; whip?: { url: string; token: string } | null; srt?: string | null; disconnect_pending: boolean };
 
 export default function StreamStudio() {
@@ -175,6 +177,7 @@ export default function StreamStudio() {
         <label className="field narrow"><span>Language</span><select required value={form.language ?? defaultLanguage()} disabled={busy || !data.eligible} onChange={event => setForm({ ...form, language: event.target.value })}>
           {LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
         </select></label>
+        <TagsField key={form.revision} value={form.tags ?? []} disabled={busy || !data.eligible} onChange={tags => setForm({ ...form, tags })} />
         <label className="checkbox"><input type="checkbox" checked={!!form.mature} disabled={busy || !data.eligible || (form.mature_locked && form.mature)} onChange={event => setForm({ ...form, mature: event.target.checked })} /> <span><strong>Mature</strong>: violent or horror games, strong language or mature themes. Viewers under 18 can&apos;t watch, and others see a warning first. It doesn&apos;t permit anything the <Link href="/guidelines">Community Guidelines</Link> ban. It stays on for your next streams until you turn it off.</span></label>
         {ratedMature && form.mature && <p role="status">This game has a mature age rating (ESRB M or AO, or PEGI 18), so Mature is switched on. You can turn it off.</p>}
         {form.edited_by && <p className="muted small">Edited by @{form.edited_by}</p>}
@@ -217,6 +220,7 @@ export default function StreamStudio() {
       <p role="status"><strong>{plain}</strong>{broadcast?.state === "RECONNECTING" && broadcast.reconnect_deadline && <> — reconnect OBS before {new Date(broadcast.reconnect_deadline).toLocaleTimeString()} to continue this broadcast.</>}</p>
       {broadcast?.state !== "LIVE" && broadcast?.state !== "RECONNECTING" && data.last_broadcast && data.last_broadcast.not_counted > 0 && <p className="muted">Last stream: {data.last_broadcast.not_counted.toLocaleString()} {data.last_broadcast.not_counted === 1 ? "viewer was" : "viewers were"} not counted. Viewer counts only include people whose playback passes our checks; automated or suspicious traffic is left out and never counts against you.</p>}
       <p>Your stream starts when OBS connects. A dropped connection has 60 seconds to resume the same broadcast.</p>
+      {broadcast?.state === "LIVE" && account && <StudioPreview username={account.username} startedAt={broadcast.started_at} />}
       {staleSignal && <p role="status">Fresh media has not been confirmed. Check the OBS connection; the last measurements below may be out of date.</p>}
       {broadcast?.end_reason === "startup_timeout" && <p role="alert">Compatible media was not confirmed within 15 seconds. Check your OBS encoder settings and connection before trying again.</p>}
       {data.credential && !data.credential.revoked && <button type="button" className="quiet danger-text" disabled={busy} onClick={stop}>Stop stream and revoke key</button>}
@@ -243,7 +247,7 @@ export default function StreamStudio() {
 }
 
 type Editor = { username: string; display_name: string };
-/** Channel editors: up to 5 people who can change the title, category and language and switch Mature on. */
+/** Channel editors: up to 5 people who can change the title, category, language and tags and switch Mature on. */
 function Editors() {
   const [list, setList] = useState<Editor[] | null>(null);
   const [name, setName] = useState("");
@@ -258,7 +262,7 @@ function Editors() {
     const r = await send<{ editors: Editor[] }>(method, method === "POST" ? "/api/me/editors" : `/api/me/editors/${encodeURIComponent(username)}`, method === "POST" ? { username } : undefined);
     if (r.ok) { setList(r.data.editors); setName(""); } else setNote(r.error);
   }
-  return <Section title="Editors" intro="Editors can change your title, category and language from the watch page and switch the Mature label on. They can't see your stream key, start or stop the stream, see money or change settings. Appointing needs a recent sign-in.">
+  return <Section title="Editors" intro="Editors can change your title, category, language and tags from the watch page and switch the Mature label on. They can't see your stream key, start or stop the stream, see money or change settings. Appointing needs a recent sign-in.">
     {!list ? <p className="loading">{note || "Loading…"}</p> : <ul className="list">{list.length === 0 ? <li className="muted">No editors yet.</li> : list.map(ed => <li key={ed.username} className="row between"><span>{ed.display_name} <span className="muted">@{ed.username}</span></span><button type="button" className="small quiet" onClick={() => void change("DELETE", ed.username)}>Remove</button></li>)}</ul>}
     {list && list.length < 5 && <form className="row" onSubmit={e => { e.preventDefault(); void change("POST", name.trim()); }}>
       <label className="field"><span>Username</span><input value={name} maxLength={30} onChange={e => setName(e.target.value)} /></label>

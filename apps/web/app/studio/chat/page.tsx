@@ -10,6 +10,7 @@ type View = {
   role: string;
   settings: { slow_mode_seconds: number; block_links: boolean; banned_words: string[]; overlay_fade_seconds?: number; allow_signatures?: boolean; min_loyalty?: number; gifs?: string; min_account_days?: number };
   moderators: Chip[];
+  vips?: Chip[];
   restrictions: { user: Chip; kind: "timeout" | "ban"; until: string | null }[];
   log: { action: string; actor_role: string; actor: string | null; target: string | null; reason: string; created_at: string; detail?: Evidence }[];
   reviews: ({ id: string; action: "timeout" | "ban"; actor: string | null; target: string | null; created_at: string; theirs: boolean; shared?: boolean; channel_ban?: boolean } & Evidence)[];
@@ -40,6 +41,7 @@ export default function ChatStudio() {
   const [words, setWords] = useState("");
   const [state, setState] = useState<SaveState>({});
   const [modState, setModState] = useState<SaveState>({});
+  const [vipState, setVipState] = useState<SaveState>({});
   const [sweepState, setSweepState] = useState<SaveState>({});
   const [restrictState, setRestrictState] = useState<SaveState>({});
   const [sanction, setSanction] = useState<"timeout" | "ban">("timeout");
@@ -96,6 +98,19 @@ export default function ChatStudio() {
     setModState(result.ok ? { saved: "Moderator removed." } : result);
     if (result.ok) load();
   }
+  async function addVip(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const result = await send("POST", `${base}/vips`, { username: new FormData(form).get("username") });
+    setVipState(result.ok ? { saved: "VIP added." } : result);
+    if (result.ok) { form.reset(); load(); }
+  }
+  async function removeVip(name: string) {
+    if (!window.confirm(`Remove @${name} as a VIP?`)) return;
+    const result = await send("DELETE", `${base}/vips/${encodeURIComponent(name)}`);
+    setVipState(result.ok ? { saved: "VIP removed." } : result);
+    if (result.ok) load();
+  }
   async function lift(name: string, kind: string) {
     const result = await send("DELETE", `${base}/chat/restrictions/${encodeURIComponent(name)}/${kind}`, {});
     setRestrictState(result.ok ? { saved: kind === "ban" ? "Ban lifted." : "Timeout lifted." } : result);
@@ -137,15 +152,15 @@ export default function ChatStudio() {
       </li>)}</ul>
       <Status state={reviewState} />
     </Section>}
-    <Section title="Rules" intro="Slow mode and the link rule don't apply to you or your moderators. Banned words apply to everyone.">
+    <Section title="Rules" intro="Slow mode and the link rule don't apply to you, your moderators or your VIPs. Banned words apply to everyone.">
       <form onSubmit={saveRules} className="stack">
         <label className="field"><span>Slow mode (0 for off, or 3–120 seconds between messages)</span><input name="slow" type="number" min={0} max={120} defaultValue={s.slow_mode_seconds} /></label>
         <label className="row"><input name="links" type="checkbox" defaultChecked={s.block_links} /> Block links</label>
         <label className="row"><input name="signatures" type="checkbox" defaultChecked={s.allow_signatures ?? true} /> Show other channels&apos; signature emotes in my chat</label>
-        <label className="field narrow"><span>Who can chat (you and your moderators always can)</span><select name="loyalty" defaultValue={s.min_loyalty ?? 0}>
+        <label className="field narrow"><span>Who can chat (you, your moderators and VIPs always can)</span><select name="loyalty" defaultValue={s.min_loyalty ?? 0}>
           <option value={0}>Everyone</option><option value={1}>Regular and above (200 Engagement Valor earned here)</option><option value={2}>Devoted and above (1,000)</option><option value={3}>Veteran and above (5,000)</option><option value={4}>Legend only (20,000)</option>
         </select></label>
-        <label className="field narrow"><span>Account age to chat (you and your moderators always can)</span><select name="age" defaultValue={s.min_account_days ?? 0}>
+        <label className="field narrow"><span>Account age to chat (you, your moderators and VIPs always can)</span><select name="age" defaultValue={s.min_account_days ?? 0}>
           <option value={0}>Any age</option><option value={1}>At least 1 day old</option><option value={7}>At least 1 week old</option><option value={30}>At least 30 days old</option><option value={90}>At least 90 days old</option>
         </select></label>
         <label className="field narrow"><span>Who can send GIFs (slow mode and timeouts apply)</span><select name="gifs" defaultValue={s.gifs ?? "everyone"}>
@@ -180,6 +195,11 @@ export default function ChatStudio() {
       <ul className="list">{view.moderators.length === 0 ? <li className="muted">No moderators yet.</li> : view.moderators.map(m => <li key={m.username} className="row between"><UserChip user={m} />{view.role === "owner" && m.username && <button type="button" className="small quiet" onClick={() => dismiss(m.username!)}>Remove</button>}</li>)}</ul>
       {view.role === "owner" && <form onSubmit={appoint} className="row"><UsernameInput label="Add a moderator by username" required /><button type="submit" className="small">Add</button></form>}
       <Status state={modState} />
+    </Section>
+    <Section title="VIPs" intro="VIPs get a badge and skip slow mode, the link block, subscribers-only and followers-only chat, and the account-age and rank limits. Banned words and AutoMod still apply, and VIPs can't moderate. You and your moderators can add and remove them, up to 100.">
+      <ul className="list">{!view.vips?.length ? <li className="muted">No VIPs yet.</li> : view.vips.map(v => <li key={v.username} className="row between"><UserChip user={v} />{v.username && <button type="button" className="small quiet" onClick={() => removeVip(v.username!)}>Remove</button>}</li>)}</ul>
+      {view.role !== "staff" && <form onSubmit={addVip} className="row"><UsernameInput label="Add a VIP by username" required /><button type="submit" className="small">Add</button></form>}
+      <Status state={vipState} />
     </Section>
     <Section title="Timeouts and bans" intro="A ban stops someone chatting and watching here while signed in.">
       <ul className="list">{view.restrictions.length === 0 ? <li className="muted">Nobody is timed out or banned.</li> : view.restrictions.map(r => <li key={`${r.user.username}-${r.kind}`} className="row between">

@@ -81,6 +81,7 @@ a.council-tile:hover strong{color:#fff}
 .cards{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
 .cards li{display:flex;gap:12px;padding:16px}.cards small{display:block}
 .setup{display:grid;gap:8px;margin:0}.setup div{display:grid;grid-template-columns:180px 1fr;gap:4px 12px}.setup dt{color:var(--muted)}.setup dd{margin:0;grid-column:2}
+.studio-preview{display:grid;gap:8px;margin:12px 0}.studio-preview p{margin:0}.studio-preview-frame{position:relative;max-width:640px;aspect-ratio:16/9;border:1px solid var(--line);background:#000}.studio-preview-frame video{width:100%;height:100%;object-fit:contain;display:block}
 .tags{display:flex;flex-wrap:wrap;gap:8px;list-style:none;padding:0}.tags li{border:1px solid var(--line);padding:4px 12px}
 blockquote{border-left:2px solid var(--line);margin:12px 0;padding:2px 16px}cite{color:var(--ink-muted);font-size:12px}
 .markdown p{margin:0 0 12px}

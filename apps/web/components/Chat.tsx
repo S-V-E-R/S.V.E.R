@@ -8,7 +8,7 @@ import { ReportButton, TakeDownLink } from "./Report";
 import { PlayerCardButton } from "./UserChip";
 import { Crest } from "./FactionIdentity";
 import { GuildChatBadge } from "./Guilds";
-import { CREATOR_TIERS, type Chip } from "../lib/types";
+import { CREATOR_TIERS, subBadge, type Chip } from "../lib/types";
 import { EmoteImage, type ChannelEmote } from "./Emote";
 import { BanIcon, ClockIcon, TrashIcon } from "./shell/Icons";
 import { SignatureEmote } from "./SignatureEmote";
@@ -17,19 +17,12 @@ import { GifImage, GifPicker, type Gif, type GifAccess } from "./GifPicker";
 import "../styles/teams.css";
 
 type Reply = { id: string; username: string | null; body: string | null };
-/** `protected` and `moderator` are live (the stored `role` is from send time); `arrived` is stamped here for the overlay fade. */
-export type Message = { id: string; seq: number; author: Chip; body: string; created_at: string; role: "owner" | "moderator" | "staff" | null; mentions: string[]; reply: Reply | null; origin?: string | null; tribute?: number | null; sub?: { tier: number; months: number; channel?: string } | null; highlighted?: boolean; creator_tier?: number | null; skill?: string | null; loyalty?: number; outside?: Outside | null; gif?: Gif | null; supporter?: { tier: SupporterTier; months: number; founder: number | null } | null; protected?: boolean; moderator?: boolean; arrived?: number };
+/** `protected`, `moderator`, `editor` and `vip` are live (the stored `role` is from send time); `arrived` is stamped here for the overlay fade. */
+export type Message = { id: string; seq: number; author: Chip; body: string; created_at: string; role: "owner" | "moderator" | "staff" | null; mentions: string[]; reply: Reply | null; origin?: string | null; tribute?: number | null; sub?: { tier: number; months: number; channel?: string } | null; highlighted?: boolean; creator_tier?: number | null; skill?: string | null; loyalty?: number; outside?: Outside | null; gif?: Gif | null; supporter?: { tier: SupporterTier; months: number; founder: number | null } | null; protected?: boolean; moderator?: boolean; editor?: boolean; vip?: boolean; arrived?: number };
 /** A message from a linked platform (docs/LINKED_CHAT.md): always badged, never a S.V.E.R account. */
 // `channel`: in a co-stream's shared chat, the member channel the line came in on.
 type Outside = { platform: string; sender_id: string; name: string; login: string; role: string | null; url: string | null; channel?: string };
 const PLATFORM_NAMES: Record<string, string> = { twitch: "Twitch", youtube: "YouTube", kick: "Kick" };
-/** Subscriber badge milestones: 1, 3, 6, 9 and 12 months, then each further year (docs/SUPPORT.md). */
-export function subBadge(months: number) {
-  if (months >= 24) return `${Math.floor(months / 12)} years`;
-  if (months >= 12) return "1 year";
-  const step = [9, 6, 3].find(m => months >= m) ?? 1;
-  return `${step} ${step === 1 ? "month" : "months"}`;
-}
 /** `now`: the server's time, so backlog lines keep their real ages (the overlay fade never uses the PC clock). */
 type Snapshot = { now?: string; messages: Message[]; pinned: Message | null; emotes: ChannelEmote[]; followers_only_until?: string | null; subs_only?: boolean; allow_signatures?: boolean; gifs?: GifAccess; credit?: string | null };
 /** Another channel's signature emote, written username/Code (docs/CHANNEL_ADDITIONS.md "Signature emote"). */
@@ -158,31 +151,34 @@ export const MessageBody = memo(function MessageBody({ message, account, lookup 
 const ROLES = { owner: "Broadcaster", moderator: "Moderator", staff: "Staff" } as const;
 /** Crest, guild, faction-coloured name and badges. `host`: in a co-stream the other owners read
  *  "Co-streamer". `card`: the name opens the player card (off on the read-only overlay). */
-function Identity({ m, host, card = true }: { m: Message; host?: string; card?: boolean }) {
+function Identity({ m, host, channel, card = true }: { m: Message; host?: string; channel?: string; card?: boolean }) {
   const data = { faction: m.author.faction ?? undefined, style: m.author.name_style ?? undefined, supporter: m.supporter?.tier };
   return <>
     {m.author.faction && <Crest faction={m.author.faction} size={14} />}{" "}
     {m.author.guild && <GuildChatBadge guild={m.author.guild} />}
-    {card && m.author.username ? <PlayerCardButton username={m.author.username} className="chip-button faction-name chat-name" data={data} title={`${LOYALTY[m.loyalty ?? 0]} in this channel`}><strong>{m.author.display_name}</strong></PlayerCardButton>
+    {card && m.author.username ? <PlayerCardButton username={m.author.username} channel={channel} className="chip-button faction-name chat-name" data={data} title={`${LOYALTY[m.loyalty ?? 0]} in this channel`}><strong>{m.author.display_name}</strong></PlayerCardButton>
       : <strong className="faction-name chat-name" data-faction={data.faction} data-style={data.style} data-supporter={data.supporter}>{m.author.display_name}</strong>}
-    {m.creator_tier ? <a href="/help/creator-tiers" target="_blank" rel="noopener" className="badge tier-badge" title={`${CREATOR_TIERS[m.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[m.creator_tier]}</a> : null}
+    {m.creator_tier ? <a href="/help/creator-tiers" target="_blank" rel="noopener" className="badge tier-badge" title={`${CREATOR_TIERS[m.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[m.creator_tier]}<span className="sr-only"> creator tier</span></a> : null}
     {m.supporter && <SupporterBadge tier={m.supporter.tier} monthsSupported={m.supporter.months} />}
     {m.supporter?.founder ? <FounderMark number={m.supporter.founder} /> : null}
-    {m.sub && <span className="badge sub-badge" title={`Tier ${m.sub.tier} subscriber${m.sub.channel ? ` to ${m.sub.channel}` : ""}`}>{subBadge(m.sub.months)}{m.sub.channel && <span className="sr-only"> subscriber to {m.sub.channel}</span>}</span>}
+    {m.sub && <span className="badge sub-badge" title={`Tier ${m.sub.tier} subscriber${m.sub.channel ? ` to ${m.sub.channel}` : ""}`}><span className="sr-only">Tier {m.sub.tier} subscriber{m.sub.channel && ` to ${m.sub.channel}`}, </span>{subBadge(m.sub.months)}</span>}
     {m.origin && <span className="badge magnet-badge" title="Sent from MAGNet">MAGNet</span>}
     {m.role && <span className="badge">{m.role === "owner" && host && m.author.username?.toLowerCase() !== host.toLowerCase() ? "Co-streamer" : ROLES[m.role]}</span>}
+    {m.editor && <span className="badge" title="Can change this stream's title and category">Editor</span>}
+    {m.vip && <span className="badge" title="A VIP of this channel">VIP</span>}
   </>;
 }
 
 /** One S.V.E.R chat line, shared by channel chat and MAGNet chat. `tools` go before the time (quick
- *  moderation); `children` after the message (actions, report). */
-export function ChatLine({ m, account, lookup, host, tools, children }: { m: Message; account: string | null; lookup: EmoteLookup; host?: string; tools?: React.ReactNode; children?: React.ReactNode }) {
+ *  moderation); `children` after the message (actions, report). `channel`: the chat's channel, so
+ *  the player card shows the author's role there (left off in MAGNet, whose lines come from many). */
+export function ChatLine({ m, account, lookup, host, channel, tools, children }: { m: Message; account: string | null; lookup: EmoteLookup; host?: string; channel?: string; tools?: React.ReactNode; children?: React.ReactNode }) {
   return <li className={[m.tribute && "chat-tribute", m.highlighted && "chat-highlight"].filter(Boolean).join(" ") || undefined}>
     {m.tribute && <span className="badge tribute-badge">{m.tribute.toLocaleString()} Valor</span>}
     {m.skill && <span className="badge skill-badge">{m.skill}</span>}
     {tools}
     <span className="muted">{time(m.created_at)}</span>{" "}
-    <Identity m={m} host={host} />: <MessageBody message={m} account={account} lookup={lookup} />
+    <Identity m={m} host={host} channel={channel} />: <MessageBody message={m} account={account} lookup={lookup} />
     {children}
   </li>;
 }
@@ -488,6 +484,14 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
     else setError(result.status === 403 && result.error.includes("Confirm") ? "Confirm your sign-in method again on the Account page, then retry." : result.error);
     return result.ok;
   }
+  /** Owner and moderators: make someone a VIP or remove it (the same endpoints as Studio → Chat). */
+  async function setVip(name: string, on: boolean) {
+    const base = `/api/channels/${encodeURIComponent(username)}/vips`;
+    const result = on ? await send("POST", base, { username: name }) : await send("DELETE", `${base}/${encodeURIComponent(name)}`);
+    if (result.ok) setNotice(on ? `@${name} is now a VIP.` : `@${name} is no longer a VIP.`);
+    else setError(result.error);
+    return result.ok;
+  }
 
   async function outsideAction(m: Message, action: "hide" | "mute" | "mute-forever") {
     const o = m.outside;
@@ -520,13 +524,18 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
     if (/^\/help$/i.test(body) && !pinDraft) {
       const result = await send<{ commands: { name: string; access: string }[]; bot: string }>("GET", `/api/channels/${encodeURIComponent(username)}/commands`);
       const custom = result.ok && result.data.commands.length ? ` · ${result.data.bot}'s commands: ${result.data.commands.map(c => `!${c.name}${c.access === "everyone" ? "" : ` (${c.access})`}`).join(", ")}` : "";
-      setNotice(`Commands: !rally (rally your faction) · counters such as !deaths${role ? ` · moderators: /timeout name [minutes], /ban name, Timeout and Ban from a message's Actions${canPin ? ", !marker, +/- on counters" : ""}` : ""}${role === "owner" ? " · you: /raid name, /unraid, /mod name, /unmod name, /flag" : ""}${custom}`);
+      setNotice(`Commands: !rally (rally your faction) · counters such as !deaths${role ? ` · moderators: /timeout name [minutes], /ban name, Timeout and Ban from a message's Actions${canPin ? ", !marker, +/- on counters" : ""}` : ""}${role === "owner" || role === "moderator" ? " · /vip name, /unvip name" : ""}${role === "owner" ? " · you: /raid name, /unraid, /mod name, /unmod name, /flag" : ""}${custom}`);
       setDraft("");
       return;
     }
     const mod = /^\/(mod|unmod)\s+@?([A-Za-z0-9_]{3,25})$/i.exec(body);
     if (mod && role === "owner" && !squad && !pinDraft) {
       if (await setModerator(mod[2], mod[1].toLowerCase() === "mod")) setDraft("");
+      return;
+    }
+    const vip = /^\/(vip|unvip)\s+@?([A-Za-z0-9_]{3,25})$/i.exec(body);
+    if (vip && (role === "owner" || role === "moderator") && !squad && !pinDraft) {
+      if (await setVip(vip[2], vip[1].toLowerCase() === "vip")) setDraft("");
       return;
     }
     // Moderators (shared co-stream chat too): /timeout name [minutes] (10 by default), /ban name.
@@ -629,7 +638,7 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
           <button type="button" className="small quiet" onClick={() => outsideAction(m, "mute-forever")}>Mute here permanently</button>
         </div></details>}
         {account && role !== "owner" && <> <ReportButton target={{ target_type: "outside_message", target_id: m.id }} /></>}
-      </li> : <ChatLine key={m.id} m={m} account={account} lookup={shown} host={host} tools={canDelete(m) && <span className="chat-quick-mod">
+      </li> : <ChatLine key={m.id} m={m} account={account} lookup={shown} host={host} channel={username} tools={canDelete(m) && <span className="chat-quick-mod">
           <button type="button" className="chat-quick" onClick={() => moderate("delete", m, true)} aria-label={`Delete message from ${m.author.display_name}`} title="Delete"><TrashIcon /></button>
           {canSanction(m) && <>
             <button type="button" className="chat-quick" onClick={() => moderate("timeout", m, true)} aria-label={`Time out ${m.author.display_name} for 10 minutes`} title="Timeout 10 min"><ClockIcon /></button>
@@ -646,6 +655,7 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
           {canSanction(m) && <button type="button" className="small quiet" onClick={() => moderate("timeout", m)} aria-label={`Time out ${m.author.display_name}`}>Timeout</button>}
           {canSanction(m) && <button type="button" className="small quiet" onClick={() => moderate("ban", m)} aria-label={`Ban ${m.author.display_name}`}>Ban</button>}
           {role === "owner" && !squad && m.role !== "owner" && m.role !== "staff" && <button type="button" className="small quiet" onClick={() => setModerator(m.author.username!, !(m.moderator ?? m.role === "moderator"))}>{m.moderator ?? m.role === "moderator" ? "Unmod" : "Mod"}</button>}
+          {(role === "owner" || role === "moderator") && !squad && !isProtected(m) && !own(m) && <button type="button" className="small quiet" onClick={() => setVip(m.author.username!, !m.vip)}>{m.vip ? "Remove VIP" : "Make VIP"}</button>}
         </span>}
         </div></details>
       </ChatLine>)}

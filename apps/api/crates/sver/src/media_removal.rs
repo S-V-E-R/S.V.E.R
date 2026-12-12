@@ -4,12 +4,15 @@ use crate::security;
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 pub fn fingerprints(bytes: &[u8], image: &DynamicImage) -> Vec<String> {
-    let rgba = image.to_rgba8();
+    vec![hex(&Sha256::digest(bytes)), pixel_hash(&image.to_rgba8())]
+}
+/// The hash of an image's decoded pixels (also taken of every frame of an animated emote).
+pub fn pixel_hash(rgba: &image::RgbaImage) -> String {
     let mut pixels = Sha256::new();
     pixels.update(rgba.width().to_be_bytes());
     pixels.update(rgba.height().to_be_bytes());
     pixels.update(rgba.as_raw());
-    vec![hex(&Sha256::digest(bytes)), hex(&pixels.finalize())]
+    hex(&pixels.finalize())
 }
 
 /// Fingerprints for any stored object: the byte hash always, plus the pixel hash and video-frame
