@@ -13,12 +13,12 @@ Decided by Joe on October 21, 2026:
 - The same endpoints and session cookie as the website. The app keeps the cookies the API sets in the device secure store and sends them back. Writes and the chat socket send the site `Origin`; the API's origin check is browser CSRF protection, which a native app gains nothing from bypassing.
 - Live playback asks for `?transport=hls` and uses the native player (AVPlayer, ExoPlayer). WebRTC stays web-only.
 - The `/live/beat` heartbeat is sent only while media advances. Guests asked for Turnstile are told the view may not count; the app never invents a token.
-- Signup (it needs Turnstile), password recovery and account deletion open sver.tv. The stores require a way to start deletion from the app.
+- Signup (it needs Turnstile) and password recovery open sver.tv. Account deletion is in the app, as the stores require: the Account screen lists what deletion affects, asks for the password (and an authenticator or recovery code when two-factor is on), and schedules it. Logging in during the 14-day grace period offers Keep my account.
 - Go-live and existing push kinds reach the phone through Expo push, under the same switches as browser push (`docs/NOTIFICATIONS.md`).
 
 ## v1 screens
 
-1. **Log in**: password, then the authenticator or recovery code. Links to create an account, recover a password and delete the account.
+1. **Log in**: password, then the authenticator code, with a button to type a recovery code instead. Links to create an account and recover a password. Signed in, the same screen is the account: Alerts, Log out, Delete your account, and Keep my account while deletion is pending.
 2. **MAGNet**: the live rotation in API order, the featured stream, search, and recently live channels when nothing is on.
 3. **Watch**: player, title, category, viewers, mature warning, hosting, and chat (read for everyone, send when signed in). Below the player: the SVER Plays controller on Plays channels, and CrowdSync (`docs/CROWDSYNC.md`): the channel's board, polls, predictions, counters, Faction Rally and Surge, with board effects over the video timed to this phone's distance from live. Board presses and predictions spend earned Engagement Valor only. **Skills are not offered in the app**: they spend Purchased Valor, which the stores treat as an in-app purchase. Chat shows a Skill when someone plays one from the website, and the same badges as the website (sub, supporter, Founder, guild, creator tier, MAGNet, tribute, linked Twitch/YouTube/Kick and bot lines), reply quotes, the pinned message and the shield-mode and subscriber-only notices. During a merged co-stream the app follows the shared chat as it starts and ends. Chat reconnects on its own and polls only while the socket is down and the app is in front. Owner and moderator tools (starting polls, resolving, counters, panic) stay on the website.
 4. **Alerts**: the go-live push switch and this phone's registration.

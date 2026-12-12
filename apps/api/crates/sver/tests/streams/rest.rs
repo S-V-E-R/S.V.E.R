@@ -82,6 +82,13 @@ async fn check(e: &Env) -> i16 {
 fn last_call(e: &Env) -> (String, String) {
     e.fake.lock().unwrap().stripe.last().unwrap().clone()
 }
+async fn mail_jobs_for(e: &Env, user: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM mail_jobs WHERE user_id=$1")
+        .bind(user)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+}
 
 pub async fn exercise(e: &Env) {
     let owner = creator(e, "rt-owner", "RtOwner").await;
@@ -654,4 +661,105 @@ pub async fn exercise(e: &Env) {
     .await
     .unwrap();
     assert_eq!(unbalanced, 0);
+    // ---- Earnings are paid in full before a deleted account is erased ----
+    // $100.00 earned each. rt-gone has taken its whole 75% as Early Pay today, so Early Pay has
+    // nothing more for it; the final payout still sends the other $25.00.
+    for (who, name) in [
+        ("rt-gone", "RtGone"),
+        ("rt-stuck", "RtStuck"),
+        ("rt-hold", "RtHold"),
+    ] {
+        creator(e, who, name).await;
+        sqlx::query("INSERT INTO ledger_transactions(id,kind,reference) VALUES('fund-'||$1,'test','fund-'||$1)")
+            .bind(who)
+            .execute(&e.app.db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO ledger_entries(transaction_id,account,unit,amount) VALUES('fund-'||$1,'usd:earnings:'||$1,'usd',100000),('fund-'||$1,'usd:stripe','usd',-100000)")
+            .bind(who)
+            .execute(&e.app.db)
+            .await
+            .unwrap();
+    }
+    e.sql("INSERT INTO payout_runs(id,user_id,kind,amount_cents,status,completed_at) VALUES('rt-gone-early','rt-gone','early_standard',7500,'paid',now())")
+        .await;
+    e.sql("INSERT INTO ledger_transactions(id,kind,reference) VALUES('early-rt-gone','payout','early-rt-gone')")
+        .await;
+    e.sql("INSERT INTO ledger_entries(transaction_id,account,unit,amount) VALUES('early-rt-gone','usd:earnings:rt-gone','usd',-75000),('early-rt-gone','usd:paid_out','usd',75000)")
+        .await;
+    e.sql("UPDATE users SET deleted_at=now()-interval '15 days' WHERE id='rt-gone'")
+        .await;
+    let settle = |who: &'static str| sver::payouts::settle_before_erasure(&e.app, who);
+    let sent = || e.fake.lock().unwrap().transfers.len();
+    let before = sent();
+    assert!(settle("rt-gone").await.unwrap(), "nothing more is owed");
+    let (run, cents, status): (String, i64, String) = sqlx::query_as(
+        "SELECT id,amount_cents,status FROM payout_runs WHERE user_id='rt-gone' AND kind='final'",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!((cents, status.as_str()), (2500, "paid"));
+    assert_eq!(transfers_for(run.as_str()), 1, "one final transfer");
+    for pair in ["amount=2500", "destination=acct_rt-gone"] {
+        assert!(last_call(e).1.split('&').any(|p| p == pair), "{pair}");
+    }
+    assert_eq!(earnings(e, "rt-gone").await, 0, "every cent is paid");
+    assert!(settle("rt-gone").await.unwrap(), "still nothing owed");
+    assert_eq!(sent(), before + 1, "and nothing more is sent");
+    // Payouts are off on rt-stuck's Express account: nothing is sent, and one notice is queued,
+    // not one per pass. Once payouts work again, the creator is paid.
+    e.sql("UPDATE payout_accounts SET payouts_enabled=false WHERE user_id='rt-stuck'")
+        .await;
+    let mails = mail_jobs_for(e, "rt-stuck").await;
+    assert!(!settle("rt-stuck").await.unwrap(), "still owed");
+    assert_eq!(mail_jobs_for(e, "rt-stuck").await, mails + 1);
+    assert!(!settle("rt-stuck").await.unwrap(), "still owed");
+    assert_eq!(mail_jobs_for(e, "rt-stuck").await, mails + 1);
+    assert_eq!(sent(), before + 1, "no transfer while payouts are off");
+    e.sql("UPDATE payout_accounts SET payouts_enabled=true WHERE user_id='rt-stuck'")
+        .await;
+    assert!(settle("rt-stuck").await.unwrap(), "paid in full");
+    assert_eq!(sent(), before + 2);
+    for pair in ["amount=10000", "destination=acct_rt-stuck"] {
+        assert!(last_call(e).1.split('&').any(|p| p == pair), "{pair}");
+    }
+    assert_eq!(earnings(e, "rt-stuck").await, 0);
+    // An integrity hold: nothing is sent and nobody is mailed, until staff lift it. The case is
+    // rt-held's from the hold section above, held again in rt-hold's name and then given back.
+    let cases = sqlx::query(
+        "UPDATE integrity_cases SET owner_id='rt-hold',hold_payouts=true WHERE owner_id='rt-held'",
+    )
+    .execute(&e.app.db)
+    .await
+    .unwrap()
+    .rows_affected();
+    assert!(cases > 0, "rt-held's case from the hold section");
+    let mails = mail_jobs_for(e, "rt-hold").await;
+    assert!(!settle("rt-hold").await.unwrap(), "held");
+    assert_eq!(sent(), before + 2, "no transfer under a hold");
+    assert_eq!(mail_jobs_for(e, "rt-hold").await, mails, "no notice");
+    e.sql(
+        "UPDATE integrity_cases SET owner_id='rt-held',hold_payouts=false WHERE owner_id='rt-hold'",
+    )
+    .await;
+    assert!(settle("rt-hold").await.unwrap(), "the hold is lifted");
+    assert_eq!(sent(), before + 3);
+    assert_eq!(earnings(e, "rt-hold").await, 0);
+    // Nothing owed: the erasure can go ahead.
+    creator(e, "rt-zero", "RtZero").await;
+    assert!(settle("rt-zero").await.unwrap(), "nothing owed");
+    assert_eq!(sent(), before + 3, "three final payouts in all");
+    // Later suites see no deleted creator, no queued notice and no payout runs from
+    // here: open data counts the creators paid each month. The ledger rows stay; they balance.
+    e.sql("UPDATE users SET deleted_at=NULL WHERE id='rt-gone'")
+        .await;
+    sqlx::query("DELETE FROM payout_runs WHERE user_id IN ('rt-gone','rt-stuck','rt-hold')")
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM mail_jobs WHERE user_id='rt-stuck'")
+        .execute(&e.app.db)
+        .await
+        .unwrap();
 }

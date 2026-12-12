@@ -5,14 +5,14 @@ import type { PeoplePage } from "../../components/People";
 import { SectionHead, StreamGrid } from "../../components/home/Shelves";
 import type { LiveCard } from "../../components/home/types";
 import { apiGet } from "../../lib/server-api";
-import { currentAccount } from "../session";
+import { currentAccount, loginPath } from "../session";
 import "../../styles/profiles.css";
 import "../../styles/home.css";
 
 export const metadata = { title: "Following | S.V.E.R", robots: { index: false, follow: false } };
 export default async function Following({ searchParams }: { searchParams: Promise<{ cursor?: string }> }) {
   const account = await currentAccount();
-  if (!account) redirect("/login");
+  if (!account) redirect(await loginPath());
   const cursor = (await searchParams).cursor;
   // Live channels first as stream cards, then everyone (docs/DESIGN.md "Following"); later pages are the list only.
   const [people, home] = await Promise.all([

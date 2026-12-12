@@ -1,5 +1,6 @@
 //! Durable Beacon jobs: one PROCESS job per Beacon (probe, Take It Down check, the one re-encode,
-//! watermark, metadata strip, thumbnail) and one DELETE job that removes every stored copy.
+//! watermark, metadata strip, thumbnail), an EXPORT job when the creator asks for a captioned
+//! vertical copy, and one DELETE job that removes every stored copy.
 use super::*;
 use crate::media::frames;
 use sha2::{Digest, Sha256};
@@ -44,6 +45,7 @@ pub async fn run_one(app: &App) -> Res<bool> {
         let work = async {
             match job.kind.as_str() {
                 "PROCESS" => process(app, &job, &token).await.map(|_| true),
+                "EXPORT" => export(app, &job, &token).await.map(|_| true),
                 "DELETE" => remove(app, &job, &token).await.map_err(Stop::Retry),
                 _ => Err(Stop::Retry(Fail::internal())),
             }
@@ -78,7 +80,7 @@ pub async fn run_one(app: &App) -> Res<bool> {
         }
         Err(Stop::Failed(reason)) => fail(app, &job, &token, reason).await?,
         Err(Stop::Retry(error)) => {
-            if job.kind == "PROCESS" && job.attempts >= MAX_ATTEMPTS {
+            if job.kind != "DELETE" && job.attempts >= MAX_ATTEMPTS {
                 fail(
                     app,
                     &job,
@@ -106,7 +108,14 @@ async fn fail(app: &App, job: &Job, token: &str, reason: &str) -> Res<()> {
         .execute(&mut *tx)
         .await?
         .rows_affected();
-    if owned == 1 {
+    if owned == 1 && job.kind == "EXPORT" {
+        // A failed export leaves the Beacon as it was; the creator sees why and can ask again.
+        sqlx::query("UPDATE beacons SET export_failure=$2 WHERE id=$1")
+            .bind(&job.beacon_id)
+            .bind(reason)
+            .execute(&mut *tx)
+            .await?;
+    } else if owned == 1 {
         // A failed Beacon gives its daily slot back; the creator sees why and can retry.
         sqlx::query("UPDATE beacons SET status='FAILED',failure=$2,quota=false,revision=revision+1 WHERE id=$1 AND status='PROCESSING'")
             .bind(&job.beacon_id)
@@ -325,9 +334,10 @@ fn encode(args: &mut Vec<String>, label: &str, crf: &str, audio: bool, out: &Pat
     }
     args.push(out.to_string_lossy().into_owned());
 }
-async fn run(args: &[String], seconds: u64) -> Result<(), Stop> {
+async fn run(args: &[String], seconds: u64, dir: &Path) -> Result<(), Stop> {
     let mut child = Command::new("ffmpeg")
         .args(args)
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -550,7 +560,7 @@ async fn process(app: &App, job: &Job, token: &str) -> Result<(), Stop> {
     encode(&mut args, "[hd]", "21", audio, &hd);
     encode(&mut args, "[sd]", "23", audio, &sd);
     encode(&mut args, "[clean]", "20", audio, &clean);
-    run(&args, 900).await?;
+    run(&args, 900, &scratch.0).await?;
     let at = format!("{:.3}", (duration as f64 / 2000.0).min(1.0));
     let thumb_args: Vec<String> = [
         "-hide_banner",
@@ -577,7 +587,7 @@ async fn process(app: &App, job: &Job, token: &str) -> Result<(), Stop> {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    run(&thumb_args, 120).await?;
+    run(&thumb_args, 120, &scratch.0).await?;
     let mut hashes = vec![source_hash];
     for path in [&hd, &sd, &clean] {
         hashes.push(sha256_file(path)?);
@@ -642,6 +652,124 @@ async fn process(app: &App, job: &Job, token: &str) -> Result<(), Stop> {
     {
         sqlx::query("UPDATE beacon_objects SET deleted_at=now() WHERE key=$1")
             .bind(upload)
+            .execute(&app.db)
+            .await?;
+    }
+    Ok(())
+}
+
+/// A captioned, watermarked vertical copy for the creator (docs/BEACONS.md "Export for TikTok,
+/// Shorts and Reels"), re-encoded from the clean copy. It replaces the previous export.
+async fn export(app: &App, job: &Job, token: &str) -> Result<(), Stop> {
+    let beacon = load(&mut *app.db.acquire().await?, &job.beacon_id).await?;
+    let Some(clean_key) = beacon
+        .clean_key
+        .clone()
+        .filter(|_| matches!(beacon.status.as_str(), "READY" | "PUBLISHED"))
+    else {
+        return Ok(());
+    };
+    let owner = beacon
+        .owner_id
+        .as_deref()
+        .ok_or(Stop::Failed("This channel is unavailable."))?;
+    let channel = profiles::channel_user_by_id(&mut *app.db.acquire().await?, owner)
+        .await?
+        .filter(|c| c.eligible)
+        .ok_or(Stop::Failed("This channel is unavailable."))?;
+    // The caption was checked when it was requested; checking again keeps the job honest.
+    let lines = super::export::caption_lines(job.input["caption"].as_str().unwrap_or(""))
+        .map_err(|_| Stop::Failed("That caption can't be drawn. Try another."))?;
+    let dir = std::env::temp_dir().join(format!("sver-beacon-export-{}-{token}", beacon.id));
+    std::fs::create_dir_all(&dir).map_err(|_| Fail::internal())?;
+    let scratch = Scratch(dir);
+    let source = scratch.0.join("clean.mp4");
+    fetch(app, &clean_key, &source).await?;
+    for (n, line) in lines.iter().enumerate() {
+        std::fs::write(scratch.0.join(format!("caption-{n}.txt")), line)
+            .map_err(|_| Fail::internal())?;
+    }
+    let duration = beacon.duration_ms.clamp(1, MAX_MS);
+    let tuning = &app.config.beacons.tuning;
+    let steps = watermark::plan(
+        beacon.seed,
+        duration,
+        tuning.watermark_min_ms,
+        tuning.watermark_max_ms,
+    );
+    let font = &app.config.beacons.font_file;
+    let mut filters = vec![watermark::filter(&channel.username, font, &steps)];
+    filters.extend(super::export::caption_filters(font, lines.len()));
+    let out = scratch.0.join("export.mp4");
+    let audio = has_audio(&source).await;
+    let mut args: Vec<String> = [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-y",
+        "-i",
+        "clean.mp4",
+        "-filter_complex",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    args.push(format!(
+        "[0:V:0]setsar=1,format=yuv420p,{}[out]",
+        filters.join(",")
+    ));
+    encode(&mut args, "[out]", "20", audio, &out);
+    run(&args, 600, &scratch.0).await?;
+    let hash = sha256_file(&out)?;
+    let key = format!("beacons/{}/{token}-export.mp4", beacon.id);
+    store(app, &beacon.id, &key, &out, "video/mp4").await?;
+    drop(scratch);
+    let mut tx = app.db.begin().await?;
+    let current: Option<(String, Option<String>)> =
+        sqlx::query_as("SELECT status,export_key FROM beacons WHERE id=$1 FOR UPDATE")
+            .bind(&beacon.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    fence(&mut tx, job, token).await?;
+    let Some((status, previous)) = current else {
+        return Ok(());
+    };
+    if !matches!(status.as_str(), "READY" | "PUBLISHED") {
+        // Removed or being deleted meanwhile: the new file is left for the delete job.
+        tx.commit().await?;
+        return Ok(());
+    }
+    // The export's hash joins the others, so a legal removal blocks this copy too.
+    sqlx::query("UPDATE beacons SET export_key=$2,export_caption=$3,export_failure=NULL,hashes=array_append(hashes,$4) WHERE id=$1")
+        .bind(&beacon.id)
+        .bind(&key)
+        .bind(lines.join(" "))
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE beacon_objects SET ready=true WHERE key=$1")
+        .bind(&key)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(previous) = &previous {
+        sqlx::query("UPDATE beacon_objects SET ready=false WHERE key=$1")
+            .bind(previous)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    if let Some(previous) = previous
+        && app
+            .config
+            .videos
+            .storage
+            .delete(&app.http, &previous)
+            .await
+            .is_ok()
+    {
+        sqlx::query("UPDATE beacon_objects SET deleted_at=now() WHERE key=$1")
+            .bind(previous)
             .execute(&app.db)
             .await?;
     }
@@ -754,7 +882,7 @@ async fn remove(app: &App, job: &Job, token: &str) -> Res<bool> {
         .await?;
     }
     frames::forget(&mut tx, &source).await?;
-    sqlx::query("UPDATE beacons SET status='DELETED',hidden=true,mp4_key=NULL,mp4_small_key=NULL,clean_key=NULL,thumbnail_key=NULL,upload_key=NULL,crop=NULL,revision=revision+1 WHERE id=$1")
+    sqlx::query("UPDATE beacons SET status='DELETED',hidden=true,mp4_key=NULL,mp4_small_key=NULL,clean_key=NULL,thumbnail_key=NULL,upload_key=NULL,export_key=NULL,export_caption=NULL,export_failure=NULL,crop=NULL,revision=revision+1 WHERE id=$1")
         .bind(&job.beacon_id)
         .execute(&mut *tx)
         .await?;
