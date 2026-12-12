@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Image, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type DimensionValue, type TextInputProps, type ViewStyle } from "react-native";
+import { Image, Linking, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View, type DimensionValue, type TextInputProps, type ViewStyle } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "./auth";
@@ -162,6 +162,15 @@ export function Field({ label, ...props }: { label: string } & TextInputProps) {
         style={[styles.input, { borderColor: line(colors.accent) }]}
       />
     </View>
+  );
+}
+
+/** Small dim link to a website page, styled like the website's Take It Down links (docs/DESIGN.md "Take It Down"). */
+export function TextLink({ label, url }: { label: string; url: string }) {
+  return (
+    <Pressable accessibilityRole="link" onPress={() => { void Linking.openURL(url); }} style={({ pressed }) => [styles.link, pressed && styles.pressed]}>
+      <Text style={styles.linkText}>{label}</Text>
+    </Pressable>
   );
 }
 
@@ -344,6 +353,8 @@ const styles = StyleSheet.create({
   buttonText: { fontFamily: font.display, fontSize: 15, letterSpacing: 1.5 },
   pressed: { opacity: 0.85 },
   disabled: { opacity: 0.5 },
+  link: { minHeight: 44, justifyContent: "center", alignSelf: "flex-start" },
+  linkText: { color: inkDim, fontFamily: font.body, fontSize: 13, lineHeight: 17, textDecorationLine: "underline" },
   field: { gap: space.s },
   label: { fontFamily: font.label, color: inkDim, letterSpacing: 1.4, textTransform: "uppercase", fontSize: 13 },
   input: { minHeight: 44, borderWidth: 1, color: ink, backgroundColor: fill, paddingHorizontal: space.m, fontFamily: font.body, fontSize: 16 },

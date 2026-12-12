@@ -5,7 +5,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { send } from "./api";
 import { useAuth } from "./auth";
 import { line, scrim, space } from "./theme";
-import { Button, Notice, Panel, bg, ink, inkMuted, type } from "./ui";
+import { Button, Notice, Panel, TextLink, bg, ink, inkMuted, type } from "./ui";
+import { takeItDownUrl } from "./urls";
 
 /** The website's report reasons (apps/web/lib/types.ts), checked again by the API (safety.rs REASONS). */
 export const REASONS: [string, string][] = [
@@ -19,7 +20,8 @@ export type SafetyTarget = { type: "chat_message" | "outside_message" | "beacon"
 
 /**
  * Report and block, required by both app stores for chat and videos. Reports go to the same staff
- * queue as the website's; blocking hides the person everywhere on S.V.E.R.
+ * queue as the website's; blocking hides the person everywhere on S.V.E.R. "Report an intimate image"
+ * opens the Take It Down form with this item filled in; it needs no account, so it shows signed out too.
  */
 export function SafetySheet({ target, onClose, onBlocked }: { target: SafetyTarget | null; onClose: () => void; onBlocked?: (username: string) => void }) {
   const { account, colors } = useAuth();
@@ -63,6 +65,7 @@ export function SafetySheet({ target, onClose, onBlocked }: { target: SafetyTarg
         <Panel style={{ ...styles.sheet, paddingBottom: insets.bottom + space.m }}>
           <ScrollView contentContainerStyle={{ gap: space.m }}>
             <Text style={[type.display, { color: colors.accentLight }]} accessibilityRole="header">{target ? `Report ${target.label}` : ""}</Text>
+            {target && !done ? <TextLink label="Report an intimate image" url={takeItDownUrl(target)} /> : null}
             {!account ? (
               <>
                 <Text style={styles.body}>Log in to report or block.</Text>
