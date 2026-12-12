@@ -78,7 +78,7 @@ The specs hold the detail. Every change keeps these:
 | Backend | Rust, Axum, Tokio, SQLx: one crate, with the Discord bot and all background work inside it |
 | Database | PostgreSQL 18, the source of truth for everything, money included |
 | Jobs | Per-feature Postgres job tables claimed with `FOR UPDATE SKIP LOCKED` by loops in the API (`jobs::tick`). No broker, no separate worker |
-| Media | SRS: RTMP, WHIP and SRT ingest; WebRTC for small audiences, HLS through Bunny above the measured limit. Transmux only, except Beacons and advertiser videos |
+| Media | SRS: RTMP, WHIP and SRT ingest; WebRTC for small audiences, HLS through Bunny above the measured limit. Transmux only, except Beacons, advertiser videos and the viewer's 480p option (Joe, December 12, 2026) |
 | Payments | Stripe Checkout and Connect payouts with signed webhooks. Card data never reaches S.V.E.R |
 | Messaging | Resend email, Web Push with our own VAPID keys, Expo push |
 | Storage and edge | S3-compatible storage (Cloudflare R2), Bunny CDN for video, Cloudflare for DNS, WAF, DDoS and Turnstile |

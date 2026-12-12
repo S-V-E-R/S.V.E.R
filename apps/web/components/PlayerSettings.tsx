@@ -25,8 +25,9 @@ function measure(video: HTMLVideoElement | null, transport: Transport) {
 /**
  * Player settings: "Stats for nerds" over the video, and a one-tap "Report playback problem" with
  * fixed choices, sent with what the player measured so staff can tell encoder from delivery.
+ * `low` is the 480p option, present while the stream offers it.
  */
-export function PlayerSettings({ username, broadcast, video, transport, browserId }: { username: string; broadcast: string; video: RefObject<HTMLVideoElement | null>; transport: Transport; browserId: () => string }) {
+export function PlayerSettings({ username, broadcast, video, transport, browserId, low }: { username: string; broadcast: string; video: RefObject<HTMLVideoElement | null>; transport: Transport; browserId: () => string; low?: { on: boolean; set: (on: boolean) => void } }) {
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const [stats, setStats] = useState(false);
@@ -53,6 +54,7 @@ export function PlayerSettings({ username, broadcast, video, transport, browserI
     <span className="menu player-menu" onKeyDown={e => { if (e.key === "Escape" && open) { setOpen(false); toggle.current?.focus(); } }}>
       <button ref={toggle} type="button" className="small quiet" aria-expanded={open} onClick={() => setOpen(!open)}>Settings <span aria-hidden="true">▾</span></button>
       {open && <span className="menu-list panel">
+        {low && <button type="button" aria-pressed={low.on} className="link-button" onClick={() => { low.set(!low.on); setOpen(false); }} title="Uses less data on a slow connection">{low.on ? "Back to source quality" : "Play at 480p"}</button>}
         <button type="button" aria-pressed={stats} className="link-button" onClick={() => { setStats(!stats); setOpen(false); }}>Stats for nerds</button>
         <button type="button" className="link-button" onClick={() => { setReporting(true); setMessage(""); setOpen(false); }}>Report playback problem</button>
       </span>}

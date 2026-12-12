@@ -3,7 +3,8 @@ import type { ExpoConfig } from "expo/config";
 
 const api = process.env.EXPO_PUBLIC_API_URL ?? "https://sver.tv";
 const cleartext = api.startsWith("http://");
-// CI sets the run number so each test APK installs over the last one.
+// CI sets the run number so each test APK installs over the last one. Store builds ignore it: eas.json
+// keeps their build numbers on EAS ("appVersionSource": "remote") and raises them on every build.
 const build = Number(process.env.SVER_BUILD_NUMBER) || 1;
 
 const config: ExpoConfig = {
@@ -22,6 +23,9 @@ const config: ExpoConfig = {
     requireFullScreen: true,
     bundleIdentifier: "tv.sver.app",
     buildNumber: String(build),
+    // Only HTTPS through the system's own libraries, which is exempt from export reporting; this
+    // answers App Store Connect's encryption question for every build.
+    config: { usesNonExemptEncryption: false },
     infoPlist: cleartext
       ? { NSAppTransportSecurity: { NSAllowsArbitraryLoads: true } }
       : { NSAppTransportSecurity: { NSAllowsArbitraryLoads: false } },

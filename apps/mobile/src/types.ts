@@ -91,7 +91,13 @@ export type SearchChannel = ChannelChip;
 
 export type SearchResult = { query: string; channels: SearchChannel[]; categories: { id: string; name: string; genre: string }[] };
 
-export type Playback = { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls" };
+export type Playback = {
+  webrtc: string | null;
+  hls: string | null;
+  preferred: "webrtc" | "hls";
+  /** The 480p option, present while the stream offers it (docs/LIVE_STREAMS.md). */
+  low?: { webrtc: string | null; hls: string | null } | null;
+};
 
 export type Live =
   | { live: false; hosting?: { username: string; display_name: string } }
@@ -133,6 +139,8 @@ export type ChatMessage = {
   editor?: boolean;
   /** Live: the author is one of this channel's VIPs now (the VIP badge). */
   vip?: boolean;
+  /** Live: the author is the owner, a moderator or staff, so nobody times them out or bans them (chat.rs). */
+  protected?: boolean;
   /** A Skill's name when the message played one. */
   skill?: string | null;
   mentions?: string[];

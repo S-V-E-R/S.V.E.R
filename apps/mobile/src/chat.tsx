@@ -8,6 +8,8 @@ import { useAuth } from "./auth";
 import { factionColor } from "./brand";
 import { CREATOR_TIERS, PLATFORM_NAMES, SUPPORTER_TIERS, mentions, merge, outsideRole, retryDelay, subBadge } from "./chat-rules";
 import { cookieHeader } from "./cookies";
+import { canDelete, chatRules, lostRole, modRole, type ChatRules, type ModRole } from "./mod-rules";
+import { ChatModes, MessageActions } from "./mod-tools";
 import { SendIcon } from "./icons";
 import { SafetySheet, type SafetyTarget } from "./safety";
 import { loadJar, newId } from "./session";
@@ -55,6 +57,12 @@ export function Chat({ username, squad, host, onRoomGone, active, onUnread, read
   const [reporting, setReporting] = useState<SafetyTarget | null>(null);
   // Hidden at once after a block; the server leaves them out of history and the socket from then on.
   const [blocked, setBlocked] = useState<Set<string>>(new Set());
+  // Owner, moderator or staff of this channel (the moderation view answers 403 to anyone else). Not in a
+  // co-stream's shared chat, whose restrictions stay on the website.
+  const [role, setRole] = useState<ModRole | null>(null);
+  const [rules, setRules] = useState<ChatRules | null>(null);
+  const [moderating, setModerating] = useState<ChatMessage | null>(null);
+  const [modes, setModes] = useState(false);
   const [unseen, setUnseen] = useState(0);
   const list = useRef<FlatList<ChatMessage>>(null);
   const away = useRef(false);
@@ -223,12 +231,40 @@ export function Chat({ username, squad, host, onRoomGone, active, onUnread, read
     };
   }, [pull, apply, username, squad, room, account?.id, onRoomGone]);
 
+  // Each lookup bumps this, so an answer for an earlier account, channel or squad is dropped.
+  const roleLookup = useRef(0);
+  const loadRole = useCallback(async () => {
+    const lookup = ++roleLookup.current;
+    if (!account || squad) {
+      setRole(null);
+      return;
+    }
+    const result = await send<{ role?: unknown; settings?: unknown; followers_only_until?: unknown }>("GET", `${path}/moderation`);
+    if (lookup !== roleLookup.current) return;
+    if (!result.ok) {
+      // A timeout or server error keeps the tools; only a refusal takes them away.
+      if (lostRole(result.status)) setRole(null);
+      return;
+    }
+    setRole(modRole(result.data.role));
+    setRules(chatRules(result.data.settings));
+    setFollowersOnly(typeof result.data.followers_only_until === "string" ? result.data.followers_only_until : null);
+  }, [account, squad, path]);
+
+  useEffect(() => {
+    // The role arrives after the request, as the history does.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void loadRole();
+  }, [loadRole]);
+
   // Newest first for the inverted list.
   const shown = useMemo(() => messages.filter(message => !message.author.username || !blocked.has(message.author.username)).reverse(), [messages, blocked]);
   const report = useCallback((target: SafetyTarget) => setReporting(target), []);
   const me = account?.username;
   const coHost = squad ? host ?? null : null;
-  const renderItem = useCallback(({ item }: ListRenderItemInfo<ChatMessage>) => <Row message={item} host={coHost} me={me} onReport={report} />, [coHost, me, report]);
+  const renderItem = useCallback(({ item }: ListRenderItemInfo<ChatMessage>) => <Row message={item} host={coHost} me={me} role={role} onReport={report} onModerate={setModerating} />, [coHost, me, role, report]);
+  // From the moderation sheet, someone else's line can still be reported (or its author blocked).
+  const moderatingTarget = moderating && moderating.author.username !== me ? reportTarget(moderating) : null;
   const border = line(colors.accent);
 
   return (
@@ -273,11 +309,21 @@ export function Chat({ username, squad, host, onRoomGone, active, onUnread, read
           </View>
         ) : null}
       </View>
+      <MessageActions message={moderating} role={role} channel={username} path={path} onClose={() => setModerating(null)}
+        onDeleted={id => setMessages(current => current.filter(message => message.id !== id))}
+        onReport={moderatingTarget ? () => setReporting(moderatingTarget) : undefined} />
+      <ChatModes visible={modes} path={path} followersOnly={followersOnly} subsOnly={subsOnly} rules={rules} onClose={() => setModes(false)}
+        onChanged={change => {
+          if (change.followersOnly !== undefined) setFollowersOnly(change.followersOnly);
+          if (change.subsOnly !== undefined) setSubsOnly(change.subsOnly);
+          if (change.rules) setRules(change.rules);
+        }} />
       <SafetySheet target={reporting} onClose={() => setReporting(null)} onBlocked={name => setBlocked(current => new Set(current).add(name))} />
       {readOnly ? null : (
         <View style={[styles.composer, { borderTopColor: border, paddingBottom: insets.bottom + space.s }]}>
           {followersOnly ? <Text style={type.small}>Shield mode until {time(followersOnly)}: only followers of at least 10 minutes with accounts 7+ days old can chat, links are off and slow mode is on.</Text> : null}
           {subsOnly ? <Text style={type.small}>Subscriber-only chat</Text> : null}
+          {role ? <View style={styles.tools}><Button compact tone="quiet" label="Chat modes" onPress={() => { void loadRole(); setModes(true); }} /></View> : null}
           {account ? (
             <Composer username={username} path={path} border={border} onRoomGone={onRoomGone} onSent={(failure, sent) => {
               setError(failure);
@@ -428,8 +474,20 @@ function badges(message: ChatMessage, host: string | null): Badge[] {
   return list.filter((badge): badge is Badge => badge !== null);
 }
 
-/** One dense row: badges, the name in the author's faction color, then the message. Press and hold to report (and block a S.V.E.R account). */
-const Row = memo(function Row({ message, host, me, onReport }: { message: ChatMessage; host: string | null; me?: string; onReport: (target: SafetyTarget) => void }) {
+/** What reporting a line targets; the channel's bot isn't reportable (linked_chat.rs report_target), other platforms' lines are. */
+function reportTarget(message: ChatMessage): SafetyTarget | null {
+  const outside = message.outside;
+  if (outside?.platform === "bot") return null;
+  return outside
+    ? { type: "outside_message", id: message.id, label: "message", username: null, displayName: outside.name }
+    : { type: "chat_message", id: message.id, label: "message", username: message.author.username, displayName: message.author.display_name };
+}
+
+/**
+ * One dense row: badges, the name in the author's faction color, then the message. Press and hold to report
+ * (and block a S.V.E.R account), or, for the channel's owner, moderators and staff, to moderate it.
+ */
+const Row = memo(function Row({ message, host, me, role, onReport, onModerate }: { message: ChatMessage; host: string | null; me?: string; role: ModRole | null; onReport: (target: SafetyTarget) => void; onModerate: (message: ChatMessage) => void }) {
   const { colors } = useAuth();
   const outside = message.outside;
   const mine = mentions(message, me);
@@ -454,16 +512,15 @@ const Row = memo(function Row({ message, host, me, onReport }: { message: ChatMe
     </>
   );
   const label = mine ? "Mentions you" : undefined;
-  // The channel's bot isn't reportable (linked_chat.rs report_target); other platforms' lines are.
-  if (outside?.platform === "bot") return <View style={style} accessibilityHint={label}>{content}</View>;
-  const target: SafetyTarget = outside
-    ? { type: "outside_message", id: message.id, label: "message", username: null, displayName: outside.name }
-    : { type: "chat_message", id: message.id, label: "message", username: message.author.username, displayName: message.author.display_name };
+  const target = reportTarget(message);
+  const moderate = canDelete(role, me, message);
+  if (!moderate && !target) return <View style={style} accessibilityHint={label}>{content}</View>;
   const blockable = !outside && !!message.author.username;
-  const press = () => onReport(target);
+  const action = moderate ? "Moderate" : blockable ? "Report or block" : "Report";
+  const press = () => { if (moderate) onModerate(message); else if (target) onReport(target); };
   return (
-    <Pressable onLongPress={press} accessibilityHint={[label, blockable ? "Press and hold to report or block" : "Press and hold to report"].filter(Boolean).join(". ")}
-      accessibilityActions={[{ name: "longpress", label: blockable ? "Report or block" : "Report" }]} onAccessibilityAction={press} style={style}>
+    <Pressable onLongPress={press} accessibilityHint={[label, `Press and hold to ${action.toLowerCase()}`].filter(Boolean).join(". ")}
+      accessibilityActions={[{ name: "longpress", label: action }]} onAccessibilityAction={press} style={style}>
       {content}
     </Pressable>
   );

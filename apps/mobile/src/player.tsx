@@ -12,7 +12,10 @@ import { Button, IconButton, Tag, type } from "./ui";
 import { playbackKey } from "./urls";
 
 /** The stage chrome: Live/Reconnecting, mute, rotate, and (sideways) the chat panel toggle. */
-type Chrome = { reconnecting: boolean; landscape: boolean; onRotate: () => void; chat?: { open: boolean; toggle: () => void } };
+type Chrome = { reconnecting: boolean; landscape: boolean; onRotate: () => void; chat?: { open: boolean; toggle: () => void }; quality?: { low: boolean; toggle: () => void } };
+
+// Mute outlives the player: a quality switch, a retry or a new broadcast remounts it.
+let mutedChoice = false;
 type Props = { url: string; username: string; broadcastId: string; isOwner: boolean } & Chrome;
 
 /**
@@ -28,23 +31,28 @@ export function HlsPlayer(props: Props) {
     return (
       <View style={styles.center}>
         <Text style={[type.body, styles.centerText]}>The stream couldn’t be played.</Text>
-        <View style={styles.row}><Button label="Retry" onPress={() => { setFailed(false); setAttempt(n => n + 1); }} /></View>
+        <View style={styles.row}>
+          <Button label="Retry" onPress={() => { setFailed(false); setAttempt(n => n + 1); }} />
+          {/* Sideways, the 480p control lives in the player chrome this view replaces, so offer the way back here. */}
+          {props.quality?.low ? <Button label="Source quality" tone="quiet" onPress={props.quality.toggle} /> : null}
+        </View>
       </View>
     );
   }
   return <Player {...props} generation={attempt} needsCheck={needsCheck} onFail={() => setFailed(true)} onTurnstile={() => setNeedsCheck(true)} />;
 }
 
-function Player({ url, generation, username, broadcastId, isOwner, needsCheck, onFail, onTurnstile, reconnecting, landscape, onRotate, chat }: Props & { generation: number; needsCheck: boolean; onFail: () => void; onTurnstile: () => void }) {
+function Player({ url, generation, username, broadcastId, isOwner, needsCheck, onFail, onTurnstile, reconnecting, landscape, onRotate, chat, quality }: Props & { generation: number; needsCheck: boolean; onFail: () => void; onTurnstile: () => void }) {
   // A new Bunny token is not a new stream. Retry (generation) and a new broadcast both take the latest URL.
   const identity = playbackKey(url);
   // `url` stays out of the dependency list so a token refresh does not reload the player.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const stableUrl = useMemo(() => url, [identity, generation]);
   const source = useMemo(() => ({ uri: stableUrl, contentType: "hls" as const }), [stableUrl]);
-  const player = useVideoPlayer(source, instance => { instance.play(); });
+  const player = useVideoPlayer(source, instance => { instance.muted = mutedChoice; instance.play(); });
   const { status } = useEvent(player, "statusChange", { status: player.status });
   const { muted } = useEvent(player, "mutedChange", { muted: player.muted });
+  useEffect(() => { mutedChoice = muted; }, [muted]);
   // "loading" before the first frame is the stage's spinner moment; after it, it's buffering.
   const [started, setStarted] = useState(false);
   if (status === "readyToPlay" && !started) setStarted(true);
@@ -128,6 +136,7 @@ function Player({ url, generation, username, broadcastId, isOwner, needsCheck, o
         <Animated.View pointerEvents={visible ? "box-none" : "none"} style={[styles.bar, { opacity: fade, paddingBottom: bottom, minHeight: 44 + bottom }]}>
           <Tag tone="live" label={reconnecting ? "Reconnecting" : "Live"} />
           <View style={styles.fill} />
+          {quality ? <Button compact tone="quiet" label={quality.low ? "Source" : "480p"} accessibilityLabel={quality.low ? "Back to source quality" : "Play at 480p (uses less data)"} selected={quality.low} onPress={() => { touch(); quality.toggle(); }} /> : null}
           {chat ? <IconButton icon={c => <ChatIcon color={c} />} label={chat.open ? "Hide chat" : "Show chat"} selected={chat.open} onPress={() => { touch(); chat.toggle(); }} /> : null}
           {/* The player is a native object; `muted` is its setter (expo-video), and mutedChange re-renders. */}
           {/* eslint-disable-next-line react-hooks/immutability */}

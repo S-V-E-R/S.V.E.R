@@ -45,6 +45,7 @@ pub mod jobs;
 pub mod ledger;
 pub mod lights;
 pub mod linked_chat;
+pub mod low_quality;
 pub mod magnet;
 pub mod media;
 pub mod moderation;

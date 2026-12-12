@@ -1,6 +1,6 @@
 # Mobile app
 
-The S.V.E.R app for iOS and Android (`apps/mobile`): a viewer app on the same Rust API as the website. Streaming, Creator Studio and settings stay on sver.tv. Setup and push credentials are in `apps/mobile/README.md`.
+The S.V.E.R app for iOS and Android (`apps/mobile`): a viewer app on the same Rust API as the website. Streaming, Creator Studio and settings stay on sver.tv. Setup and push credentials are in `apps/mobile/README.md`; the store release steps are in [STORE_RELEASE.md](STORE_RELEASE.md).
 
 Decided by Joe on October 21, 2026:
 
@@ -26,7 +26,7 @@ How it works:
 ## How it talks to the API
 
 - The same endpoints and session cookie as the website. The app keeps the cookies the API sets in the device secure store and sends them back. Writes and the chat socket send the site `Origin`; the API's origin check is browser CSRF protection, which a native app gains nothing from bypassing.
-- Live playback asks for `?transport=hls` and uses the native player (AVPlayer, ExoPlayer). WebRTC stays web-only.
+- Live playback asks for `?transport=hls` and uses the native player (AVPlayer, ExoPlayer). WebRTC stays web-only. When the stream offers the 480p option (`docs/LIVE_STREAMS.md`), a "Play at 480p" button under the player switches to it for that visit (December 12, 2026).
 - The `/live/beat` heartbeat is sent only while media advances. Guests asked for Turnstile are told the view may not count; the app never invents a token.
 - Signup (it needs Turnstile) and password recovery open sver.tv. Account deletion is in the app, as the stores require: the Account screen lists what deletion affects, asks for the password (and an authenticator or recovery code when two-factor is on), and schedules it. Logging in during the 14-day grace period offers Keep my account.
 - Go-live and existing push kinds reach the phone through Expo push, under the same switches as browser push (`docs/NOTIFICATIONS.md`).
@@ -41,7 +41,7 @@ How it works:
 
 1. **Log in**: password, then the authenticator code, with a button to type a recovery code instead. Links to create an account and recover a password. Signed in, the same screen is the account: Alerts, Log out, Delete your account, and Keep my account while deletion is pending.
 2. **MAGNet**: the live rotation in API order, the featured stream, search, and recently live channels when nothing is on.
-3. **Watch**: player, title, category, viewers, mature warning, hosting, and chat (read for everyone, send when signed in). Below the player: the SVER Plays controller on Plays channels, and CrowdSync (`docs/CROWDSYNC.md`): the channel's board, polls, predictions, counters, Faction Rally and Surge, with board effects over the video timed to this phone's distance from live. Board presses and predictions spend earned Engagement Valor only. Skills are played from the chat's Skills sheet with Purchased Valor (November 18, 2026, above). Chat shows the same badges as the website (sub, supporter, Founder, guild, creator tier, MAGNet, tribute, linked Twitch/YouTube/Kick and bot lines), reply quotes, the pinned message and the shield-mode and subscriber-only notices. During a merged co-stream the app follows the shared chat as it starts and ends. Chat reconnects on its own and polls only while the socket is down and the app is in front. Owner and moderator tools (starting polls, resolving, counters, panic) stay on the website.
+3. **Watch**: player, title, category, viewers, mature warning, hosting, and chat (read for everyone, send when signed in). Below the player: the SVER Plays controller on Plays channels, and CrowdSync (`docs/CROWDSYNC.md`): the channel's board, polls, predictions, counters, Faction Rally and Surge, with board effects over the video timed to this phone's distance from live. Board presses and predictions spend earned Engagement Valor only. Skills are played from the chat's Skills sheet with Purchased Valor (November 18, 2026, above). Chat shows the same badges as the website (sub, supporter, Founder, guild, creator tier, MAGNet, tribute, linked Twitch/YouTube/Kick and bot lines), reply quotes, the pinned message and the shield-mode and subscriber-only notices. During a merged co-stream the app follows the shared chat as it starts and ends. Chat reconnects on its own and polls only while the socket is down and the app is in front. Owner and moderator tools (starting polls, resolving, counters, panic) stay on the website. When the stream offers the 480p option (`docs/LIVE_STREAMS.md`), a 480p toggle in the streamer bar switches to it for that visit (December 12, 2026).
 4. **Alerts**: the go-live push switch and this phone's registration.
 
 ## Screens now (November 2026 redesign)

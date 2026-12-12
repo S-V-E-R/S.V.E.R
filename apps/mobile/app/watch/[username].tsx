@@ -39,6 +39,8 @@ export default function WatchScreen() {
   const [error, setError] = useState("");
   const [accepted, setAccepted] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  // The 480p choice, for this visit.
+  const [low, setLow] = useState(false);
   const [reporting, setReporting] = useState<SafetyTarget | null>(null);
   const [header, setHeader] = useState<ChannelHeader | null>(null);
   const [following, setFollowing] = useState(false);
@@ -161,7 +163,9 @@ export default function WatchScreen() {
 
   const streamer = palette[themeFor(channel ?? null)];
   const isLive = !!live?.live;
-  const hls = live?.live ? live.playback?.hls ?? null : null;
+  // The 480p option plays while the stream offers it; otherwise the source does.
+  const lowHls = live?.live ? live.playback?.low?.hls ?? null : null;
+  const hls = (low && lowHls) || (live?.live ? live.playback?.hls ?? null : null);
   const warn = live?.live && live.mature_warn && !accepted;
   const readOnly = live?.live ? !!(live.mature_blocked || live.banned) : false;
   // Below 700 dp with the keyboard up, the streamer bar keeps one line so the composer and some chat stay in view.
@@ -201,7 +205,8 @@ export default function WatchScreen() {
   } else {
     stage = (
       <HlsPlayer key={`${playbackKey(hls)}:${attempt}`} url={hls} username={username} broadcastId={live.broadcast_id} isOwner={live.is_owner}
-        reconnecting={live.state === "RECONNECTING"} landscape={landscape} onRotate={rotate} chat={landscape ? { open: panel, toggle: togglePanel } : undefined} />
+        reconnecting={live.state === "RECONNECTING"} landscape={landscape} onRotate={rotate} chat={landscape ? { open: panel, toggle: togglePanel } : undefined}
+        quality={landscape && lowHls ? { low, toggle: () => setLow(!low) } : undefined} />
     );
   }
 
@@ -223,6 +228,8 @@ export default function WatchScreen() {
           <Button compact label={following ? "Following" : "Follow"} tone={following ? "quiet" : "primary"} icon={following ? c => <CheckIcon color={c} /> : undefined} disabled={followBusy} onPress={follow} />
         </View>
       ) : null}
+      {/* The 480p option, while the stream offers it: less data on a phone connection. */}
+      {live.live && lowHls && !live.mature_blocked && !live.banned && !warn && !tight ? <Button compact tone="quiet" label={low ? "Source" : "480p"} accessibilityLabel={low ? "Back to source quality" : "Play at 480p (uses less data)"} selected={low} onPress={() => setLow(!low)} /> : null}
       {live.live && !live.is_owner ? <IconButton icon={c => <MoreIcon color={c} />} label="Report or block" onPress={() => setReporting({ type: "live_stream", id: live.broadcast_id, label: "stream", username, displayName: name })} /> : null}
     </View>
   ) : error ? <Notice onRetry={() => { void load(); }}>{error}</Notice> : username ? (

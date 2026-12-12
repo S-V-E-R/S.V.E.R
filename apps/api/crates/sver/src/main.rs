@@ -92,6 +92,18 @@ async fn main() -> Result<(), String> {
             }
         });
     }
+    // The 480p option (docs/LIVE_STREAMS.md); off unless LOW_QUALITY_SOURCE is set.
+    if let Some(source) = sver::low_quality::source() {
+        let encodes = app.clone();
+        tokio::spawn(async move {
+            loop {
+                if sver::low_quality::tick(&encodes, &source).await.is_err() {
+                    eprintln!("low_quality_event=supervise outcome=retry");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+        });
+    }
     // Live events (docs/DEVELOPER_PLATFORM.md §2): the outbox goes out every second.
     let events = app.clone();
     tokio::spawn(async move {
