@@ -33,7 +33,8 @@ global.fetch = async (url, options = {}) => {
   const body = options.body ? JSON.parse(options.body) : null;
   requests.push({ url, method: options.method, body });
   if (url.startsWith("/api/categories?")) return reply({ categories: [{ id: "coding", name: "Coding" }] });
-  if (url === "/api/auth/me") return reply({ has_password: true, reauthenticated: false });
+  if (url === "/api/auth/me") return reply({ username: "streamer", has_password: true, reauthenticated: false });
+  if (url === "/api/channels/streamer/live") return reply({ live: true, playback: null });
   if (url === "/api/auth/reauth") { assert.equal(body.password, "synthetic-password"); return reply({ confirmed: true }); }
   if (url === "/api/me/stream" && options.method === "GET") return reply(state);
   if (url === "/api/me/stream" && options.method === "PATCH") {
@@ -147,7 +148,14 @@ async function visibility(value) {
     state.disconnect_pending = false;
     await act(async () => { await poll(); });
     assert.match(document.body.textContent, /Fresh media has not been confirmed/, "a stale observation is flagged");
-    process.stdout.write("Stream Studio checks passed: edit conflicts, step-up order, key hiding/races, rotation, pending stop and eligibility.\n");
+    assert(button("Show preview"), "the preview is offered while live");
+    assert(!requests.some(r => r.url.includes("/live")), "the preview stays off until asked for");
+    await click("Show preview");
+    assert.equal(requests.at(-1).url, "/api/channels/streamer/live");
+    assert.match(document.body.textContent, /Preview isn't available/);
+    await click("Hide preview");
+    assert(button("Show preview"));
+    process.stdout.write("Stream Studio checks passed: edit conflicts, step-up order, key hiding/races, rotation, pending stop, eligibility and the preview.\n");
   } finally {
     await act(async () => { root.unmount(); });
     dom.window.close();
