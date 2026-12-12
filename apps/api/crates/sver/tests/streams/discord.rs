@@ -865,6 +865,9 @@ async fn factions(e: &Env) {
     assert!(reply.contains("Only staff"), "{reply}");
     e.sql("UPDATE discord_seasons SET starts_at=now()-interval '1 day'")
         .await;
+    // Earlier sections earned random chat XP (15–25 a message) as Myria and Glint points inside
+    // this window, so the winner was a coin flip; only the points below count.
+    e.sql("DELETE FROM discord_points").await;
     e.sql("INSERT INTO discord_points(discord_user,faction,kind,points,at) VALUES('913','myria','chat',50,now()),('910','glint','chat',20,now()),('912','aetheron','chat',1000,now()-interval '2 days')").await;
     let reply = ask(
         "s3",
