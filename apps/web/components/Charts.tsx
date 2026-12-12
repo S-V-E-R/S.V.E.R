@@ -175,6 +175,6 @@ export function Timeline({ minutes, markers, moments }: { minutes: TimelineMinut
       {ticks.length > 0 && <> <span className="open-swatch tl-swatch-tick" /> Lines: {ticks.join(", ")}</>}
       {moments.length > 0 && <> · Numbered dots: the biggest changes</>}
     </figcaption>
-    {events.length > 0 && <ol className="timeline-list">{events.map(e => <li key={e.key} tabIndex={0}>{e.text}</li>)}</ol>}
+    {events.length > 0 && <ol className="timeline-list">{events.map(e => <li key={e.key}>{e.text}</li>)}</ol>}
   </figure>;
 }

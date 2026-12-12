@@ -335,7 +335,7 @@ pub async fn exercise(db: sqlx::PgPool) {
     let prod = App::new(db.clone(), configured(&base, true)).await.unwrap();
     let mut bare_config = Config::from_env().unwrap();
     bare_config.resend_key.clear();
-    bare_config.store = Default::default();
+    bare_config.app_store = Default::default();
     let bare = App::new(db.clone(), bare_config).await.unwrap();
 
     let (owner, _) = person(&dev, "st-owner", 30).await;
