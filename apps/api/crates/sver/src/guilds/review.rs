@@ -347,7 +347,7 @@ pub(super) async fn action(
             ] {
                 // Not the staff member who did it (system notices skip the actor check).
                 if let Some(who) = who.filter(|w| *w != staff.id) {
-                    notify_leadership(&mut tx, &g, who, None, title).await?;
+                    notify_leadership(&app, &mut tx, &g, who, None, title).await?;
                 }
             }
             previous = g.leader_id.clone();
