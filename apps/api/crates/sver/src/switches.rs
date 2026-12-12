@@ -36,6 +36,7 @@ pub const SWITCHES: [(&str, &str); 15] = [
     ("wall_sales", "Wall sales"),
     ("supporter_sales", "Supporter sales"),
     ("ad_sales", "Ad sales"),
+    ("store_sales", "Store sales"),
 ];
 fn label(name: &str) -> &'static str {
     SWITCHES

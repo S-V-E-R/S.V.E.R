@@ -35,7 +35,7 @@ Fourthwall is the seller of record for merch, so S.V.E.R carries no shipping, re
 
 | Need | How |
 | --- | --- |
-| Storage | A private bucket or prefix with its own env vars, kept apart from public profile media. The S3 client in `media.rs` already does uploads (`presign_put`). |
+| Storage | The private recording store (the `videos` storage), kept apart from public profile media: uploads land in `store-uploads/`, files that pass the checks live under `store/{product}/`. The S3 client in `media.rs` does the uploads (`presign_put`). |
 | Delivery | The ticket-and-stream pattern of `videos/delivery.rs`: the API mints a short-lived sealed ticket (`security::seal` with its own purpose, as `videos::ticket` does) and streams the file with HTTP Range support. The download limit is checked, and one `download_events` row written, when a ticket is minted, not on each file request, because Range turns one download into many requests. Delivery refuses a revoked entitlement and any version whose scan isn't clean. A Library page lists purchases and re-downloads. |
 | Upload checks | Size limits, SHA-256, magic-byte checks (pattern: `media::sniff`), a malware scan and zip inspection that rejects executables and scripts in overlay packs. The scanner, zip inspector and quarantine state are new work. Scanning runs in its own lease-based worker modeled on `videos/worker.rs` (its own `*_jobs` table, `FOR UPDATE SKIP LOCKED`, its own loop in `main.rs`), not in the 30-second `jobs::tick`. |
 | Stolen assets | An indexed SHA-256 across every seller's files blocks exact copies. Near-copies of images can use `media::frames::image_hash` on PNGs and previews, sent to staff review. That needs a policy decision, and it won't catch zips, fonts or cropped copies. |
@@ -102,6 +102,24 @@ S.V.E.R's own Fourthwall shop sells crest and faction merch and keeps the margin
 5. MERCH.md's rule stays: buying merch never changes faction influence, MAGNet, tiers or progression.
 
 Before launch: Joe signs Fourthwall's terms, and a lawyer updates the Terms of Service, privacy policy (addresses go to Fourthwall) and refund policy.
+
+## Phase 1 progress
+
+**Built (API):**
+- Booths: `GET`/`PUT /api/me/booth`. Opening one needs the earning rule (`support::can_earn`).
+- Listings, from draft to listed or unlisted: `/api/me/store/products`. Slugs are fixed, and up to 6 preview images are stored at setup-photo sizes.
+- File versions. Browsers upload to `store-uploads/{file}` in the private recording store; only a file that passes is copied to its own key under `store/{product}/`, so what's served is what was checked. A listing with an open report can't be deleted (it can be unlisted). Up to 20 versions per listing, not counting rejected ones.
+- The scan worker (`store::scan_one`, its own loop in `main.rs`). In order, it checks size (100 MB), file type and that the file name's extension matches it, a ZIP hidden after another type, and ZIP contents (programs, scripts, nested archives, unsafe or mismatched names, a directory whose size, counts and offset disagree, encryption, ZIP64). Storage and clamd failures are retried 5 times, then the file is rejected. Then it sends the file to clamd with INSTREAM (`STORE_CLAMD_ADDR`), and last refuses exact copies of another booth's files.
+- Private objects are deleted through a queue (`store_file_deletions`, drained by `store::maintain` in the same loop): staged uploads, deleted listings and erased accounts. Take It Down removes a listing's preview image.
+- Public booth and item reads: `GET /api/store/{username}[/{slug}]`.
+- `store_product` reports, with staff removal and restore.
+- The "Store sales" switch, seeded off.
+
+**Next:** the Studio → Store page and the booth and item pages (with `store` in `proxy.ts`); cart, Checkout and the ledger; Library downloads; line refunds; the official store link.
+
+**Server setup before uploads open:** install ClamAV's `clamd` and `freshclam` on the API host, set `StreamMaxLength 100M` and `TCPAddr 127.0.0.1`, and set `STORE_CLAMD_ADDR=127.0.0.1:3310`. Until then, production refuses store uploads (503). On S3, add a bucket lifecycle rule that expires `store-uploads/` after 2 days, for uploads that were started and never finished.
+
+**Not built yet:** checking that a seller is in the US. No seller country is stored today; Checkout will read it from the Stripe account. Booth reports (a booth has no text of its own yet).
 
 ## Booths, the mall and sharing
 
