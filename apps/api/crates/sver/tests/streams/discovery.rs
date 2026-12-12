@@ -247,6 +247,26 @@ pub async fn exercise(e: &Env) {
         json!({"languages": [], "only_my_languages": false}),
     )
     .await;
+    // Stream tags: cards carry them; ?tag= narrows (folded like saved tags) without reordering.
+    e.sql("UPDATE stream_settings SET tags=CASE owner_id WHEN 'dv-art' THEN '{dv cozy,dvpaint}'::text[] WHEN 'dv-new' THEN '{dv cozy}'::text[] END WHERE owner_id IN ('dv-art','dv-new')").await;
+    let (_, cozy) = get(e, "/api/discovery/live?tag=DV%20%20Cozy", None).await;
+    let mut cozy = names(&cozy["items"]);
+    cozy.sort();
+    assert_eq!(cozy, ["DvArtist", "DvNewcomer"]);
+    let (_, paint) = get(e, "/api/discovery/live?genre=art&tag=dvpaint", None).await;
+    assert_eq!(names(&paint["items"]), ["DvArtist"]);
+    assert_eq!(paint["items"][0]["tags"], json!(["dv cozy", "dvpaint"]));
+    let (_, none) = get(e, "/api/discovery/live?tag=%21%21", None).await;
+    assert_eq!(
+        names(&none["items"]),
+        Vec::<String>::new(),
+        "a tag that can't exist matches nothing"
+    );
+    let (_, found) = get(e, "/api/search?q=dv%20co", None).await;
+    assert_eq!(found["tags"], json!([{"tag": "dv cozy", "live": 2}]));
+    let (_, found) = get(e, "/api/search?q=dvpaint", None).await;
+    assert_eq!(found["tags"][0], json!({"tag": "dvpaint", "live": 1}));
+
     let (_, list) = get(e, "/api/discovery/live?faction=myria", None).await;
     assert_eq!(names(&list["items"]), ["DvShooter"]);
     let (_, list) = get(e, "/api/discovery/live?category=chess", None).await;

@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Words rejected by the shared profile text filter, matched against a compacted form.
 /// The message never names the matched word.
-const SLURS: &[&str] = &[
+pub(crate) const SLURS: &[&str] = &[
     "nigger",
     "nigga",
     "faggot",

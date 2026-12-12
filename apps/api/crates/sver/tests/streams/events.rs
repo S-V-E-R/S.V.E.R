@@ -336,6 +336,7 @@ pub async fn exercise(e: &Env) {
     let updated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM events WHERE topic='channel:streamer:update' AND data->>'title'='Events title')")
         .fetch_one(&e.app.db).await.unwrap();
     assert!(updated);
+    stream_tags(e).await;
     // Apps act with the person's token and the right scope (Stream Deck, bots), with no Origin.
     let api = reqwest::Client::new();
     let act = |method: reqwest::Method, path: &str, body: Value| {
@@ -560,4 +561,55 @@ pub async fn exercise(e: &Env) {
     ] {
         e.sql(statement).await;
     }
+}
+
+/// Saving tags in Studio: folded, deduplicated, filtered, at most 5; left out, they stay.
+async fn stream_tags(e: &Env) {
+    let category =
+        e.call("GET", "/api/categories", Value::Null).await["categories"][0]["id"].clone();
+    let save = |tags: Value| {
+        let category = category.clone();
+        async move {
+            let revision = e.mine().await["settings"]["revision"].clone();
+            let mut body =
+                json!({"title":"Tagged stream","category_id":category,"revision":revision});
+            if !tags.is_null() {
+                body["tags"] = tags;
+            }
+            e.request("PATCH", "/api/me/stream", body, true, true, false)
+                .await
+        }
+    };
+    let (status, _) = save(json!(["Speedrun", " First  Playthrough ", "speedrun", ""])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        e.mine().await["settings"]["tags"],
+        json!(["speedrun", "first playthrough"])
+    );
+    let (status, _) = save(Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        e.mine().await["settings"]["tags"],
+        json!(["speedrun", "first playthrough"]),
+        "an older client keeps them"
+    );
+    for bad in [
+        json!(["cozy!"]),
+        json!(["sver.tv"]),
+        json!(["a", "b"]),
+        json!(["one", "two", "three", "four", "five", "six"]),
+        json!(["r3tard"]),
+    ] {
+        let (status, body) = save(bad.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    let (status, _) = save(json!(["tycoon"])).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "short blocked words only as whole words"
+    );
+    let (status, _) = save(json!([])).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(e.mine().await["settings"]["tags"], json!([]));
 }
