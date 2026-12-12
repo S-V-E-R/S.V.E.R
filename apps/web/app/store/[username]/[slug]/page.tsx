@@ -35,7 +35,7 @@ export default async function ItemPage({ params }: { params: Params }) {
     <article className="store-item panel">
       <div className="store-gallery">
         {/* eslint-disable-next-line @next/next/no-img-element -- media CDN image */}
-        {cover ? <img src={cover.large} alt={`${item.title}, cover image`} width={1600} height={1600} /> : <span className="store-card-blank" aria-hidden="true" />}
+        {cover ? <img src={cover.large} alt={item.title} width={1600} height={1600} /> : <span className="store-card-blank" aria-hidden="true" />}
         {more.length > 0 && <ul className="store-thumbs">{more.map((image, i) => <li key={image.key}>
           <a href={image.large}>
             {/* eslint-disable-next-line @next/next/no-img-element -- media CDN image */}

@@ -141,7 +141,8 @@ function ProductEditor({ product, view, username, onView, onDeleted }: { product
     <div className="store-editor-foot">
       {product.status === "LISTED" && ready && view.booth?.status === "OPEN" && !product.removed && <Link href={itemPath(username, product.slug)}>View listing</Link>}
       {!product.removed && (deleting
-        ? <div className="panel store-confirm" role="group" aria-labelledby={`${product.id}-delete-q`}><p id={`${product.id}-delete-q`}>Delete &ldquo;{product.title}&rdquo; and all its files? This can&apos;t be undone.</p><button className="danger" autoFocus disabled={busy} onClick={() => void remove()}>Delete listing</button> <button className="quiet" onClick={() => setDeleting(false)}>Cancel</button></div>
+        // eslint-disable-next-line jsx-a11y/no-autofocus -- focus moves into the confirmation the owner just opened, onto the safe choice
+        ? <div className="panel store-confirm" role="group" aria-labelledby={`${product.id}-delete-q`}><p id={`${product.id}-delete-q`}>Delete &ldquo;{product.title}&rdquo; and all its files? This can&apos;t be undone.</p><button className="danger" disabled={busy} onClick={() => void remove()}>Delete listing</button> <button className="quiet" autoFocus onClick={() => setDeleting(false)}>Cancel</button></div>
         : <button type="button" className="small quiet danger-text" onClick={() => setDeleting(true)}>Delete listing</button>)}
     </div>
   </div>;
