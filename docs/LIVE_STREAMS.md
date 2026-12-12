@@ -422,7 +422,7 @@ These were added to Module 3 after the core spec. They reuse the chat, moderatio
 - **Mentions:** `@username` in a message is matched against real accounts on the server and highlighted for the person named. No notification outside chat.
 - **Replies:** a message can reply to one visible message in the same channel. The reply shows a one-line quote (first 80 characters) of the original; if the original is deleted the quote reads "Message deleted" and never sends the deleted body.
 - **Pinned message:** the owner or a moderator pins one message (an existing visible message or new text up to 500 characters). It stays until unpinned or replaced, survives reconnects, and is cleared if the pinned message is deleted. Pinning is audited like other moderator actions.
-- **Badges:** Broadcaster, Moderator and Staff, decided on the server per message. Subscriber and Founder badges arrive with Support and the founders program. The sender's faction crest is separate (Module 4).
+- **Badges:** Broadcaster, Moderator and Staff, decided on the server per message. Subscriber and Founder badges arrive with Support and the founders program. The sender's faction crest is separate (Module 4). Editor (December 11, 2026): a line from one of the channel's editors ([CHANNEL_ADDITIONS.md](CHANNEL_ADDITIONS.md#channel-editors)) shows an Editor badge, decided live like `moderator` (the message's `editor` field), on the website and the app. It gives no chat powers and doesn't protect the author from timeouts or bans.
 
 #### Chat additions implementation — October 4, 2026
 
