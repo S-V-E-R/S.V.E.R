@@ -231,12 +231,16 @@ export function Chat({ username, squad, host, onRoomGone, active, onUnread, read
     };
   }, [pull, apply, username, squad, room, account?.id, onRoomGone]);
 
+  // Each lookup bumps this, so an answer for an earlier account, channel or squad is dropped.
+  const roleLookup = useRef(0);
   const loadRole = useCallback(async () => {
+    const lookup = ++roleLookup.current;
     if (!account || squad) {
       setRole(null);
       return;
     }
     const result = await send<{ role?: unknown; settings?: unknown; followers_only_until?: unknown }>("GET", `${path}/moderation`);
+    if (lookup !== roleLookup.current) return;
     if (!result.ok) {
       // A timeout or server error keeps the tools; only a refusal takes them away.
       if (lostRole(result.status)) setRole(null);

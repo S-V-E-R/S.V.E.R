@@ -205,7 +205,8 @@ export default function WatchScreen() {
   } else {
     stage = (
       <HlsPlayer key={`${playbackKey(hls)}:${attempt}`} url={hls} username={username} broadcastId={live.broadcast_id} isOwner={live.is_owner}
-        reconnecting={live.state === "RECONNECTING"} landscape={landscape} onRotate={rotate} chat={landscape ? { open: panel, toggle: togglePanel } : undefined} />
+        reconnecting={live.state === "RECONNECTING"} landscape={landscape} onRotate={rotate} chat={landscape ? { open: panel, toggle: togglePanel } : undefined}
+        quality={landscape && lowHls ? { low, toggle: () => setLow(!low) } : undefined} />
     );
   }
 
