@@ -32,8 +32,10 @@ pub const PACKS: [(&str, i64, i64); 7] = [
     ("tv.sver.app.valor.5000", 4_999, 5_000),
     ("tv.sver.app.valor.10000", 9_999, 10_000),
 ];
-/// The iOS bundle id and the Play package (public; app.config.ts).
+/// The iOS bundle id (public; app.config.ts). Store product ids start with it on both stores.
 pub const APP_ID: &str = "tv.sver.app";
+/// The Play package (public; app.config.ts): the previous mobile app's listing, reused.
+pub const PLAY_PACKAGE: &str = "tv.sver.mobile";
 
 const UNAVAILABLE: &str = "Buying Valor in the app isn't available yet.";
 const TEST_REFUSED: &str = "Test purchases aren't accepted on this account.";

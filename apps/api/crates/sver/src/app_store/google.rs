@@ -2,7 +2,7 @@
 //! Voided Purchases. Called with our service-account token over TLS, so responses are trusted;
 //! Pub/Sub notification bodies are only decoded to learn which purchase token to fetch.
 use super::apple::{call, code, down};
-use super::{APP_ID, Config, Env, Found, State};
+use super::{Config, Env, Found, PLAY_PACKAGE, State};
 use crate::profiles::{Fail, Res};
 use base64::{
     Engine,
@@ -106,7 +106,7 @@ async fn access(http: &reqwest::Client, c: &Config) -> Res<String> {
 
 fn app_url(c: &Config) -> String {
     format!(
-        "{}/androidpublisher/v3/applications/{APP_ID}/purchases",
+        "{}/androidpublisher/v3/applications/{PLAY_PACKAGE}/purchases",
         c.google_api_url
     )
 }
@@ -297,7 +297,7 @@ pub async fn voided(
 pub fn notification(body: &Value) -> Option<(String, bool)> {
     let data = STANDARD.decode(body["message"]["data"].as_str()?).ok()?;
     let n: Value = serde_json::from_slice(&data).ok()?;
-    if n["packageName"] != APP_ID {
+    if n["packageName"] != PLAY_PACKAGE {
         return None;
     }
     let (token, voided) = if let Some(v) = n.get("voidedPurchaseNotification") {
@@ -440,22 +440,22 @@ mod tests {
     #[test]
     fn decodes_notifications() {
         let push = |n: Value| json!({"message": {"data": STANDARD.encode(n.to_string())}});
-        let bought = push(json!({"packageName": APP_ID,
+        let bought = push(json!({"packageName": PLAY_PACKAGE,
             "oneTimeProductNotification": {"notificationType": 1, "purchaseToken": "tok.1", "sku": "x"}}));
         assert_eq!(notification(&bought), Some(("tok.1".into(), false)));
-        let voided = push(json!({"packageName": APP_ID,
+        let voided = push(json!({"packageName": PLAY_PACKAGE,
             "voidedPurchaseNotification": {"purchaseToken": "tok.2", "productType": 2, "refundType": 2}}));
         assert_eq!(notification(&voided), Some(("tok.2".into(), true)));
         let malformed = [
             json!({}),
             json!({"message": {"data": "%%%"}}),
             json!({"message": {"data": STANDARD.encode("not json")}}),
-            push(json!({"packageName": APP_ID, "testNotification": {"version": "1.0"}})),
+            push(json!({"packageName": PLAY_PACKAGE, "testNotification": {"version": "1.0"}})),
             push(json!({"packageName": "com.example.other",
                 "oneTimeProductNotification": {"notificationType": 1, "purchaseToken": "tok"}})),
-            push(json!({"packageName": APP_ID,
+            push(json!({"packageName": PLAY_PACKAGE,
                 "oneTimeProductNotification": {"notificationType": 2, "purchaseToken": "tok"}})),
-            push(json!({"packageName": APP_ID,
+            push(json!({"packageName": PLAY_PACKAGE,
                 "voidedPurchaseNotification": {"purchaseToken": "../x"}})),
         ];
         for body in malformed {
