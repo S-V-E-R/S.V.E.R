@@ -60,6 +60,7 @@ The tab bar holds Home, Browse, Beacons, Following (signed in) and Log in or Acc
 - Channel pages.
 - Provider sign-in (Google, Twitch, Discord, Kick): an app-intent OAuth start whose callback returns `sver://auth?code=…` with a one-time code, exchanged by `POST /api/auth/app-exchange` for a session. Until then a provider account adds a password through Forgot password on the website. Apple requires Sign in with Apple once Google sign-in is offered in the app.
 - Emotes, raids and the up-next countdown.
+- **Proposed, not scheduled: fewer trips to sver.tv.** Joe, December 13, 2026: "Ideally the app should not need to open to any sites." Today the app opens the website for Create account, Forgot password, Settings, the Wallet's US bonus-pack line, Take It Down, and pushes for DMs, guilds and co-stream invites. The proposed order, each step for Joe to approve: a Turnstile sheet for the app (a small sver.tv page in a WebView that hands the token back, since Turnstile has no native SDK and the API checks the hostname); then Forgot password; Create account with the first-run steps; Reset and Verify screens with Android App Links for `/reset` and `/verify`; Take It Down; and account settings (blocked users, password, email, sessions, two-factor). Profile editing, Developer and Creator Studio stay on the website. The Wallet line stays as the November 18 decision above. Pushes for DMs, guilds and co-stream invites keep opening the website until the app has those screens.
 
 ## Done when
 
