@@ -30,6 +30,7 @@ How it works:
 - The `/live/beat` heartbeat is sent only while media advances. Guests asked for Turnstile are told the view may not count; the app never invents a token.
 - Signup (it needs Turnstile) and password recovery open sver.tv. Account deletion is in the app, as the stores require: the Account screen lists what deletion affects, asks for the password (and an authenticator or recovery code when two-factor is on), and schedules it. Logging in during the 14-day grace period offers Keep my account.
 - Go-live and existing push kinds reach the phone through Expo push, under the same switches as browser push (`docs/NOTIFICATIONS.md`).
+- Android App Links: `https://sver.tv/beacons…` and `https://sver.tv/{name}/live` open the app (Beacons tab, Watch); every other sver.tv page stays in the browser, so sign-up, password recovery, email links and Take It Down keep working (Joe, December 13, 2026). `apps/mobile/README.md` "App Links" has the details.
 
 ## Reports and Take It Down
 
