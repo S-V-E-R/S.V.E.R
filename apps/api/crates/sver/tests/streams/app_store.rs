@@ -93,7 +93,7 @@ async fn google_voided(State(fake): State<Fake>) -> Json<Value> {
 }
 
 async fn serve(fake: Fake) -> String {
-    let purchases = "/androidpublisher/v3/applications/tv.sver.app/purchases";
+    let purchases = "/androidpublisher/v3/applications/tv.sver.mobile/purchases";
     let router = Router::new()
         .route("/{env}/inApps/v1/transactions/{id}", get(apple_transaction))
         .route(
@@ -262,9 +262,9 @@ fn apple_notice(id: &str, env: &str, kind: &str) -> Value {
 }
 fn google_notice(token: &str, voided: bool) -> Value {
     let n = if voided {
-        json!({"packageName": "tv.sver.app", "voidedPurchaseNotification": {"purchaseToken": token, "productType": 2, "refundType": 2}})
+        json!({"packageName": "tv.sver.mobile", "voidedPurchaseNotification": {"purchaseToken": token, "productType": 2, "refundType": 2}})
     } else {
-        json!({"packageName": "tv.sver.app", "oneTimeProductNotification": {"notificationType": 1, "purchaseToken": token}})
+        json!({"packageName": "tv.sver.mobile", "oneTimeProductNotification": {"notificationType": 1, "purchaseToken": token}})
     };
     json!({"message": {"data": STANDARD.encode(n.to_string())}})
 }

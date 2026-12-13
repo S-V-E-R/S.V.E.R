@@ -4,7 +4,7 @@ The S.V.E.R app for iOS and Android (`apps/mobile`): a viewer app on the same Ru
 
 Decided by Joe on October 21, 2026:
 
-- **Expo (React Native, TypeScript)**, one codebase for iOS and Android, built with EAS. Bundle ID `tv.sver.app`. This is the only addition to the locked stack.
+- **Expo (React Native, TypeScript)**, one codebase for iOS and Android, built with EAS. iOS bundle ID `tv.sver.app`; Android package `tv.sver.mobile`, which reuses the Play listing of the previous mobile app. This is the only addition to the locked stack.
 - **Viewer app first.** Going live from a phone isn't built yet; the WHIP and SRT ingest it would use already exist (`docs/DEVELOPER_PLATFORM.md`).
 
 On November 18, 2026 Joe replaced the October rule "no purchases in the app" with the section below.

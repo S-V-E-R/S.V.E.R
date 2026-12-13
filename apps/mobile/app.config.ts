@@ -31,7 +31,7 @@ const config: ExpoConfig = {
       : { NSAppTransportSecurity: { NSAllowsArbitraryLoads: false } },
   },
   android: {
-    package: "tv.sver.app",
+    package: "tv.sver.mobile",
     versionCode: build,
     adaptiveIcon: { backgroundColor: "#07080B", foregroundImage: "./assets/icon.png" },
   },

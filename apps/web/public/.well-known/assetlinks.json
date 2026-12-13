@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "tv.sver.mobile",
+      "sha256_cert_fingerprints": [
+        "55:60:9A:BE:F6:8C:B4:C2:B1:C0:E7:0F:F8:89:F4:03:08:35:77:D3:0C:60:C0:3F:64:C2:C9:58:15:A5:BE:4B"
+      ]
+    }
+  }
+]
