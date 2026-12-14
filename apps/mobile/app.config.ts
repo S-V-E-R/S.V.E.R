@@ -54,9 +54,8 @@ const config: ExpoConfig = {
   ],
   experiments: { typedRoutes: false },
   extra: {
-    eas: process.env.EXPO_PUBLIC_EAS_PROJECT_ID
-      ? { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID }
-      : {},
+    // The EAS project @joethechode/sver (public; push tokens and builds need it).
+    eas: { projectId: process.env.EXPO_PUBLIC_EAS_PROJECT_ID || "8f6a04a2-dabd-47a9-982c-4b168dcf8628" },
   },
 };
 
