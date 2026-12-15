@@ -2,7 +2,7 @@
 
 How the phone app (`apps/mobile`, [MOBILE.md](MOBILE.md)) goes into the App Store and Google Play. The code side is ready: store build profiles in `apps/mobile/eas.json`, the encryption answer in `app.config.ts`, and a **Store build** workflow (`.github/workflows/store.yml`) that starts builds on EAS by hand. The accounts, the forms below and pressing Submit are Joe's, because each store signs its terms with the account holder.
 
-The app already meets the store rules that usually hold a first review back: report and block on chat lines, Beacons and streams (`src/safety.tsx`), account deletion inside the app, no purchases and no links to buy, and no third-party sign-in (so Sign in with Apple isn't required).
+The app already meets the store rules that usually hold a first review back: report and block on chat lines, Beacons and streams (`src/safety.tsx`), account deletion inside the app, no purchases and no links to buy, and no third-party sign-in on iOS (so Sign in with Apple isn't required; Android has Log in with Google, Twitch, Discord and Kick).
 
 ## 1. Accounts (Joe)
 
