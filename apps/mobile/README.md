@@ -69,6 +69,19 @@ Remote push needs an Expo project and, outside Expo Go on iOS, a development bui
 
 Staff browser push (`VAPID_*`) is a different system and is not used for this app.
 
+## App Links
+
+On Android, these `https://sver.tv` links open the app instead of the browser (`android.intentFilters` in `app.config.ts`, `autoVerify: true`):
+
+- `/beacons` and `/beacons/…` open the Beacons tab.
+- `/{name}/live` opens Watch for that channel.
+
+Every other sver.tv page stays in the browser. Android path patterns cannot tell a channel (`/joe`) from a page (`/signup`), so a wider filter would also send sign-up, Forgot password, the email verify and reset links, Settings, Wallet and Take It Down into the app, which has no screen for them (Joe, December 13, 2026). Only `sver.tv` is declared: `www.sver.tv` redirects, and Android does not verify a redirecting host.
+
+`app/+native-intent.tsx` maps the incoming URL to a screen with `appLinkPath` (`src/app-links.ts`): `/{name}` and `/{name}/live` to `/watch/{name}`, `/beacons…` to `/beacons`, and any other sver.tv path to Home rather than an unmatched-route screen. `sver://` links pass through unchanged.
+
+Verification needs `apps/web/public/.well-known/assetlinks.json` to list package `tv.sver.mobile` with Play's app signing SHA-256. Sideloaded test APKs are signed with a different key, so on them these links open the browser unless you turn on the link under the app's Settings → Open by default. To check a store build: `adb shell pm get-app-links tv.sver.mobile` should show `sver.tv: verified`, and `adb shell am start -a android.intent.action.VIEW -d https://sver.tv/beacons` should open the app.
+
 ## Android test APK
 
 Every push to `main` that touches `apps/mobile` (or a manual run of the **Android test build** workflow) builds a release APK and publishes it as a GitHub prerelease named `Android test build N`. A pull request that touches the app builds the same APK as a workflow artifact without publishing it. Testers download the `.apk` from the repo's Releases page on an Android phone, allow installs from the browser, and open it. Each build carries the run number as its `versionCode`. Builds of `main` are signed with the project's release key, so a newer build installs over an older one. Builds from before December 13, 2026 used the package `tv.sver.app`, so they are a separate app: uninstall it once and install the new build. Earlier test builds were signed with the Expo template's debug key, and a release-signed build will not install over them: uninstall the old build once, install the new one, and log in again. Pull request builds, runs on other branches and local builds still use the debug key. The release key is for sideloading and is not a Play Store key. The APK covers arm64 phones and x86_64 emulators and talks to `https://sver.tv`. Push alerts stay off until the Expo project and FCM credentials below exist.
