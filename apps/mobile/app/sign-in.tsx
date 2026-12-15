@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, Image, Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Image, Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
 import { factionInfo, isFaction } from "../../web/lib/factions";
 import { send } from "../src/api";
@@ -14,6 +14,8 @@ import { crestUrl, takeItDownUrl, webOrigin } from "../src/urls";
 
 // Signup (Turnstile), password recovery and settings stay on the website (docs/MOBILE.md). Account deletion is src/delete-account.tsx.
 const openSite = (path: string) => { void Linking.openURL(`${webOrigin}${path}`); };
+// Android only: on iOS, Apple requires Sign in with Apple beside them, which S.V.E.R doesn't offer yet (docs/MOBILE.md).
+const providers = Platform.OS === "android" ? [["google", "Google"], ["twitch", "Twitch"], ["discord", "Discord"], ["kick", "Kick"]] : [];
 
 export default function SignInScreen() {
   return <Account />;
@@ -21,7 +23,7 @@ export default function SignInScreen() {
 
 /** Log in, or the signed-in account. As a modal it closes on success; as the Account tab it stays put. */
 export function Account({ tab = false }: { tab?: boolean }) {
-  const { account, colors, refresh, signIn, confirmMfa, signOut } = useAuth();
+  const { account, colors, refresh, signIn, confirmMfa, providerSignIn, signOut } = useAuth();
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
@@ -32,10 +34,10 @@ export function Account({ tab = false }: { tab?: boolean }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function submit() {
+  async function submit(provider?: string) {
     setBusy(true);
     setError("");
-    const result = needsCode ? await confirmMfa(code.trim()) : await signIn(identifier.trim(), password);
+    const result = provider ? await providerSignIn(provider) : needsCode ? await confirmMfa(code.trim()) : await signIn(identifier.trim(), password);
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
@@ -127,9 +129,10 @@ export function Account({ tab = false }: { tab?: boolean }) {
         )}
         <Button label={busy ? "Please wait…" : needsCode ? "Confirm" : "Log in"} onPress={() => { void submit(); }} disabled={busy} />
         {needsCode ? <Button label={useRecovery ? "Use an authenticator code" : "Use a recovery code"} tone="quiet" onPress={() => { setUseRecovery(!useRecovery); setCode(""); setError(""); }} disabled={busy} /> : <>
+          {providers.map(([id, name]) => <Button key={id} label={`Log in with ${name}`} tone="quiet" onPress={() => { void submit(id); }} disabled={busy} />)}
           <Button label="Create account" tone="quiet" onPress={() => openSite("/signup")} />
           <Button label="Forgot password" tone="quiet" onPress={() => openSite("/forgot")} />
-          <Text style={type.small}>Signed up with Google, Twitch, Discord or Kick? Use Forgot password on the website to add a password, then log in here.</Text>
+          {providers.length ? null : <Text style={type.small}>Signed up with Google, Twitch, Discord or Kick? Use Forgot password on the website to add a password, then log in here.</Text>}
         </>}
       </Frame>
       <TextLink label="Take It Down requests" url={takeItDownUrl()} />

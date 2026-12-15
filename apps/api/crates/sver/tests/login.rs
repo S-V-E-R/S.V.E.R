@@ -1198,6 +1198,111 @@ async fn exercise(app: App, mock: Mock) {
         "http://localhost:3000/mfa"
     );
 
+    // App sign-in (docs/MOBILE.md): the callback runs in the phone's browser, without the app's
+    // cookies, and hands sver://auth a one-time code that only the app holding the verifier can use.
+    let verifier = "app-verifier-kept-on-the-phone";
+    let challenge = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        <sha2::Sha256 as sha2::Digest>::digest(verifier),
+    );
+    let mut phone = Browser::new(router.clone(), 70);
+    let mut phone_browser = Browser::new(router.clone(), 71);
+    assert_eq!(
+        phone
+            .call(
+                "POST",
+                "/api/auth/oauth/google/start",
+                json!({"intent":"app","challenge":"short"})
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let app_code = async |phone: &mut Browser, phone_browser: &mut Browser, subject: &str| {
+        let v = phone
+            .ok(
+                "POST",
+                "/api/auth/oauth/google/start",
+                json!({"intent":"app","challenge":challenge}),
+            )
+            .await;
+        let url = url::Url::parse(v["url"].as_str().unwrap()).unwrap();
+        finish_oauth(phone_browser, "google", &url, subject).await["location"]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    let location = app_code(&mut phone, &mut phone_browser, "google-first").await;
+    let code = location
+        .strip_prefix("sver://auth?code=")
+        .unwrap()
+        .to_owned();
+    // A wrong verifier burns the code.
+    assert_eq!(
+        phone_browser
+            .call(
+                "POST",
+                "/api/auth/app-exchange",
+                json!({"code":code,"verifier":"not-the-verifier"})
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        phone
+            .call(
+                "POST",
+                "/api/auth/app-exchange",
+                json!({"code":code,"verifier":verifier})
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let location = app_code(&mut phone, &mut phone_browser, "google-first").await;
+    let code = location
+        .strip_prefix("sver://auth?code=")
+        .unwrap()
+        .to_owned();
+    // This account has 2FA, so the app gets the same code prompt as a password login.
+    let body = phone
+        .ok(
+            "POST",
+            "/api/auth/app-exchange",
+            json!({"code":code,"verifier":verifier}),
+        )
+        .await;
+    assert_eq!(body["requires_mfa"], true);
+    assert_eq!(
+        phone.call("GET", "/api/auth/me", Value::Null).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        phone
+            .call(
+                "POST",
+                "/api/auth/app-exchange",
+                json!({"code":code,"verifier":verifier})
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    // A provider login with no account behind it goes back to the app with the reason.
+    identity(
+        &mock,
+        "app-stranger",
+        "app-stranger-subject",
+        "app-stranger@example.invalid",
+        true,
+    );
+    assert!(
+        app_code(&mut phone, &mut phone_browser, "app-stranger")
+            .await
+            .starts_with("sver://auth?error=")
+    );
+
     // Email collision must not link or create another account.
     identity(
         &mock,
