@@ -545,6 +545,7 @@ pub fn router(app: App) -> Router {
             get(oauth::signup_details).post(oauth::finish_signup),
         )
         .route("/api/auth/oauth/{provider}/callback", get(oauth::callback))
+        .route("/api/auth/app-exchange", post(oauth::app_exchange))
         .route(
             "/api/auth/oauth/{provider}",
             axum::routing::delete(oauth::unlink),
