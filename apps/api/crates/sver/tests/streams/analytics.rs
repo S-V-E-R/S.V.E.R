@@ -289,9 +289,10 @@ pub async fn exercise(e: &Env) {
         json!([]),
         "a creator's report lists no other channels"
     );
-    // Open data: the weekly viewer figures are computed and withheld under 10 channels.
+    // Open data: the weekly viewer figures are computed and withheld under 10 channels. The visits
+    // above started up to 90 minutes ago, so early on a Monday (UTC) some fall in last week: sum both.
     sver::open_data::compute(&e.app).await.unwrap();
-    let hours: f64 = sqlx::query_scalar("SELECT value FROM public_stats WHERE period=to_char(now(),'IYYY-\"W\"IW') AND metric='watch_hours'")
+    let hours: f64 = sqlx::query_scalar("SELECT coalesce(sum(value),0) FROM public_stats WHERE period IN (to_char(now(),'IYYY-\"W\"IW'),to_char(now()-interval '1 week','IYYY-\"W\"IW')) AND metric='watch_hours'")
         .fetch_one(&e.app.db).await.unwrap();
     assert!(hours >= 0.6, "{hours}");
     let (_, data) = guest(e, "GET", "/api/open-data", Value::Null).await;

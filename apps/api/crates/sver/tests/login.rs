@@ -314,11 +314,88 @@ async fn exercise_account_changes(app: &App, a: &mut Browser, router: &Router, p
         .execute(&app.db)
         .await
         .unwrap();
+    // Direct messages (both sides, readable), fan art the account submitted elsewhere, and its
+    // ledger entries are exported; a message from before the account cleared the chat is not.
+    sqlx::query("INSERT INTO users(id,email,username,email_verified,date_of_birth) VALUES('ex-other','ex-other@example.invalid','ExOther',true,'1990-01-01')")
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let (first, second) = if user_id.as_str() < "ex-other" {
+        (user_id.as_str(), "ex-other")
+    } else {
+        ("ex-other", user_id.as_str())
+    };
+    sqlx::query("INSERT INTO dm_conversations(id,user_a,user_b) VALUES('ex-dm',$1,$2)")
+        .bind(first)
+        .bind(second)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    for (seq, sender, text) in [
+        (1, "ex-other", "cleared-before"),
+        (2, user_id.as_str(), "sent-by-me"),
+        (3, "ex-other", "reply-to-me"),
+    ] {
+        sqlx::query("INSERT INTO dm_messages(id,conversation_id,sender_id,body_sealed) VALUES($1,'ex-dm',$2,$3)")
+            .bind(format!("ex-dm-{seq}"))
+            .bind(sender)
+            .bind(sec::seal(app, "dm", text).unwrap())
+            .execute(&app.db)
+            .await
+            .unwrap();
+    }
+    sqlx::query("INSERT INTO dm_state(conversation_id,user_id,cleared_seq) SELECT 'ex-dm',$1,seq FROM dm_messages WHERE id='ex-dm-1'")
+        .bind(&user_id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO fan_art(id,channel_id,submitter_id,image_key,artist_name,status) VALUES('ex-art','ex-other',$1,'fan-art/ex.webp','Me','PENDING')")
+        .bind(&user_id)
+        .execute(&app.db)
+        .await
+        .unwrap();
+    {
+        // One transaction: the ledger checks each transaction balances when it commits.
+        let mut tx = app.db.begin().await.unwrap();
+        let valor = format!("valor:{user_id}");
+        sver::ledger::post(
+            &mut tx,
+            "test",
+            "ex-ledger",
+            json!({}),
+            &[(&valor, "valor", 100), ("valor:issued", "valor", -100)],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
     let (status, file, headers) = a.call("GET", "/api/auth/export", Value::Null).await;
     sqlx::query("DELETE FROM strikes WHERE id='ex-strike'")
         .execute(&app.db)
         .await
         .unwrap();
+    for cleanup in [
+        "DELETE FROM fan_art WHERE id='ex-art'",
+        "DELETE FROM dm_conversations WHERE id='ex-dm'",
+        "DELETE FROM users WHERE id='ex-other'",
+    ] {
+        sqlx::query(cleanup).execute(&app.db).await.unwrap();
+    }
+    let dms = &file["data"]["direct_messages"];
+    assert_eq!(dms[0]["with"], "ExOther", "{dms}");
+    let lines: Vec<(&str, &str)> = dms[0]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| (m["from"].as_str().unwrap(), m["body"].as_str().unwrap()))
+        .collect();
+    assert_eq!(lines, [("you", "sent-by-me"), ("them", "reply-to-me")]);
+    assert_eq!(file["data"]["fan_art"][0]["id"], "ex-art");
+    assert_eq!(
+        file["data"]["ledger"][0]["amount"], 100,
+        "{}",
+        file["data"]["ledger"]
+    );
     assert_eq!(file["data"]["strikes"][0]["message_to_user"], "Please stop");
     assert_eq!(status, StatusCode::OK);
     assert!(
@@ -345,6 +422,16 @@ async fn exercise_account_changes(app: &App, a: &mut Browser, router: &Router, p
     ] {
         assert!(!text.contains(secret), "export leaks {secret}");
     }
+    // Every foreign key to users is either exported or deliberately left out.
+    let mut db = app.db.acquire().await.unwrap();
+    assert_eq!(
+        sver::account::unexported_user_columns(&mut db)
+            .await
+            .unwrap(),
+        Vec::<String>::new(),
+        "add each column to account::SUBJECT_COLUMNS or OTHER_PEOPLE_COLUMNS"
+    );
+    drop(db);
     sqlx::query("UPDATE users SET email='first@example.invalid' WHERE id=$1")
         .bind(&user_id)
         .execute(&app.db)
