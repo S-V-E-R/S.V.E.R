@@ -280,7 +280,7 @@ pub async fn flag(db: &mut PgConnection, source: &str, removed: &str) -> Res<()>
     // One alert covers a batch of matches: skip it while an earlier one from the last hour is still
     // undelivered (a stuck job can't silence alerts for longer).
     let pending: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM staff_push_jobs WHERE delivered_at IS NULL AND created_at>now()-interval '1 hour')",
+        "SELECT EXISTS(SELECT 1 FROM staff_push_jobs WHERE delivered_at IS NULL AND payload IS NULL AND created_at>now()-interval '1 hour')",
     )
     .fetch_one(&mut *db)
     .await?;

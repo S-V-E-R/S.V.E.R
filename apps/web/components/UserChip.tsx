@@ -60,7 +60,7 @@ export function PlayerCardButton({ username, channel, className, title, data, ch
     if (result.ok) await load();
   }
   const attributes = Object.fromEntries(Object.entries(data ?? {}).filter(([, v]) => v !== undefined).map(([k, v]) => [`data-${k}`, v]));
-  return <span className="chip" ref={root}>
+  return <span className="user-chip" ref={root}>
     <button type="button" className={className ?? "chip-button"} title={title} aria-expanded={open} aria-haspopup="dialog" onClick={toggle} {...attributes}>{children}</button>
     {open && <span className="user-card panel frame" style={place} role="dialog" aria-label={`@${username}`}>
       {error ? <span className="muted">{error}</span> : !card ? <span className="muted">Loading…</span> : <>
@@ -101,7 +101,7 @@ export function PlayerCardButton({ username, channel, className, title, data, ch
 
 /** A user's name and avatar; linked chips open the player card on click. */
 export function UserChip({ user, size = 32 }: { user: Chip; size?: number }) {
-  if (!user.linked || !user.username) return <span className="chip"><Avatar sizes={null} name={user.display_name} size={size} /><span><strong>{user.display_name}</strong></span></span>;
+  if (!user.linked || !user.username) return <span className="user-chip"><Avatar sizes={null} name={user.display_name} size={size} /><span><strong>{user.display_name}</strong></span></span>;
   return <PlayerCardButton username={user.username}>
     <Avatar sizes={user.avatar} name={user.display_name} size={size} />{user.faction && <Crest faction={user.faction} size={18} />}<span><strong className="faction-name" data-faction={user.faction}>{user.display_name}</strong> <span className="handle">@{user.username}</span>{user.live && <> <span className="live badge">Live</span></>}</span>
   </PlayerCardButton>;
