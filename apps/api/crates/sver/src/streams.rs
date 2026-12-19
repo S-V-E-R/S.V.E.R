@@ -520,6 +520,7 @@ pub async fn save(
     settings(&mut tx, &user).await?;
     let body = apply(&mut tx, &user.id, None, &input).await?;
     tx.commit().await?;
+    stream_info_changed(&app, &user.id);
     Ok(Json(body))
 }
 #[derive(Deserialize)]
@@ -550,6 +551,12 @@ async fn save_captions(
     Ok(Json(
         json!({"size": input.size, "x": input.x, "y": input.y}),
     ))
+}
+/// Tells the channel's open watch pages (over chat) to reload the title and category now instead
+/// of at their next poll. Sent after commit, so the reload reads the saved row.
+fn stream_info_changed(app: &App, channel: &str) {
+    app.chat
+        .publish(channel, None, 0, json!({"type":"stream_info"}));
 }
 /// Saves the stream's details for the owner or, with `editor`, one of their channel editors (who
 /// can't turn the Mature label off). Same revision check either way; the edit records who made it.
@@ -703,6 +710,7 @@ async fn editor_save(
     )
     .await?;
     tx.commit().await?;
+    stream_info_changed(&app, &channel);
     Ok(Json(body))
 }
 async fn editors_json(db: &mut PgConnection, channel: &str) -> Result<Value> {

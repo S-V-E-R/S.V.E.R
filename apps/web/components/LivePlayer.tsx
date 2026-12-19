@@ -202,6 +202,17 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     const timer = setInterval(() => { if (!document.hidden) void load(); }, 15000);
     return () => clearInterval(timer);
   }, [load]);
+  // A saved title or category is pushed over chat; each viewer waits up to 2s so they don't all reload at once.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onInfo = (event: Event) => {
+      if ((event as CustomEvent<{ channel: string }>).detail.channel !== username.toLowerCase()) return;
+      clearTimeout(timer);
+      timer = setTimeout(() => void load(), Math.random() * 2000);
+    };
+    window.addEventListener("sver:stream-info", onInfo);
+    return () => { clearTimeout(timer); window.removeEventListener("sver:stream-info", onInfo); };
+  }, [username, load]);
 
   const broadcast = live?.live ? live.broadcast_id : null;
   // Plain strings so a poll returning the same URLs does not restart playback.
