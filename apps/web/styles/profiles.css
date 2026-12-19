@@ -58,7 +58,7 @@
 a.council-tile:hover strong{color:#fff}
 .council-live{position:absolute;top:8px;right:8px}
 .crown{position:absolute;top:6px;left:8px;color:var(--accent);font-size:18px;line-height:1}
-.chip{position:relative;display:inline-flex;align-items:center;gap:12px}
+.user-chip,.chip{position:relative;display:inline-flex;align-items:center;gap:12px}
 .chip-button{background:none;border:0;box-shadow:none;color:var(--ink);padding:0;min-height:0;gap:12px;font-family:var(--font-body);font-weight:400;font-size:inherit;letter-spacing:normal;text-align:left}
 .chip-button:hover:not(:disabled){background:none;color:var(--accent-light);filter:none}
 .user-card{position:absolute;top:calc(100% + 8px);left:0;z-index:30;width:300px;display:flex;flex-direction:column;gap:12px;padding:16px}
@@ -339,7 +339,7 @@ progress::-webkit-progress-bar{background:var(--bg)}progress::-webkit-progress-v
 .chat-gif{display:block;padding:0;margin:4px 0;border:0;background:none;cursor:pointer;max-width:min(220px,100%)}.chat-gif img{display:block;width:100%;height:auto;border-radius:4px}
 .gif-picker{grid-column:1/-1;border:1px solid var(--line);padding:8px;display:grid;gap:8px}.gif-picker-head{display:flex;gap:8px}.gif-picker-head input{flex:1;min-width:0}
 .gif-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:4px;max-height:240px;overflow-y:auto}.gif-grid button{display:block;padding:0;border:0;background:none;width:100%;cursor:pointer}.gif-grid img{display:block;width:100%;height:80px;object-fit:cover}.gif-credit{margin:0;text-align:right}
-.card-faction{display:flex;align-items:center;gap:8px;margin-top:2px;font-family:var(--font-label);letter-spacing:.1em;text-transform:uppercase;font-size:12px;color:var(--accent-light)}.card-level{font-size:12px}.card-actions{flex-wrap:wrap}.chat-name{display:inline;padding:0;min-height:0}.chat-messages .chip{display:inline;gap:0}
+.card-faction{display:flex;align-items:center;gap:8px;margin-top:2px;font-family:var(--font-label);letter-spacing:.1em;text-transform:uppercase;font-size:12px;color:var(--accent-light)}.card-level{font-size:12px}.card-actions{flex-wrap:wrap}.chat-name{display:inline;padding:0;min-height:0}.chat-messages .user-chip{display:inline;gap:0}
 /* Info bar under the player: uptime, Settings (stats for nerds, playback problem report). */
 .live-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .player-menu{margin-left:auto}

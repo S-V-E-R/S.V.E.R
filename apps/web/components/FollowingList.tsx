@@ -28,7 +28,6 @@ export function FollowingList({ page }: { page: PeoplePage | null }) {
       const following = (i.user.direct_follow !== false) !== (name ? unfollowed.has(name) : false);
       return <li key={name ?? i.followed_at} className="person-row">
         <UserChip user={i.user} size={40} />
-        {i.user.live && name && <Link href={`/${name}/live`} className="live badge">Live</Link>}
         <small className="muted followed-on">{i.guilds?.length ? <>Via {i.guilds.map((g, n) => <span key={g.slug}>{n > 0 && ", "}<Link href={`/g/${g.slug}`}>{g.name}</Link></span>)}</> : following ? <>Followed <time dateTime={i.followed_at}>{followedOn(i.followed_at)}</time></> : "Unfollowed"}</small>
         {name && <button type="button" className={following ? "small quiet" : "small"} disabled={busy === name} onClick={() => toggle(name, following)} aria-label={`${following ? "Unfollow" : "Follow"} @${name}`}>{following ? "Unfollow" : "Follow"}</button>}
       </li>;
