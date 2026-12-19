@@ -40,7 +40,7 @@ sha1 = "0.11"
 totp-rs = { version = "6.0", features = ["otpauth"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
 url = "2"
-email_address = "0.2"
+email_address = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
