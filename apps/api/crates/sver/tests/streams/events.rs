@@ -325,7 +325,14 @@ pub async fn exercise(e: &Env) {
         .await;
     e.sql("DELETE FROM guilds WHERE id='ev-guild'").await;
 
-    // Stream details are a public update event.
+    // Stream details are a public update event, and the channel's chat tells open watch pages.
+    let mut chat = format!("ws://{address}/api/chat/ws?channel=streamer")
+        .into_client_request()
+        .unwrap();
+    chat.headers_mut()
+        .insert("origin", e.app.config.origin.parse().unwrap());
+    let (mut chat, _) = tokio_tungstenite::connect_async(chat).await.unwrap();
+    super::chat::next_of(&mut chat, "snapshot").await;
     let settings = e.mine().await["settings"].clone();
     e.call(
         "PATCH",
@@ -333,6 +340,7 @@ pub async fn exercise(e: &Env) {
         json!({"title":"Events title","category_id":e.call("GET", "/api/categories", Value::Null).await["categories"][0]["id"],"revision":settings["revision"]}),
     )
     .await;
+    super::chat::next_of(&mut chat, "stream_info").await;
     let updated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM events WHERE topic='channel:streamer:update' AND data->>'title'='Events title')")
         .fetch_one(&e.app.db).await.unwrap();
     assert!(updated);

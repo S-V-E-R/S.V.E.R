@@ -30,7 +30,7 @@ export const SIGNATURE = /(?<!\S)[A-Za-z0-9_]{3,25}\/[A-Za-z0-9]{3,20}(?!\S)/g;
 const BOARD_EVENTS = new Set(["board_effect", "board_input", "board", "poll", "counters", "rally", "surge", "board_state", "board_result"]);
 type BoardEvent = { type: "board_effect" | "board_input" | "board" | "poll" | "counters" | "rally" | "surge" | "board_state" | "board_result"; source?: string };
 // `outside`: the channel's 7TV/BTTV/FFZ set changed too. `source`: a co-stream member's own event, named by its channel.
-type Event = ({ type: "snapshot" } & Snapshot) | { type: "emotes"; emotes?: ChannelEmote[]; outside?: boolean; allow_signatures?: boolean } | { type: "pin"; pinned: Message | null } | { type: "message"; message: Message } | { type: "ack"; id: string; message: Message } | { type: "error"; id?: string; message: string; retry?: number } | { type: "delete"; id: string } | { type: "raid"; raid: unknown; source?: string } | { type: "raid_cancelled"; id: string; source?: string } | { type: "system"; text: string } | { type: "protect"; until: string | null } | { type: "subs_only"; on: boolean } | { type: "room"; squad: string | null } | BoardEvent;
+type Event = ({ type: "snapshot" } & Snapshot) | { type: "emotes"; emotes?: ChannelEmote[]; outside?: boolean; allow_signatures?: boolean } | { type: "pin"; pinned: Message | null } | { type: "message"; message: Message } | { type: "ack"; id: string; message: Message } | { type: "error"; id?: string; message: string; retry?: number } | { type: "delete"; id: string } | { type: "raid"; raid: unknown; source?: string } | { type: "raid_cancelled"; id: string; source?: string } | { type: "system"; text: string } | { type: "stream_info" } | { type: "protect"; until: string | null } | { type: "subs_only"; on: boolean } | { type: "room"; squad: string | null } | BoardEvent;
 
 const time = (iso: string) => new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 const NONE: ChannelEmote[] = [];
@@ -397,6 +397,8 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
         // The player on this page runs the raid countdown (LivePlayer listens for this).
         else if (data.type === "raid" || data.type === "raid_cancelled") window.dispatchEvent(new CustomEvent("sver:raid", { detail: { channel, raid: data.type === "raid" ? data.raid : null } }));
         // Board presses, joystick moves, board changes, polls and counters go to the player's effects and the CrowdSync panels.
+        // A title, category or label change: the player reloads its details now instead of at the next poll.
+        else if (data.type === "stream_info") window.dispatchEvent(new CustomEvent("sver:stream-info", { detail: { channel } }));
         else if (BOARD_EVENTS.has(data.type)) window.dispatchEvent(new CustomEvent("sver:board", { detail: { channel, event: data } }));
         else if (data.type === "system") setNotice(data.text);
         else if (data.type === "error") {
