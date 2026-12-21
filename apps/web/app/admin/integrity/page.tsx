@@ -34,7 +34,7 @@ export default function Integrity() {
   }
   if (!cases) return <p className="loading">Loading…</p>;
   return <><h1>Viewer integrity</h1><Status state={state} />
-    <p className="muted">A case opens when a broadcast&apos;s share of uncounted viewers stays high. Uncounted viewers are already left out of every count; act against a streamer only with evidence that they caused the traffic. Issue strikes from the user&apos;s page so the normal appeal applies.</p>
+    <p className="muted">A case opens when a broadcast&apos;s share of uncounted viewers stays high. Uncounted viewers are already left out of every count; act against a streamer only with evidence that they caused the traffic. Holding payouts also keeps the streamer out of MAGNet. Issue strikes from the user&apos;s page so the normal appeal applies.</p>
     {cases.length === 0 ? <p className="muted">No cases.</p> : cases.map(c => <Section key={c.id} title={`@${c.username} · ${when(c.opened_at)} · ${c.status.toLowerCase()}`}>
       <ul className="list">{c.evidence.windows.map(w => <li key={w.at}>{when(w.at)}: {w.raw} sessions, {w.counted} counted ({w.trusted} trusted), {w.excluded} excluded, {w.pending} pending</li>)}</ul>
       <p className="muted">Signals: {Object.entries(c.evidence.flags).map(([k, n]) => `${k.replaceAll("_", " ")} ${n}`).join(", ") || "none"} · {c.evidence.networks_excluded} networks among excluded sessions · {c.evidence.guests} guests</p>

@@ -354,7 +354,8 @@ type SignalRow = (
 );
 /// Eligible streams for a lane, with their signals. Eligible: live 60+ seconds and not
 /// reconnecting, an active category (the lane's genre for genre lanes), not opted out, an eligible
-/// channel and no open integrity case. Public so tests can read the signals.
+/// channel and no payout hold from staff: an open integrity case alone never counts, because anyone
+/// can send bots at a channel. Public so tests can read the signals.
 pub async fn candidates(
     db: &mut PgConnection,
     lane: &str,
@@ -368,7 +369,7 @@ pub async fn candidates(
         "SELECT b.id,
           b.state='LIVE' AND b.started_at<=now()-make_interval(secs=>$2)
             AND NOT coalesce((SELECT opt_out FROM magnet_settings WHERE user_id=b.owner_id),false)
-            AND NOT EXISTS(SELECT 1 FROM integrity_cases ic WHERE ic.owner_id=b.owner_id AND ic.status='OPEN')
+            AND NOT EXISTS(SELECT 1 FROM integrity_cases ic WHERE ic.owner_id=b.owner_id AND ic.hold_payouts)
             AND ($1='global'
               OR ($1 IN ('myria','aetheron','glint') AND EXISTS(SELECT 1 FROM faction_members fm WHERE fm.user_id=b.owner_id AND fm.faction=$1))
               OR EXISTS(SELECT 1 FROM stream_settings s JOIN stream_categories c ON c.id=s.category_id WHERE s.owner_id=b.owner_id AND c.active AND c.genre=$1 AND coalesce(s.category_changed_at,'-infinity'::timestamptz)<=now()-make_interval(secs=>$7)))
@@ -1186,7 +1187,7 @@ async fn force(
             .any(|c| c.1.has(id));
         if !eligible {
             return Err(Fail::bad(
-                "That stream isn't eligible on this lane right now (opted out, under review, or not in this lane's genre or faction).",
+                "That stream isn't eligible on this lane right now (opted out, payouts held by staff, or not in this lane's genre or faction).",
             ));
         }
     }
