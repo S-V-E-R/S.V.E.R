@@ -13,6 +13,7 @@ use crate::{
     App, boards,
     profiles::{self, Fail, Res},
     security as sec,
+    studio::capped_body,
 };
 use axum::{Json, Router, extract::State, routing::get};
 use axum_extra::extract::cookie::CookieJar;
@@ -148,6 +149,8 @@ async fn pinned(app: &App, url: &str) -> Option<(reqwest::Client, url::Url)> {
         .ok()?;
     Some((client, parsed))
 }
+/// Most an account's DID document or PDS may answer: both come from the account, not S.V.E.R.
+const MAX_ANSWER: usize = 64 * 1024;
 /// The account a handle names, from Bluesky's AppView.
 async fn resolve(app: &App, handle: &str) -> Result<String, Why> {
     let response = app
@@ -190,7 +193,10 @@ async fn pds(app: &App, account: &str) -> Result<String, Why> {
     if response.status().is_server_error() || response.status().as_u16() == 429 {
         return Err(down());
     }
-    let doc: Value = response.json().await.map_err(|_| Why::Refused)?;
+    let doc: Value = capped_body(response, MAX_ANSWER)
+        .await
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or(Why::Refused)?;
     if doc["id"] != account {
         return Err(Why::Refused);
     }
@@ -228,7 +234,10 @@ async fn xrpc(
         .await
         .map_err(|_| Why::Down("Bluesky didn't answer.".into()))?;
     let status = response.status().as_u16();
-    let body: Value = response.json().await.unwrap_or(Value::Null);
+    let body: Value = capped_body(response, MAX_ANSWER)
+        .await
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(Value::Null);
     match status {
         200..=299 => Ok(body),
         401 => Err(Why::Refused),
