@@ -481,10 +481,24 @@ async fn subscribe(
 }
 
 /// The viewer's auto-renewing Stripe subscription in a channel.
-async fn renewing(app: &App, channel: &str, user: &str) -> Res<(String, i16)> {
+async fn renewing(db: impl sqlx::PgExecutor<'_>, channel: &str, user: &str) -> Res<(String, i16)> {
     sqlx::query_as("SELECT stripe_subscription,tier FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND stripe_subscription IS NOT NULL AND paid_through>now()")
-        .bind(channel).bind(user).fetch_optional(&app.db).await?
+        .bind(channel).bind(user).fetch_optional(db).await?
         .ok_or_else(|| Fail::conflict("You don't have an auto-renewing subscription here."))
+}
+
+/// Counts an upgrade once toward the under-18 cap (`support::month_cents`).
+async fn upgraded(
+    db: &mut PgConnection,
+    subscription: &str,
+    user: &str,
+    tier: i16,
+    cents: i64,
+) -> Res<()> {
+    sqlx::query("INSERT INTO checkout_sessions(id,user_id,kind,amount_cents,detail,status) VALUES($1,$2,'sub',$3,$4,'paid') ON CONFLICT(id) DO NOTHING")
+        .bind(format!("sub-upgrade:{subscription}:{tier}")).bind(user).bind(cents as i32).bind(json!({"tier": tier, "upgrade": true}))
+        .execute(db).await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -501,13 +515,31 @@ async fn upgrade(
 ) -> Res<Json<Value>> {
     let (user, channel, _) = payer(&app, &jar, &name).await?;
     let tier = tier(input.tier)?;
-    let (subscription, current) = renewing(&app, &channel, &user.id).await?;
+    // Each try holds a database connection while Stripe answers.
+    sec::reserve(&app, vec![format!("sub-upgrade:{}", user.id)], 10, 3600).await?;
+    let mut tx = app.db.begin().await?;
+    ledger::lock(&mut tx, &format!("checkout:{}", user.id)).await?;
+    let (subscription, current) = renewing(&mut *tx, &channel, &user.id).await?;
     if tier <= current {
         return Err(Fail::field(
             "tier",
             "Choose a higher tier. To move down, cancel and subscribe again when this month ends.",
         ));
     }
+    // The new tier is set first, so a renewal still due this month counts at its new price toward
+    // the under-18 cap. A refusal, or a charge Stripe declines, rolls all of this back.
+    sqlx::query(
+        "UPDATE channel_subs SET tier=$3,updated_at=now() WHERE channel_id=$1 AND user_id=$2",
+    )
+    .bind(&channel)
+    .bind(&user.id)
+    .bind(tier)
+    .execute(&mut *tx)
+    .await?;
+    // The prorated charge is at most the difference for a full month.
+    let cents = price(tier) - price(current);
+    support::card_gate(&mut tx, &user.id, cents, false).await?;
+    upgraded(&mut tx, &subscription, &user.id, tier, cents).await?;
     let sub = stripe::get(
         &app.http,
         &app.config.stripe,
@@ -537,14 +569,7 @@ async fn upgrade(
         Some(&format!("sver-upgrade-{subscription}-{tier}")),
     )
     .await?;
-    sqlx::query(
-        "UPDATE channel_subs SET tier=$3,updated_at=now() WHERE channel_id=$1 AND user_id=$2",
-    )
-    .bind(&channel)
-    .bind(&user.id)
-    .bind(tier)
-    .execute(&app.db)
-    .await?;
+    tx.commit().await?;
     Ok(Json(json!({"tier": tier})))
 }
 
@@ -564,7 +589,7 @@ async fn cancel(
             .fetch_optional(&app.db)
             .await?
             .ok_or_else(Fail::channel_missing)?;
-    let (subscription, _) = renewing(&app, &channel, &user.id).await?;
+    let (subscription, _) = renewing(&app.db, &channel, &user.id).await?;
     stripe::post(
         &app.http,
         &app.config.stripe,
@@ -797,6 +822,13 @@ pub(crate) async fn invoice_paid(app: &App, tx: &mut PgConnection, invoice: &Val
         .execute(&mut *tx).await?.rows_affected();
     if inserted == 0 {
         return Ok(());
+    }
+    // An upgrade whose answer from Stripe never arrived still counts toward the under-18 cap.
+    if reason == "subscription_update"
+        && cents > 0
+        && let Some(subscription) = details["subscription"].as_str()
+    {
+        upgraded(tx, subscription, user, tier, cents).await?;
     }
     // A $0 invoice (a kept gifted month's trial) adds no month: the gift already counted it.
     let month =

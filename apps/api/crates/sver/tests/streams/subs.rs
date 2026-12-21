@@ -667,6 +667,59 @@ pub async fn exercise(e: &Env) {
     assert_eq!(event(e, latest).await, StatusCode::OK);
     assert_eq!(mine(e, &gifter).await["mine"], Value::Null);
 
+    // Under 18, an upgrade counts toward the $50 a month: the price difference now, and a renewal
+    // still due this month at its new price.
+    let teen = person(e, "sb-teen", "SbTeen", true).await;
+    for statement in [
+        "UPDATE users SET date_of_birth=current_date - interval '15 years' WHERE id='sb-teen'",
+        "INSERT INTO guardian_consents(user_id) VALUES('sb-teen')",
+        "INSERT INTO channel_subs(channel_id,user_id,tier,paid_through,months,stripe_subscription) VALUES('stream-owner','sb-teen',1,(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC'-interval '1 millisecond',1,'sub_sb_teen')",
+        "INSERT INTO checkout_sessions(id,user_id,kind,amount_cents,status) VALUES('cs_sb_teen','sb-teen','valor',3502,'paid')",
+    ] {
+        e.sql(statement).await;
+    }
+    let upgrade = || post(e, &teen, "/subscription/upgrade", json!({"tier": 2}));
+    let upgrades = || async {
+        sqlx::query_as::<_, (i16, i64)>(
+            "SELECT tier,(SELECT count(*) FROM checkout_sessions WHERE user_id='sb-teen' AND kind='sub') FROM channel_subs WHERE user_id='sb-teen'",
+        )
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+    };
+    let calls = || e.fake.lock().unwrap().stripe.len();
+    let before = calls();
+    let (status, refused) = upgrade().await;
+    assert_eq!(
+        (status, refused["field"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("cents")),
+        "one cent over: {refused}"
+    );
+    assert_eq!((calls(), upgrades().await), (before, (1, 0)), "not charged");
+    e.sql("UPDATE checkout_sessions SET amount_cents=3501 WHERE id='cs_sb_teen'")
+        .await;
+    // A declined charge changes nothing.
+    e.fake.lock().unwrap().decline = Some("/v1/subscriptions/sub_sb_teen".into());
+    assert_ne!(upgrade().await.0, StatusCode::OK);
+    assert_eq!(upgrades().await, (1, 0));
+    e.fake.lock().unwrap().decline = None;
+    let (status, upgraded) = upgrade().await;
+    assert_eq!(status, StatusCode::OK, "{upgraded}");
+    assert_eq!(upgrades().await, (2, 1));
+    // Its invoice counts nothing twice, and counts it alone if Stripe's answer never arrived.
+    let paid = |id: &str| {
+        let mut paid = invoice(id, "sb-teen", 2, 300, "subscription_update", 60);
+        paid["data"]["object"]["parent"]["subscription_details"]["subscription"] =
+            json!("sub_sb_teen");
+        paid
+    };
+    assert_eq!(event(e, paid("in_sb_teen_1")).await, StatusCode::OK);
+    assert_eq!(upgrades().await, (2, 1));
+    e.sql("DELETE FROM checkout_sessions WHERE user_id='sb-teen' AND kind='sub'")
+        .await;
+    assert_eq!(event(e, paid("in_sb_teen_2")).await, StatusCode::OK);
+    assert_eq!(upgrades().await, (2, 1));
+
     let unbalanced: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (SELECT unit FROM ledger_entries GROUP BY unit HAVING sum(amount)<>0) u",
     )
