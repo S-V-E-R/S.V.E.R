@@ -1227,6 +1227,11 @@ async fn exercise(app: App, mock: Mock) {
             )
             .await;
         let url = url::Url::parse(v["url"].as_str().unwrap()).unwrap();
+        assert!(
+            url.query_pairs()
+                .any(|(k, v)| k == "prompt" && v == "select_account"),
+            "the provider always asks: {url}"
+        );
         finish_oauth(phone_browser, "google", &url, subject).await["location"]
             .to_str()
             .unwrap()
