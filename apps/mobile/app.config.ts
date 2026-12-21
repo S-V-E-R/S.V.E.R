@@ -52,7 +52,7 @@ const config: ExpoConfig = {
   },
   plugins: [
     "expo-router",
-    "expo-video",
+    ["expo-video", { supportsBackgroundPlayback: true, supportsPictureInPicture: true }],
     "expo-secure-store",
     "expo-font",
     // Valor packs through StoreKit 2 and Play Billing (src/valor.tsx). Not in Expo Go.
