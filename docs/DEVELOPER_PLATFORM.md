@@ -59,7 +59,7 @@ The server's own ffprobe decides what passes: an MP4 with H.264 video (16–4096
 
 One WebSocket, `wss://sver.tv/api/events`, where apps subscribe to topics instead of polling. This is the backbone for overlays, alerts, bots, SVER Desktop and Discord integrations.
 
-- **Protocol:** JSON messages `{"type":"method","id":…,"method":"subscribe","params":{"topics":[…]}}`, `unsubscribe` and `ping`. Replies carry the same `id`. Events arrive as `{"type":"event","topic":…,"data":…,"at":…}`. Compression is optional (permessage-deflate). Up to 200 topics per connection and 10 connections per app and user.
+- **Protocol:** JSON messages `{"type":"method","id":…,"method":"subscribe","params":{"topics":[…]}}`, `unsubscribe` and `ping`. Replies carry the same `id`. Events arrive as `{"type":"event","topic":…,"data":…,"at":…}`. Compression is optional (permessage-deflate). Up to 200 topics per connection and 10 connections per app and user. Without a token it's 10 per app and address, plus the chat sockets' limits for the address across every app (30 connects a minute, 100 open; an IPv6 /64 counts as one address). The server pings every 30 seconds and closes a connection that hasn't answered for 75; WebSocket libraries answer on their own.
 - **Public topics** (client ID only):
   - `channel:{name}:live`: went live or offline, title, category
   - `channel:{name}:update`: profile changes
