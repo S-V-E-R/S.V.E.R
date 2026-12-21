@@ -125,6 +125,8 @@ struct Live {
     delivery: String,
     /// The probe found closed captions in this broadcast's video.
     captions: bool,
+    /// The probe found B-frames, which SRS drops on the WebRTC path (choppy picture there).
+    b_frames: bool,
     /// The channel's default caption size (s, m, l) and position (center, fractions of the player).
     caption_size: Option<String>,
     caption_x: Option<f64>,
@@ -267,7 +269,7 @@ pub async fn live(
     axum::extract::Query(query): axum::extract::Query<LiveQuery>,
 ) -> Res<Response> {
     let owner = owner_id(&app, &name).await?;
-    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,coalesce(s.tags,'{}') AS tags,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
+    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,coalesce((b.health->>'b_frames_seen')::bool,false) AS b_frames,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,coalesce(s.tags,'{}') AS tags,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
         .bind(&owner).fetch_optional(&app.db).await?;
     let Some(b) = current else {
         // An offline channel may host a live one; its page shows that stream.
@@ -339,10 +341,11 @@ pub async fn live(
     // Over the measured WebRTC limit the broadcast is on the CDN (`tick`): no WHEP URL is offered,
     // and open players move within one 15-second poll. Otherwise WebRTC first; the player falls
     // back to HLS on failure, and `?transport=hls` (latency tests, or a viewer who prefers it)
-    // asks for HLS. Asking for HLS is always allowed.
+    // asks for HLS. Asking for HLS is always allowed. A stream with B-frames prefers HLS too: SRS
+    // drops B-frames for WebRTC, so direct viewers would get a fraction of the frames.
     // The nginx playback gate refuses WHEP for a broadcast on the CDN (streams::authorize_playback).
     let webrtc = webrtc.filter(|_| b.delivery == "webrtc" || hls.is_none());
-    let preferred = if webrtc.is_some() && query.transport.as_deref() != Some("hls") {
+    let preferred = if webrtc.is_some() && query.transport.as_deref() != Some("hls") && !(b.b_frames && hls.is_some()) {
         "webrtc"
     } else {
         "hls"
