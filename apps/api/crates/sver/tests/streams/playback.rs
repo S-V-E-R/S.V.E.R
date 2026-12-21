@@ -121,6 +121,14 @@ pub async fn exercise(e: &Env) {
         .await;
     let (_, captioned) = guest(e, "GET", "/api/channels/streamer/live", Value::Null).await;
     assert_eq!(captioned["captions"], true);
+    // B-frames: SRS drops them on WebRTC, so the player is pointed at HLS (WebRTC stays a fallback).
+    e.sql("UPDATE broadcasts SET health=health||'{\"b_frames_seen\":true}' WHERE public_id='pub-play'")
+        .await;
+    let (_, reordered) = guest(e, "GET", "/api/channels/streamer/live", Value::Null).await;
+    assert_eq!(reordered["playback"]["preferred"], "hls");
+    assert!(reordered["playback"]["webrtc"].is_string());
+    e.sql("UPDATE broadcasts SET health=health-'b_frames_seen' WHERE public_id='pub-play'")
+        .await;
     // The channel's default caption style: medium, centered near the bottom, until the owner saves one.
     assert_eq!(
         captioned["caption_style"],
