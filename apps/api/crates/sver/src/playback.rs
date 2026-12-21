@@ -345,7 +345,10 @@ pub async fn live(
     // drops B-frames for WebRTC, so direct viewers would get a fraction of the frames.
     // The nginx playback gate refuses WHEP for a broadcast on the CDN (streams::authorize_playback).
     let webrtc = webrtc.filter(|_| b.delivery == "webrtc" || hls.is_none());
-    let preferred = if webrtc.is_some() && query.transport.as_deref() != Some("hls") && !(b.b_frames && hls.is_some()) {
+    let preferred = if webrtc.is_some()
+        && query.transport.as_deref() != Some("hls")
+        && !(b.b_frames && hls.is_some())
+    {
         "webrtc"
     } else {
         "hls"
