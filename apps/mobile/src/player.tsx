@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AccessibilityInfo, Animated, AppState, Pressable, StyleSheet, Text, View } from "react-native";
-import { useEvent } from "expo";
+import { useEvent, useEventListener } from "expo";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { send } from "./api";
@@ -49,10 +49,20 @@ function Player({ url, generation, username, broadcastId, isOwner, needsCheck, o
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const stableUrl = useMemo(() => url, [identity, generation]);
   const source = useMemo(() => ({ uri: stableUrl, contentType: "hls" as const }), [stableUrl]);
-  const player = useVideoPlayer(source, instance => { instance.muted = mutedChoice; instance.play(); });
+  // Keeps playing with the app closed or in picture-in-picture.
+  const player = useVideoPlayer(source, instance => {
+    instance.muted = mutedChoice;
+    instance.staysActiveInBackground = true;
+    instance.showNowPlayingNotification = !mutedChoice;
+    instance.play();
+  });
   const { status } = useEvent(player, "statusChange", { status: player.status });
   const { muted } = useEvent(player, "mutedChange", { muted: player.muted });
   useEffect(() => { mutedChoice = muted; }, [muted]);
+  // Lock-screen controls only while sound is on: on iOS the notification stops other apps' audio even when muted.
+  // The player is a native object; `showNowPlayingNotification` is its setter (expo-video).
+  // eslint-disable-next-line react-hooks/immutability
+  useEventListener(player, "mutedChange", event => { player.showNowPlayingNotification = !event.muted; });
   // "loading" before the first frame is the stage's spinner moment; after it, it's buffering.
   const [started, setStarted] = useState(false);
   if (status === "readyToPlay" && !started) setStarted(true);
@@ -84,14 +94,16 @@ function Player({ url, generation, username, broadcastId, isOwner, needsCheck, o
     let id = "";
     void browserId().then(value => { id = value; });
     const timer = setInterval(() => {
-      if (!id || AppState.currentState !== "active" || !player.playing) return;
+      // Background and picture-in-picture still count on iOS, reported as not visible (a hidden browser
+      // tab). Android pauses JS timers with the activity, so there the view stops counting meanwhile.
+      if (!id || !player.playing) return;
       if (player.currentTime <= last.current) return;
       if (base.current === null) base.current = player.currentTime;
       last.current = player.currentTime;
       void send<{ recorded: boolean; needs_turnstile?: boolean }>("POST", `/api/channels/${encodeURIComponent(username)}/live/beat`, {
         broadcast_id: broadcastId,
         browser_id: id,
-        visible: true,
+        visible: AppState.currentState === "active",
         media_time: Math.max(0, player.currentTime - base.current),
       }).then(result => {
         if (result.ok && result.data.needs_turnstile) onTurnstileRef.current();
@@ -127,7 +139,7 @@ function Player({ url, generation, username, broadcastId, isOwner, needsCheck, o
 
   return (
     <View style={styles.fill}>
-      <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="contain" allowsPictureInPicture={false} />
+      <VideoView player={player} style={StyleSheet.absoluteFill} nativeControls={false} contentFit="contain" allowsPictureInPicture startsPictureInPictureAutomatically />
       <PlayerEffects username={username} />
       <Pressable style={StyleSheet.absoluteFill} onPress={() => (shown ? setShown(false) : touch())} accessibilityRole="button" accessibilityLabel={visible ? "Hide player controls" : "Show player controls"} />
       <View pointerEvents="box-none" style={[StyleSheet.absoluteFill, styles.chrome]}>
