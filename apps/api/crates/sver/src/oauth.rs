@@ -220,7 +220,8 @@ pub async fn start(
                 &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
             );
     }
-    if input.intent == "reauth" || input.intent == "link" || input.intent == "chat" {
+    // Ask the provider to show its page every time for these.
+    if matches!(input.intent.as_str(), "reauth" | "link" | "chat" | "app") {
         if p.name == "twitch" {
             url.query_pairs_mut().append_pair("force_verify", "true");
         } else {
