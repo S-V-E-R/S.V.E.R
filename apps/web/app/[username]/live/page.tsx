@@ -4,7 +4,7 @@ import { Board } from "../../../components/Board";
 import { CoStreamChat } from "../../../components/CoStreamChat";
 import { Crowd } from "../../../components/Crowd";
 import { LivePlayer } from "../../../components/LivePlayer";
-import { WatchLayout } from "../../../components/WatchLayout";
+import { WatchLayout, WatchView } from "../../../components/WatchLayout";
 import { PlaysControls } from "../../../components/PlaysControls";
 import { EditStreamInfo } from "../../../components/EditStreamInfo";
 import { channelMetadata, loadChannel, type ChannelParams } from "../../../lib/channel";
@@ -61,6 +61,7 @@ export default async function Live({ params }: { params: ChannelParams }) {
       </section>
     </LivePlayer>
     </div>}
+    <WatchView />
     <section className="streamer-bar" aria-label="Streamer">
       <Link href={`/${c.username}?home`} aria-label={`${c.display_name}'s channel`}>{c.faction ? <Crest faction={c.faction} size={48} /> : <Avatar sizes={c.avatar} name={c.display_name} size={48} />}</Link>
       <div className="streamer-name"><h1><Link href={`/${c.username}?home`}>{c.display_name}</Link></h1><p className="handle">@{c.username}</p><p className="streamer-tags">{c.faction && <Link href={`/factions/${c.faction}`} className="badge faction-tag">{factionInfo(c.faction).name}</Link>}<span className="muted">{c.follower_count.toLocaleString()} followers</span></p></div>
