@@ -56,7 +56,7 @@ A stream is eligible when it is:
 - live for at least 60 seconds and not reconnecting;
 - in a category allowed by the content rules;
 - not opted out. **Every channel is eligible by default**; a streamer can opt out of MAGNet in Creator Studio at any time, effective at the next tick;
-- from a channel that isn't restricted and has no open staff integrity case.
+- from a channel that isn't restricted and whose payouts staff aren't holding over an integrity case. An open case alone never counts: anyone can send bots at a channel (December 21, 2026).
 
 S.V.E.R Plays and other system channels are featured only when nothing else is live.
 
@@ -148,7 +148,7 @@ In `/admin`: enable or disable each MAGNet channel, force a stream onto a channe
 ### Implementation of MAGNet (October 5; `magnet.rs`, migration `0027_magnet.sql`)
 
 - **Lanes:** `global` plus one per Module 4 genre (`magnet_lanes`, created by the engine). Each lane ticks every 10 seconds with the 5-second media pass. `decide` is a pure function of the lane state and candidates. Its `Candidate` type has no field for viewer count, followers or money, so none can affect selection.
-- **Eligibility:** LIVE (not reconnecting) for 60+ seconds, an active category (the lane's genre on genre lanes), not opted out, an eligible channel and no OPEN integrity case. S.V.E.R Plays (`plays_runtime`) is a candidate only when nothing else is eligible.
+- **Eligibility:** LIVE (not reconnecting) for 60+ seconds, an active category (the lane's genre on genre lanes), not opted out, an eligible channel and no integrity case on which staff hold payouts. S.V.E.R Plays (`plays_runtime`) is a candidate only when nothing else is eligible.
 - **Switching:** moments and fair turns alternate (`last_kind`). The rules: a 45-second minimum hold, an 8-minute maximum (then a fair turn), at least 2 minutes between moments, and a moment must clearly beat the current stream (1.5×). Fair turns go to the stream that has waited longest on that lane (never-featured first). There's a 30-minute cooldown unless only one other stream is eligible, and a lone eligible stream holds. If the featured stream ends or becomes ineligible, the lane falls back at once; if nothing is eligible, it clears. A failed tick holds the current stream. A unit simulation proves every eligible stream is featured within 2 × n × 8 minutes, even beside a stream that's always having a moment.
 - **Signals** (each against the stream's own last 30 minutes; hardened October 7, below): distinct verified chatters per minute (accounts under 7 days count half; MAGNet-side messages never count), verified follows per minute, a raid arriving in the last 2 minutes, and the streamer's flag. The flag adds only to another elevated signal and can be used once every 10 minutes (Studio button or `/flag`). Thresholds come from `MAGNET_TUNING_FILE`; the repo holds safe defaults.
 - **Viewers:** `/magnet` and `/magnet/{genre}`. A switch is announced 5 seconds ahead with a still of the next stream and Stay. The player plays the featured broadcast, so its sessions count for that stream; leases are tagged with the lane for Studio history only. Viewers banned from, timed out in, or blocked by the featured channel get the holding card (no playback session) with other streams in the lane.
