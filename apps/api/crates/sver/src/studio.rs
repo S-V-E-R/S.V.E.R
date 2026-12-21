@@ -150,7 +150,8 @@ pub struct OEmbed {
     pub thumbnail_url: Option<String>,
     pub media_id: String,
 }
-async fn capped_body(mut response: reqwest::Response, cap: usize) -> Option<Vec<u8>> {
+/// A response body of at most `cap` bytes; a longer one is refused without reading the rest.
+pub(crate) async fn capped_body(mut response: reqwest::Response, cap: usize) -> Option<Vec<u8>> {
     let mut body = Vec::new();
     while let Ok(Some(chunk)) = response.chunk().await {
         body.extend_from_slice(&chunk);
