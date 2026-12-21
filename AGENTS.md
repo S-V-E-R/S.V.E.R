@@ -220,7 +220,7 @@ Adapted from Ponytail (github.com/dietrichgebert/ponytail, MIT). Lazy means effi
 
 ## Quality bar
 
-- Main has no branch protection: merge only when CI (`.github/workflows/ci.yml`) is green.
+- Main is protected by the "Protect main" ruleset: changes land only through a PR with a merge commit, once API, Web, Mobile and Secret scan (`.github/workflows/ci.yml`) pass. Nobody can bypass it. Renaming one of those CI jobs blocks every merge until the ruleset is updated. Never disable or loosen the ruleset unless Joe asks.
 - Before you push, run the checks for each app you touched:
   - API: in `apps/api`, `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`; then from the repo root, `pwsh -File scripts/dev.ps1 database` and `pwsh -File scripts/dev.ps1 test`. The test script loads `%USERPROFILE%\SVER-dev\login.env`; a bare `cargo test` fails without that environment and a local `sver_rebuild` database. Without `login.env` (a cloud session), run `cargo test` with the environment the CI `api` job sets, or leave it to CI and say so. FFmpeg and ffprobe must be installed.
   - Web, in `apps/web`: `pnpm typecheck`, `pnpm test`, `pnpm lint` (no new warnings), `pnpm build`. `pnpm build` and `pnpm dev` rewrite `next-env.d.ts`; don't commit that.
