@@ -175,7 +175,7 @@ pub async fn start(
     } else {
         p.scopes.as_str()
     };
-    let ip = sec::client_ip(&app, peer, &headers);
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     sec::reserve(&app, vec![format!("oauth:start:{ip}")], 20, 900).await?;
     let state = sec::token();
     let browser = sec::token();
@@ -689,7 +689,7 @@ pub async fn app_exchange(
     if input.code.is_empty() || input.code.len() > 128 || input.verifier.len() > 128 {
         return Err(Error::bad("That sign-in expired. Start again."));
     }
-    let ip = sec::client_ip(&app, peer, &headers);
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     sec::reserve(&app, vec![format!("oauth:app:{ip}")], 20, 900).await?;
     let mut tx = app.db.begin().await?;
     // Removed on any attempt, so a wrong verifier burns the code.
@@ -761,7 +761,7 @@ pub async fn finish_signup(
     let dob = sec::signup_identity(&input.username, &input.date_of_birth)?;
     let token_hash = signup_token(&app, &jar)?;
     let ip = sec::client_ip(&app, peer, &headers);
-    sec::reserve(&app, vec![format!("signup:{ip}")], 5, 900).await?;
+    sec::reserve(&app, vec![format!("signup:{}", sec::network(ip))], 5, 900).await?;
     sec::turnstile(&app, &input.turnstile_token, "signup", ip).await?;
     let mut tx = app.db.begin().await?;
     let pending: PendingSignup = sqlx::query_as("DELETE FROM oauth_signups WHERE token_hash=$1 AND expires_at>now() RETURNING provider,payload")

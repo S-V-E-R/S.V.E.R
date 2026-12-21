@@ -132,7 +132,7 @@ export default function DevelopersPage() {
 → {"type":"method","id":1,"method":"subscribe","params":{"topics":["channel:joe:live"]}}
 ← {"type":"reply","id":1,…}
 ← {"type":"event","id":42,"topic":"channel:joe:live","data":{"live":true},"at":"…"}`}</code></pre>
-          <p>Other methods are <code>unsubscribe</code>, <code>ping</code>, <code>history</code> (the last 50 chat messages) and <code>send</code> (chat, with <code>chat:write</code>). After a reconnect, subscribe again with <code>since</code> set to your last event ID to replay the past 5 minutes. A connection can have up to 200 topics, and each app and person up to 10 connections.</p>
+          <p>Other methods are <code>unsubscribe</code>, <code>ping</code>, <code>history</code> (the last 50 chat messages) and <code>send</code> (chat, with <code>chat:write</code>). After a reconnect, subscribe again with <code>since</code> set to your last event ID to replay the past 5 minutes. A connection can have up to 200 topics, and each app and person up to 10 connections. Without a token, that is per app and address, and an address can open 30 connections a minute across all apps.</p>
           <h3>Public topics (client ID only)</h3>
           <Table head={["Topic", "Events"]} rows={publicTopics} />
           <h3>Private topics (owner or moderator, with events:private)</h3>

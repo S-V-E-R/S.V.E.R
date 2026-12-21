@@ -481,7 +481,7 @@ async fn token(
     headers: HeaderMap,
     Form(input): Form<TokenRequest>,
 ) -> Response {
-    let ip = sec::client_ip(&app, peer, &headers);
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     match exchange(&app, ip, input).await {
         Ok(Ok(body)) => (StatusCode::OK, Json(body)).into_response(),
         Ok(Err((code, why))) => (
@@ -694,7 +694,9 @@ async fn device(
     Form(input): Form<DeviceRequest>,
 ) -> Response {
     let ip = sec::client_ip(&app, peer, &headers);
-    if let Err(error) = profiles::rate(&app, format!("oauth-device:{ip}"), 20, 3600).await {
+    if let Err(error) =
+        profiles::rate(&app, format!("oauth-device:{}", sec::network(ip)), 20, 3600).await
+    {
         return error.into_response();
     }
     let known: Result<bool, sqlx::Error> = sqlx::query_scalar(
@@ -892,7 +894,7 @@ pub async fn caller(
     // Per app and person; without a token, per app and address (the client ID is public, so one
     // requester mustn't spend an app's whole anonymous budget), as in events::socket.
     let key = match (&user, ip) {
-        (None, Some(ip)) => format!("api:{client}:-:{ip}"),
+        (None, Some(ip)) => format!("api:{client}:-:{}", sec::network(ip)),
         _ => format!("api:{client}:{}", user.as_deref().unwrap_or("-")),
     };
     let reserved = sec::reserve(app, vec![key.clone()], API_LIMIT, 60).await?;

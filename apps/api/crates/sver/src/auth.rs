@@ -271,7 +271,7 @@ pub async fn username_availability(
     headers: HeaderMap,
     Query(input): Query<UsernameCheck>,
 ) -> Result<Json<Value>> {
-    let ip = sec::client_ip(&app, peer, &headers);
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     sec::reserve(&app, vec![format!("username-check:{ip}")], 60, 60).await?;
     if let Err(error) = sec::validate_username(&input.username) {
         return Ok(Json(json!({"available":false,"message":error.1})));
@@ -345,7 +345,7 @@ pub async fn signup(
     let dob = sec::signup_identity(&input.username, &input.date_of_birth)?;
     let email = sec::email(&input.email)?;
     let ip = sec::client_ip(&app, peer, &headers);
-    sec::reserve(&app, vec![format!("signup:{ip}")], 5, 900).await?;
+    sec::reserve(&app, vec![format!("signup:{}", sec::network(ip))], 5, 900).await?;
     sec::turnstile(&app, &input.turnstile_token, "signup", ip).await?;
     let hash = sec::new_password(&app, input.password).await?;
     let mut tx = app.db.begin().await?;
@@ -392,7 +392,7 @@ pub async fn login(
         || format!("login:identifier:{}", sec::digest(&identifier)),
         |user| format!("login:user:{}", user.id),
     );
-    let ip = sec::client_ip(&app, peer, &headers);
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     let mut permits = sec::reserve(
         &app,
         vec![format!("{account_key}:ip:{ip}"), format!("login:ip:{ip}")],
@@ -445,7 +445,7 @@ pub async fn mfa_login(
         .get(&aux_name(&app, "mfa"))
         .ok_or_else(Error::auth)?
         .value();
-    let ip = sec::client_ip(&app, peer, &headers);
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     let challenge: Challenge = sqlx::query_as("SELECT * FROM challenges WHERE token_hash=$1 AND browser_hash=$2 AND kind='mfa' AND expires_at>now()")
         .bind(sec::digest(&token)).bind(sec::digest(browser)).fetch_optional(&app.db).await?.ok_or_else(Error::auth)?;
     let permits = sec::reserve(
@@ -618,7 +618,7 @@ pub async fn reauth(
 ) -> Result<Json<Value>> {
     let (tx, user, session_info) = session(&app, &jar, true).await?;
     tx.commit().await?;
-    let ip = sec::client_ip(&app, peer, &headers);
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     let permits = sec::reserve(
         &app,
         vec![
@@ -709,7 +709,13 @@ pub async fn forgot(
 ) -> Result<Json<Value>> {
     let email = sec::email(&input.email)?;
     let ip = sec::client_ip(&app, peer, &headers);
-    sec::reserve(&app, vec![format!("forgot:ip:{ip}")], 5, 900).await?;
+    sec::reserve(
+        &app,
+        vec![format!("forgot:ip:{}", sec::network(ip))],
+        5,
+        900,
+    )
+    .await?;
     sec::turnstile(&app, &input.turnstile_token, "recovery", ip).await?;
     // Apply the same per-email cooldown whether or not an account exists.
     let cooldown = sec::reserve(
@@ -746,7 +752,7 @@ pub async fn reset(
     headers: HeaderMap,
     Json(input): Json<Reset>,
 ) -> Result<Json<Value>> {
-    let ip = sec::client_ip(&app, peer, &headers);
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     sec::reserve(&app, vec![format!("reset:ip:{ip}")], 5, 900).await?;
     // Reject invalid links before doing a network lookup or expensive hash; consume atomically below.
     let (tx, _) = consume(&app, &input.token, "reset").await?;

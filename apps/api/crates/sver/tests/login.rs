@@ -1795,9 +1795,11 @@ async fn exercise(app: App, mock: Mock) {
         .await
         .unwrap();
 
-    // Five failed attempts, fixed cooldown that blocked retries cannot extend.
+    // Five failed attempts, fixed cooldown that blocked retries cannot extend. Another address in
+    // the same IPv6 /64 is the same attacker.
     let mut attacker = Browser::new(router.clone(), 41);
-    for _ in 0..5 {
+    for i in 0..5 {
+        attacker.ip = format!("[2001:db8:1:2::{i}]:12000").parse().unwrap();
         assert_eq!(
             attacker
                 .call(
@@ -1819,11 +1821,12 @@ async fn exercise(app: App, mock: Mock) {
         .await;
     assert_eq!(blocked.0, StatusCode::TOO_MANY_REQUESTS);
     assert!(blocked.2.contains_key("retry-after"));
-    let expiration: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT expires_at FROM rate_limits WHERE key='login:ip:192.0.2.41'")
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
+    let expiration: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT expires_at FROM rate_limits WHERE key='login:ip:2001:db8:1:2::'",
+    )
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
     let _ = attacker
         .call(
             "POST",
@@ -1831,11 +1834,12 @@ async fn exercise(app: App, mock: Mock) {
             json!({"email":"legacy@example.invalid","password":"wrong"}),
         )
         .await;
-    let unchanged: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT expires_at FROM rate_limits WHERE key='login:ip:192.0.2.41'")
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
+    let unchanged: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT expires_at FROM rate_limits WHERE key='login:ip:2001:db8:1:2::'",
+    )
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
     assert_eq!(expiration, unchanged);
     sqlx::query("UPDATE rate_limits SET expires_at=now()-interval '1 second'")
         .execute(&app.db)
