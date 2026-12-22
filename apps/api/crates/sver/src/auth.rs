@@ -126,12 +126,12 @@ pub async fn session<'a>(
     {
         return Err(Error::denied("This account is pending deletion."));
     }
-    sqlx::query(
-        "UPDATE sessions SET last_seen_at=now(),expires_at=now()+interval '30 days' WHERE id=$1",
-    )
-    .bind(&session.id)
-    .execute(&mut *tx)
-    .await?;
+    // Session rows don't outlive a sign-out or 30 quiet days, so the account keeps its own last visit.
+    sqlx::query("WITH seen AS (UPDATE users SET last_seen_at=now() WHERE id=$2 AND last_seen_at<now()-interval '1 day') UPDATE sessions SET last_seen_at=now(),expires_at=now()+interval '30 days' WHERE id=$1")
+        .bind(&session.id)
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
     Ok((tx, user, session))
 }
 pub fn renew(app: &App, jar: CookieJar) -> CookieJar {
@@ -155,6 +155,10 @@ pub async fn new_session(
     let token = sec::token();
     sqlx::query("INSERT INTO sessions(id,token_hash,user_id,auth_version,user_agent,mfa_verified) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(uuid::Uuid::new_v4().to_string()).bind(sec::digest(&token)).bind(&user.id).bind(user.auth_version).bind(user_agent(headers)).bind(mfa).execute(&mut *db).await?;
+    sqlx::query("UPDATE users SET last_seen_at=now() WHERE id=$1")
+        .bind(&user.id)
+        .execute(&mut *db)
+        .await?;
     // Preserve the legacy ten-device ceiling, evicting the oldest sessions.
     sqlx::query("DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id DESC OFFSET 10)").bind(&user.id).execute(&mut *db).await?;
     Ok(jar.add(cookie(app, app.config.cookie_name(), &token, 30 * 86400)))
