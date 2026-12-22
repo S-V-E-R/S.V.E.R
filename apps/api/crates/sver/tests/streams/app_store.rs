@@ -935,6 +935,29 @@ pub async fn exercise(db: sqlx::PgPool) {
     sweep(&dev).await;
     assert_eq!(balance(&dev, "valor:st-spender").await, 100);
 
+    // A purchase Google can no longer show is still taken back once its voided list has it.
+    google(
+        &fake,
+        "gq-3",
+        "tv.sver.app.valor.100",
+        2,
+        "PURCHASED",
+        &spender_token,
+        true,
+    );
+    assert_eq!(claim_google(&dev, &spender, "gq-3").await.1["valor"], 300);
+    fake.lock().unwrap().google.remove("gq-3");
+    fake.lock().unwrap().voided = vec![
+        json!({"purchaseToken": "gq-3", "voidedQuantity": 1}),
+        json!({"purchaseToken": "gq-unknown"}),
+    ];
+    sweep(&dev).await;
+    sweep(&dev).await;
+    assert_eq!(balance(&dev, "valor:st-spender").await, 200, "once");
+    fake.lock().unwrap().voided = vec![json!({"purchaseToken": "gq-3"})];
+    sweep(&dev).await;
+    assert_eq!(balance(&dev, "valor:st-spender").await, 100);
+
     // Under 18: the pre-check needs a guardian; store packs and open intents share the $50 cap
     // with card checkouts; a purchase completed over the cap is credited anyway and flagged.
     let (teen, teen_token) = person(&dev, "st-teen", 15).await;
