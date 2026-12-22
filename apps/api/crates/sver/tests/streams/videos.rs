@@ -1049,6 +1049,50 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
         json!({"approve":true,"reason":"Suitable clip"}),
     )
     .await;
+    // Moderators review clips but never delete one: not directly, and not by rejecting a clip
+    // that was already approved.
+    let moderator = person(e, "video-mod", "VideoMod", true).await;
+    e.sql("INSERT INTO channel_moderators(channel_id,user_id) VALUES('stream-owner','video-mod')")
+        .await;
+    let one = format!("/api/videos/{queued}");
+    let page = call(e, "GET", &one, Some(&moderator), Value::Null).await.1;
+    assert_eq!(
+        (&page["can_manage"], &page["can_delete"]),
+        (&json!(true), &json!(false))
+    );
+    let deleted = call(e, "DELETE", &one, Some(&moderator), Value::Null).await;
+    assert_eq!(deleted.0, StatusCode::FORBIDDEN);
+    let rejected = call(
+        e,
+        "POST",
+        &format!("{one}/approval"),
+        Some(&moderator),
+        json!({"approve":false,"reason":"Not suitable"}),
+    )
+    .await;
+    assert_eq!(rejected.0, StatusCode::CONFLICT);
+    // The clip saved with a timeout or ban stays for its 90 days, whoever asks.
+    let request_key: String = sqlx::query_scalar("SELECT request_key FROM videos WHERE id=$1")
+        .bind(queued)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    for key in ["evidence:synthetic", &request_key] {
+        sqlx::query("UPDATE videos SET request_key=$2 WHERE id=$1")
+            .bind(queued)
+            .bind(key)
+            .execute(&e.app.db)
+            .await
+            .unwrap();
+        let page = e.call("GET", &one, Value::Null).await;
+        assert_eq!(page["can_delete"], key == request_key);
+        if key != request_key {
+            for person in [&e.cookie, &viewer, &moderator] {
+                let deleted = call(e, "DELETE", &one, Some(person), Value::Null).await;
+                assert_eq!(deleted.0, StatusCode::FORBIDDEN);
+            }
+        }
+    }
     assert_eq!(
         call(
             e,

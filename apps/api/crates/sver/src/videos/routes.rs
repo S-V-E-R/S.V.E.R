@@ -129,12 +129,12 @@ async fn page(
         format!("/api/videos/{id}/playlist?ticket={ticket}")
     };
     let is_owner = user.as_ref().is_some_and(|u| u.id == owner);
-    let can_delete = is_owner
+    let can_delete = (is_owner
         || (video.kind == "CLIP"
-            && (can_manage
-                || user
-                    .as_ref()
-                    .is_some_and(|u| Some(&u.id) == video.clipper_id.as_ref())));
+            && user
+                .as_ref()
+                .is_some_and(|u| Some(&u.id) == video.clipper_id.as_ref())))
+        && !is_evidence(&mut db, &id).await?;
     Ok(Json(
         json!({"video":video,"channel":profiles::chip(&app,&channel),"live":crate::playback::is_live(&mut db,owner).await?,"chapters":chapters,"signed_in":user.is_some(),"is_owner":is_owner,"can_manage":can_manage,"can_delete":can_delete,"can_download":can_download,"can_highlight":is_owner,"chat_replay":settings.chat_replay,"clip_permission":settings.clip_permission,"playback":playback,"thumbnail":video.thumbnail_key.as_ref().map(|_|format!("/api/videos/{id}/thumbnail?ticket={ticket}"))}),
     ))
@@ -471,6 +471,15 @@ async fn edit(
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }
+/// The clip saved with a timeout or ban (`spotlight::evidence`): it stays for its 90 days.
+async fn is_evidence(db: &mut PgConnection, id: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM videos WHERE id=$1 AND request_key LIKE 'evidence:%')",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?)
+}
 async fn remove(
     State(app): State<App>,
     jar: CookieJar,
@@ -479,13 +488,14 @@ async fn remove(
     let user = owner(&app, &jar).await?;
     let video = load(&mut *app.db.acquire().await?, &id).await?;
     let allowed = video.owner_id.as_deref() == Some(&user.id)
-        || (video.kind == "CLIP"
-            && (video.clipper_id.as_deref() == Some(&user.id)
-                || moderation::role_of(&app, video.owner_id.as_deref().unwrap_or(""), &user)
-                    .await?
-                    .is_some()));
+        || (video.kind == "CLIP" && video.clipper_id.as_deref() == Some(&user.id));
     if !allowed {
         return Err(Fail::denied("You can't delete this recording."));
+    }
+    if is_evidence(&mut *app.db.acquire().await?, &id).await? {
+        return Err(Fail::denied(
+            "This clip is evidence for a timeout or ban. It's deleted after 90 days.",
+        ));
     }
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT id FROM videos WHERE id=$1 FOR UPDATE")
@@ -518,7 +528,8 @@ async fn approve(
         return Err(Fail::bad("Give a review reason of up to 500 characters."));
     }
     let mut tx = app.db.begin().await?;
-    sqlx::query("UPDATE videos SET approval=$2,beacon_approved=$3,revision=revision+1 WHERE id=$1")
+    // Rejecting deletes the clip, so it only works on one still waiting for approval.
+    let reviewed = sqlx::query("UPDATE videos SET approval=$2,beacon_approved=$3,revision=revision+1 WHERE id=$1 AND ($2='APPROVED' OR approval='PENDING')")
         .bind(&id)
         .bind(if input.approve {
             "APPROVED"
@@ -527,7 +538,11 @@ async fn approve(
         })
         .bind(input.approve && user.id == channel)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+    if reviewed == 0 {
+        return Err(Fail::conflict("This clip isn't waiting for approval."));
+    }
     crate::safety::audit(
         &mut tx,
         Some(&user.id),
