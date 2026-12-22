@@ -702,7 +702,39 @@ async fn beacons_publish_watermark_count_and_remove() {
         Value::Null,
     )
     .await;
+    // WebM uploads work like MP4 and MOV ones.
+    let webm_file = root.join("good.webm");
+    ffmpeg(&[
+        "-i",
+        tall_file.to_str().unwrap(),
+        "-c:v",
+        "libvpx",
+        "-deadline",
+        "realtime",
+        "-c:a",
+        "libopus",
+        webm_file.to_str().unwrap(),
+    ]);
+    let webm = e
+        .call("POST", "/api/me/beacons", upload("WebM build"))
+        .await;
+    let webm_id = webm["id"].as_str().unwrap().to_string();
+    put_bytes(
+        &e,
+        webm["upload"]["url"].as_str().unwrap(),
+        std::fs::read(&webm_file).unwrap(),
+    )
+    .await;
+    e.call(
+        "POST",
+        &format!("/api/beacons/{webm_id}/complete"),
+        Value::Null,
+    )
+    .await;
     work(&e.app).await;
+    assert_eq!(beacon(&e, &webm_id).await["status"], "PUBLISHED");
+    e.call("DELETE", &format!("/api/beacons/{webm_id}"), Value::Null)
+        .await;
     assert_eq!(
         beacon(&e, &fake_id).await["failure"],
         "That file isn't a video we can read."

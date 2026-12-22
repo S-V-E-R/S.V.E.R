@@ -78,8 +78,10 @@ fn args(input: &str, format: Option<&str>, per_second: bool) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
-    if let Some(format) = format {
-        args.extend(["-f".into(), format.into()]);
+    match format {
+        Some(format) => args.extend(["-f".into(), format.into()]),
+        // A file on disk can be an upload as it arrived.
+        None => args.extend(crate::beacons::worker::UPLOAD_INPUT.map(String::from)),
     }
     args.extend(["-i".into(), input.into(), "-map".into(), "0:v:0".into()]);
     let thin = if per_second {

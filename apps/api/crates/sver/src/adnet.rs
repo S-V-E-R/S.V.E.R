@@ -240,10 +240,11 @@ async fn video(bytes: Vec<u8>, portrait: bool) -> Res<(media::Processed, i64)> {
         ));
     }
     let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
-    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"]
+    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         .map(String::from)
         .to_vec();
-    args.push(path(&source));
+    args.extend(crate::beacons::worker::UPLOAD_INPUT.map(String::from));
+    args.extend(["-i".into(), path(&source)]);
     args.extend(
         [
             "-t",

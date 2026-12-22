@@ -435,6 +435,10 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
         Duration::from_secs(60),
         Command::new("ffprobe")
             .args([
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                "mov",
                 "-v",
                 "error",
                 "-print_format",
@@ -467,7 +471,9 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
     let Ok(remux) = tokio::time::timeout(
         Duration::from_secs(300),
         Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+            .args(["-protocol_whitelist", "file"])
+            .args(["-format_whitelist", "mov", "-i"])
             .arg(&input)
             .args([
                 "-map",

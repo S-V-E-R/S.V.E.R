@@ -153,11 +153,20 @@ pub struct Probe {
     pub height: i64,
     pub bytes: u64,
 }
+/// Before every input that came from an upload: FFmpeg opens it as an MP4, MOV or WebM file and never
+/// tries its other parsers.
+pub const UPLOAD_INPUT: [&str; 4] = [
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,matroska",
+];
 /// The server's own reading of a file. Type, length and size never come from the browser.
 pub async fn probe(path: &Path) -> Result<Probe, &'static str> {
     let output = tokio::time::timeout(
         Duration::from_secs(60),
         Command::new("ffprobe")
+            .args(UPLOAD_INPUT)
             .args([
                 "-v",
                 "error",
@@ -370,6 +379,7 @@ async fn run(args: &[String], seconds: u64, dir: &Path) -> Result<(), Stop> {
 }
 async fn has_audio(path: &Path) -> bool {
     Command::new("ffprobe")
+        .args(UPLOAD_INPUT)
         .args([
             "-v",
             "error",
@@ -550,8 +560,10 @@ async fn process(app: &App, job: &Job, token: &str) -> Result<(), Stop> {
         scratch.0.join("thumb.webp"),
     );
     let audio = has_audio(&source).await;
-    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"]
+    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         .iter()
+        .chain(&UPLOAD_INPUT)
+        .chain(&["-i"])
         .map(|s| s.to_string())
         .collect();
     args.push(source.to_string_lossy().into_owned());
