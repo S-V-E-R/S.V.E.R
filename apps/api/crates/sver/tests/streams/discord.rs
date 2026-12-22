@@ -444,6 +444,48 @@ pub async fn exercise(e: &Env) {
     let gone = e.call("DELETE", "/api/me/discord", Value::Null).await;
     assert_eq!(gone["left"], false);
     assert_eq!(taken(&calls), ["DELETE 700 21"]);
+    // Removed and added again, it still asks for all of that: staff start on the home server, and
+    // anyone else who picks it there goes back to Discord for the rest.
+    let full = (268_454_912 | sver::discord::home::needed()).to_string();
+    let asks = |url: &str| -> std::collections::HashMap<String, String> {
+        let url = url::Url::parse(url).unwrap();
+        url.query_pairs().into_owned().collect()
+    };
+    let install = async || {
+        let view = e.call("POST", "/api/me/discord/install", Value::Null).await;
+        asks(view["url"].as_str().unwrap())
+    };
+    e.sql("INSERT INTO staff_roles(user_id,role) VALUES('stream-owner','admin')")
+        .await;
+    let page = install().await;
+    assert_eq!((&page["permissions"], &*page["guild_id"]), (&full, "900"));
+    assert_eq!(page["disable_guild_select"], "false");
+    e.sql("DELETE FROM staff_roles WHERE user_id='stream-owner'")
+        .await;
+    let page = install().await;
+    assert_eq!(page["permissions"], "268454912");
+    assert!(!page.contains_key("guild_id"));
+    let returned = async |state: &str| {
+        let request = Request::builder()
+            .uri(back("good", state))
+            .header("cookie", format!("sver_dev={}", e.cookie))
+            .extension(ConnectInfo(
+                "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
+            ))
+            .body(Body::empty())
+            .unwrap();
+        let response = sver::router(e.app.clone()).oneshot(request).await.unwrap();
+        response.headers()["location"].to_str().unwrap().to_string()
+    };
+    let page = asks(&returned(&page["state"]).await);
+    assert_eq!((&page["permissions"], &*page["guild_id"]), (&full, "900"));
+    assert_eq!(
+        returned(&page["state"]).await,
+        "/studio/discord?linked=1",
+        "asked for everything, so once is enough"
+    );
+    e.call("DELETE", "/api/me/discord", Value::Null).await;
+    taken(&calls);
     e.sql("DELETE FROM discord_home").await;
     // Nor a server another channel linked too.
     readd().await;

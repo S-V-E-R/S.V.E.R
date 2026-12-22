@@ -393,17 +393,27 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
 /// POST /api/me/discord/install: Discord's "add to server" page for this channel.
 async fn install(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let me = profiles::signed_in(&app, &jar).await?;
-    let Some(p) = client(&app).filter(|_| available(&app)) else {
+    Ok(Json(json!({"url": install_url(&app, &me.id).await?})))
+}
+/// Adding the bot again can reset its permissions to the ones asked for, so for the home server the
+/// page asks for everything the community bot needs. A channel linked to it gets only that server;
+/// a staff member with no link gets it picked already. Anyone else who picks it is sent back for
+/// the rest (`link`).
+async fn install_url(app: &App, account: &str) -> Res<String> {
+    let Some(p) = client(app).filter(|_| available(app)) else {
         return Err(Fail::unavailable("The Discord bot isn't available yet."));
     };
-    // The state names this account and expires in 10 minutes; sealed, so it can't be forged.
-    let expires = chrono::Utc::now().timestamp() + 600;
-    let state = sec::seal(&app, "discord-install", &format!("{}:{expires}", me.id))?;
-    // Adding the bot again can reset its permissions to the ones asked for, so on the home server
-    // the page asks for everything the community bot needs, and offers only that server.
-    let home: Option<String> = sqlx::query_scalar("SELECT s.guild_id FROM discord_servers s JOIN discord_home h ON h.guild_id=s.guild_id WHERE s.channel_id=$1")
-        .bind(&me.id).fetch_optional(&app.db).await?;
+    let home: Option<(String, bool)> = sqlx::query_as("SELECT h.guild_id,s.channel_id IS NOT NULL FROM discord_home h LEFT JOIN discord_servers s ON s.channel_id=$1 WHERE s.guild_id=h.guild_id OR (s.channel_id IS NULL AND EXISTS(SELECT 1 FROM staff_roles WHERE user_id=$1 AND role='admin'))")
+        .bind(account).fetch_optional(&app.db).await?;
     let permissions = PERMISSIONS | home.as_ref().map_or(0, |_| home::needed());
+    // The state names this account and what was asked for, and expires in 10 minutes; sealed, so it
+    // can't be forged.
+    let expires = chrono::Utc::now().timestamp() + 600;
+    let state = sec::seal(
+        app,
+        "discord-install",
+        &format!("{account}:{expires}:{permissions}"),
+    )?;
     let mut url = url::Url::parse("https://discord.com/oauth2/authorize")
         .map_err(|_| Fail::bad("Invalid URL."))?;
     url.query_pairs_mut()
@@ -411,15 +421,15 @@ async fn install(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         .append_pair("scope", "bot identify")
         .append_pair("permissions", &permissions.to_string())
         .append_pair("response_type", "code")
-        .append_pair("redirect_uri", &callback(&app))
+        .append_pair("redirect_uri", &callback(app))
         .append_pair("integration_type", "0")
         .append_pair("state", &state);
-    if let Some(guild) = &home {
+    if let Some((guild, linked)) = &home {
         url.query_pairs_mut()
             .append_pair("guild_id", guild)
-            .append_pair("disable_guild_select", "true");
+            .append_pair("disable_guild_select", &linked.to_string());
     }
-    Ok(Json(json!({"url": url.as_str()})))
+    Ok(url.into())
 }
 
 #[derive(Deserialize)]
@@ -436,21 +446,26 @@ async fn callback_route(
 ) -> Redirect {
     let target = |outcome: &str| Redirect::to(&format!("/studio/discord?{outcome}"));
     match link(&app, &jar, input).await {
-        Ok(()) => target("linked=1"),
+        Ok(None) => target("linked=1"),
+        Ok(Some(again)) => Redirect::to(&again),
         Err(e) => target(&format!(
             "error={}",
             url::form_urlencoded::byte_serialize(e.message.as_bytes()).collect::<String>()
         )),
     }
 }
-async fn link(app: &App, jar: &CookieJar, input: Callback) -> Res<()> {
+/// Links the server. Returns Discord's page to visit again when the home server was added without
+/// asking for all the community bot needs there.
+async fn link(app: &App, jar: &CookieJar, input: Callback) -> Res<Option<String>> {
     let me = profiles::signed_in(app, jar).await?;
     let refused = || Fail::bad("Adding the bot didn't finish. Try again from Studio.");
     let (Some(code), Some(state)) = (input.code, input.state) else {
         return Err(refused());
     };
     let opened = sec::unseal(app, "discord-install", &state).map_err(|_| refused())?;
-    let (who, expires) = opened.split_once(':').ok_or_else(refused)?;
+    let [who, expires, asked] = opened.split(':').collect::<Vec<_>>()[..] else {
+        return Err(refused());
+    };
     if who != me.id || expires.parse::<i64>().unwrap_or(0) < chrono::Utc::now().timestamp() {
         return Err(refused());
     }
@@ -503,7 +518,12 @@ async fn link(app: &App, jar: &CookieJar, input: Callback) -> Res<()> {
         guild_id=EXCLUDED.guild_id")
         .bind(&me.id).bind(guild).bind(name.unwrap_or("")).bind(linker).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(())
+    if home::guild(app).await.as_deref() == Some(guild)
+        && asked != (PERMISSIONS | home::needed()).to_string()
+    {
+        return Ok(Some(install_url(app, &me.id).await?));
+    }
+    Ok(None)
 }
 
 #[derive(Deserialize)]
