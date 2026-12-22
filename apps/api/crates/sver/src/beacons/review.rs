@@ -89,8 +89,8 @@ pub async fn unhide(db: &mut PgConnection, id: &str, previous: &Value) -> Res<()
         return Ok(());
     }
     // A request that repeats one already dismissed never hides the Beacon (docs/TAKE_IT_DOWN.md), so
-    // it doesn't keep it hidden either.
-    let kept: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM copyright_cases WHERE beacon_id=$1 AND status IN ('REMOVED','COUNTER_PENDING','COUNTER','LITIGATION')) OR EXISTS(SELECT 1 FROM reports WHERE target_type='beacon' AND target_id=$1 AND reason='removal_match' AND status='OPEN') OR EXISTS(SELECT 1 FROM take_down_targets t JOIN take_down_requests r ON r.id=t.request_id WHERE t.kind='beacon' AND t.target_id=$1 AND r.status IN ('received','under_review') AND NOT EXISTS(SELECT 1 FROM take_down_targets p JOIN take_down_requests d ON d.id=p.request_id WHERE p.kind='beacon' AND p.target_id=$1 AND d.status='not_removed' AND d.resolved_at<r.received_at))")
+    // it doesn't keep it hidden either. One that outlived its account or clip never returns.
+    let kept: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM copyright_cases WHERE beacon_id=$1 AND status IN ('REMOVED','COUNTER_PENDING','COUNTER','LITIGATION')) OR EXISTS(SELECT 1 FROM reports WHERE target_type='beacon' AND target_id=$1 AND reason='removal_match' AND status='OPEN') OR EXISTS(SELECT 1 FROM take_down_targets t JOIN take_down_requests r ON r.id=t.request_id WHERE t.kind='beacon' AND t.target_id=$1 AND r.status IN ('received','under_review') AND NOT EXISTS(SELECT 1 FROM take_down_targets p JOIN take_down_requests d ON d.id=p.request_id WHERE p.kind='beacon' AND p.target_id=$1 AND d.status='not_removed' AND d.resolved_at<r.received_at)) OR EXISTS(SELECT 1 FROM beacons b LEFT JOIN videos v ON v.id=b.clip_id WHERE b.id=$1 AND (b.owner_id IS NULL OR v.status IN ('DELETING','DELETED','EXPIRED')))")
         .bind(id)
         .fetch_one(&mut *db)
         .await?;

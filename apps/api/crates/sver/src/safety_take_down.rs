@@ -107,10 +107,22 @@ pub async fn restore(
     since: DateTime<Utc>,
 ) -> Res<()> {
     // A separate staff action after quarantine takes precedence over restoring a mistaken report.
-    // Looking at the evidence, dismissing another report, restricting the account or returning a
-    // Beacon to the feeds decides nothing against the content.
-    let superseded: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM moderation_actions WHERE target_type=$1 AND target_id=$2 AND created_at>=$3 AND action NOT IN ('take_down_received','beacon_evidence_opened','dismiss','restrict','unhide_beacon'))")
-        .bind(kind).bind(id).bind(since).fetch_one(&mut *db).await?;
+    let superseded: bool = if kind == "beacon" {
+        // Only staff hiding it, and not returning it since. A removal works through its status.
+        sqlx::query_scalar("SELECT coalesce((SELECT action='hide_beacon' FROM moderation_actions WHERE target_type='beacon' AND target_id=$1 AND created_at>=$2 AND action IN ('hide_beacon','unhide_beacon') ORDER BY created_at DESC LIMIT 1),false)")
+            .bind(id)
+            .bind(since)
+            .fetch_one(&mut *db)
+            .await?
+    } else {
+        // Dismissing another report or restricting the account decides nothing against the content.
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM moderation_actions WHERE target_type=$1 AND target_id=$2 AND created_at>=$3 AND action NOT IN ('take_down_received','dismiss','restrict'))")
+            .bind(kind)
+            .bind(id)
+            .bind(since)
+            .fetch_one(&mut *db)
+            .await?
+    };
     if superseded {
         return Ok(());
     }

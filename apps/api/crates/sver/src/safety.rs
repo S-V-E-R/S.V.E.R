@@ -1385,8 +1385,9 @@ pub async fn admin_action(
         .bind(actioned)
         .execute(&mut *tx)
         .await?;
-    // A dismissed frame match returns a Beacon it hid (docs/TAKE_IT_DOWN.md).
-    if kind == "beacon" && input.action == "dismiss" {
+    // A frame match that staff dismiss, or answer by restricting the account only, returns a Beacon
+    // it hid (docs/TAKE_IT_DOWN.md).
+    if kind == "beacon" && matches!(input.action.as_str(), "dismiss" | "restrict") {
         for (_, snapshot) in &reports {
             if let Some(previous) = snapshot.get("hidden") {
                 crate::beacons::review::unhide(&mut tx, &id, previous).await?;

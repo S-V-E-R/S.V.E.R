@@ -327,7 +327,8 @@ async fn attach(
                 crate::videos::review::hold(db, &target.id, "TAKE_DOWN", &id.to_string(), true)
                     .await?;
             }
-            let previous: Option<String> = sqlx::query_scalar("SELECT t.snapshot FROM take_down_targets t JOIN take_down_requests r ON r.id=t.request_id WHERE t.kind=$1 AND t.target_id=$2 AND r.status<>'not_removed' ORDER BY t.request_id LIMIT 1")
+            // One dismissed but not put back yet still holds the state to return to.
+            let previous: Option<String> = sqlx::query_scalar("SELECT t.snapshot FROM take_down_targets t JOIN take_down_requests r ON r.id=t.request_id WHERE t.kind=$1 AND t.target_id=$2 AND (r.status<>'not_removed' OR r.resolved_at IS NULL) ORDER BY t.request_id LIMIT 1")
                 .bind(&target.kind).bind(&target.id).fetch_optional(&mut *db).await?;
             let snapshot = match previous {
                 Some(saved) => saved,

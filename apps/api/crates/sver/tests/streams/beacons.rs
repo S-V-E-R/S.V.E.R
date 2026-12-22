@@ -1448,12 +1448,14 @@ async fn beacons_publish_watermark_count_and_remove() {
         assert_eq!(status, StatusCode::OK, "{body}");
     };
     let hidden = async || beacon(&e, &id).await["hidden"].as_bool().unwrap();
-    // Staff return it to the feeds during the request, then a match hides it again.
+    // Staff hide it and return it to the feeds during the request, then a match hides it again.
     let request = removal_request(&e, "TID-TWO-1", &id).await;
     let path = format!("/api/admin/beacons/{id}/hide");
-    let body = json!({"hidden":false,"reason":"Cleared"});
-    let (status, body) = call(&e, "POST", &path, Some(&staff), body).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    for hide in [true, false] {
+        let body = json!({"hidden":hide,"reason":"Synthetic check"});
+        let (status, body) = call(&e, "POST", &path, Some(&staff), body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
     flag().await;
     dismiss_report().await;
     assert!(hidden().await, "the request is still under review");
@@ -1471,6 +1473,23 @@ async fn beacons_publish_watermark_count_and_remove() {
     assert!(hidden().await, "a possible copy still waits for staff");
     dismiss_report().await;
     assert!(!hidden().await);
+    // One whose account is gone never returns, even with nothing else holding it.
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("UPDATE beacons SET hidden=true,owner_id=NULL WHERE id=$1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sver::beacons::review::unhide(&mut tx, &id, &json!({"previous":false}))
+        .await
+        .unwrap();
+    let kept: bool = sqlx::query_scalar("SELECT hidden FROM beacons WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(kept);
+    tx.rollback().await.unwrap();
     // Opening the evidence or dismissing another report while a Take It Down request is open isn't
     // a decision to keep the Beacon down: dismissing the request brings it back.
     for (number, method, path) in [
