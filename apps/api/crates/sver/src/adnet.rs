@@ -330,6 +330,7 @@ async fn video(bytes: Vec<u8>, portrait: bool) -> Res<(media::Processed, i64)> {
                 },
             ],
             fingerprints,
+            frames: vec![],
         },
         probe.duration_ms.min(30_000),
     ))

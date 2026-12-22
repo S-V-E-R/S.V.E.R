@@ -570,6 +570,8 @@ pub struct Processed {
     pub stored: String,
     pub variants: Vec<Variant>,
     pub fingerprints: Vec<String>,
+    /// Pixel hashes of an animation's frames (see `removal::prints`).
+    pub frames: Vec<String>,
 }
 impl Processed {
     /// An animated emote: it has first-frame stills beside its animated sizes.
@@ -702,7 +704,7 @@ fn animation(
             ms => ms.min(0xFF_FFFF),
         };
         let full = frame.into_buffer();
-        hashes.push(removal::pixel_hash(&full));
+        hashes.extend(removal::frame_hash(&full));
         let small = image::imageops::resize(&full, 112, 112, FilterType::Lanczos3);
         // A repeated frame only lengthens the one before it.
         match out.last_mut() {
@@ -843,7 +845,6 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
             };
             let prefix = format!("emotes/{hash}");
             let mut variants = Vec::new();
-            let mut fingerprints = fingerprints;
             for size in crate::emotes::SIZES {
                 let Some((frames, _)) = &animation else {
                     let resized = image.resize_exact(size, size, FilterType::Lanczos3);
@@ -879,15 +880,16 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                     height: size,
                 });
             }
+            let (mut fingerprints, mut frames) = (fingerprints, vec![]);
             if let Some((_, hashes)) = animation {
-                fingerprints.extend(hashes);
-                fingerprints.sort();
-                fingerprints.dedup();
+                fingerprints.truncate(1); // the file's bytes; its first frame's pixels are in `frames`
+                frames = hashes;
             }
             Ok(Processed {
                 stored: prefix,
                 variants,
                 fingerprints,
+                frames,
             })
         }
         Kind::Avatar | Kind::Banner => {
@@ -944,6 +946,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                     stored: prefix,
                     variants,
                     fingerprints,
+                    frames: vec![],
                 })
             } else {
                 let prefix = format!("banners/{hash}");
@@ -966,6 +969,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                     stored: format!("{prefix}@{largest}"),
                     variants,
                     fingerprints,
+                    frames: vec![],
                 })
             }
         }
@@ -1000,6 +1004,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                 stored: format!("{prefix}@{largest}"),
                 variants,
                 fingerprints,
+                frames: vec![],
             })
         }
         Kind::AdLandscape | Kind::AdPortrait => {
@@ -1045,6 +1050,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                 stored: format!("{prefix}@{largest}"),
                 variants,
                 fingerprints,
+                frames: vec![],
             })
         }
         Kind::WallTile => {
@@ -1080,6 +1086,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                 stored: format!("{prefix}@{largest}"),
                 variants,
                 fingerprints,
+                frames: vec![],
             })
         }
         Kind::SponsorLogo | Kind::SongThumb | Kind::AlertImage => {
@@ -1113,6 +1120,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
             Ok(Processed {
                 stored: key.clone(),
                 fingerprints,
+                frames: vec![],
                 variants: vec![Variant {
                     key,
                     bytes: encode(&resized)?,
@@ -1157,18 +1165,21 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                 stored: prefix,
                 variants,
                 fingerprints,
+                frames: vec![],
             })
         }
     }?;
     for variant in &processed.variants {
         let image = image::load_from_memory_with_format(&variant.bytes, image::ImageFormat::WebP)
             .map_err(|_| Fail::internal())?;
-        processed
-            .fingerprints
-            .extend(removal::fingerprints(&variant.bytes, &image));
+        let (hashes, frames) = removal::prints(&variant.key, &variant.bytes, &image);
+        processed.fingerprints.extend(hashes);
+        processed.frames.extend(frames);
     }
     processed.fingerprints.sort();
     processed.fingerprints.dedup();
+    processed.frames.sort();
+    processed.frames.dedup();
     Ok(processed)
 }
 /// Import-only fallback for a legacy banner whose centered 3:1 crop is below the 1200x400
@@ -1641,12 +1652,27 @@ mod storage_tests {
             let still = image::load_from_memory(&still.bytes).unwrap().to_rgba8();
             assert_eq!(still.get_pixel(size / 2, size / 2).0, [200, 30, 30, 255]);
         }
-        // Each frame's pixels are fingerprinted, so a blocked image can't hide behind frame one.
-        let green = image::RgbaImage::from_pixel(112, 112, image::Rgba([30, 200, 30, 255]));
-        assert!(
-            processed
-                .fingerprints
-                .contains(&removal::pixel_hash(&green))
+        // Each frame's pixels are fingerprinted, so a blocked image can't hide behind frame one, but
+        // apart from the emote's own fingerprints. A flat frame identifies nothing.
+        assert!(processed.frames.is_empty());
+        let picture = |shade: u8| {
+            image::RgbaImage::from_fn(112, 112, |x, _| {
+                image::Rgba([shade, if x < 56 { 0 } else { 200 }, 0, 255])
+            })
+        };
+        let mut two = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut two)
+            .encode_frames([picture(10), picture(90)].map(image::Frame::new))
+            .unwrap();
+        let two = process(&two, Kind::Emote, None).unwrap();
+        for shade in [10, 90] {
+            let hash = removal::frame_hash(&picture(shade)).unwrap();
+            assert!(two.frames.contains(&hash) && !two.fingerprints.contains(&hash));
+        }
+        assert_eq!(
+            two.fingerprints.len(),
+            4,
+            "the upload and its three animations"
         );
 
         // A GIF: repeated frames merge, and a 0 ms delay plays at 100 ms as in browsers.

@@ -6,8 +6,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 pub fn fingerprints(bytes: &[u8], image: &DynamicImage) -> Vec<String> {
     vec![hex(&Sha256::digest(bytes)), pixel_hash(&image.to_rgba8())]
 }
-/// The hash of an image's decoded pixels (also taken of every frame of an animated emote).
-pub fn pixel_hash(rgba: &image::RgbaImage) -> String {
+/// The hash of an image's decoded pixels.
+fn pixel_hash(rgba: &image::RgbaImage) -> String {
     let mut pixels = Sha256::new();
     pixels.update(rgba.width().to_be_bytes());
     pixels.update(rgba.height().to_be_bytes());
@@ -15,17 +15,54 @@ pub fn pixel_hash(rgba: &image::RgbaImage) -> String {
     hex(&pixels.finalize())
 }
 
+/// The hash of an animation's frame, or None for a single flat color: a blank frame is not a copy
+/// of anything.
+pub fn frame_hash(rgba: &image::RgbaImage) -> Option<String> {
+    let mut pixels = rgba.pixels();
+    let first = pixels.next()?;
+    pixels.any(|p| p != first).then(|| pixel_hash(rgba))
+}
+fn animated(bytes: &[u8]) -> bool {
+    use image::ImageFormat::{Gif, Png, WebP};
+    let cursor = Cursor::new(bytes);
+    match image::guess_format(bytes) {
+        Ok(Gif) => true,
+        Ok(WebP) => image::codecs::webp::WebPDecoder::new(cursor).is_ok_and(|d| d.has_animation()),
+        Ok(Png) => {
+            image::codecs::png::PngDecoder::new(cursor).is_ok_and(|d| d.is_apng().unwrap_or(false))
+        }
+        _ => false,
+    }
+}
+/// A stored file's own fingerprints, then those of the frames it shows. An animation is matched as
+/// a whole by its bytes; its frames, and the stills made from them, are kept apart, because anyone
+/// can copy someone else's image into one frame.
+pub fn prints(key: &str, bytes: &[u8], image: &DynamicImage) -> (Vec<String>, Vec<String>) {
+    let still = key.ends_with(".still.webp");
+    if !still && !animated(bytes) {
+        return (fingerprints(bytes, image), vec![]);
+    }
+    let whole = (!still).then(|| hex(&Sha256::digest(bytes)));
+    let frame = frame_hash(&image.to_rgba8());
+    (whole.into_iter().collect(), frame.into_iter().collect())
+}
+
 /// Fingerprints for any stored object: the byte hash always, plus the pixel hash and video-frame
 /// hash when it decodes as an image. A file that won't decode (corrupt, truncated, a format the
 /// decoder rejects) is still indexed and still hidden, so it can never stall indexing or removal.
-fn identify(bytes: &[u8]) -> (Vec<String>, Option<i64>) {
+fn identify(key: &str, bytes: &[u8]) -> (Vec<String>, Vec<String>, Option<i64>) {
     match decode(bytes, Kind::Banner) {
-        Ok(decoded) => (
-            fingerprints(bytes, &decoded),
-            super::frames::image_hash(&decoded),
-        ),
-        Err(_) => (vec![hex(&Sha256::digest(bytes))], None),
+        Ok(decoded) => {
+            let (hashes, frames) = prints(key, bytes, &decoded);
+            (hashes, frames, super::frames::image_hash(&decoded))
+        }
+        Err(_) => (vec![hex(&Sha256::digest(bytes))], vec![], None),
     }
+}
+async fn save(db: &mut PgConnection, root: &str, hashes: &[String], frames: &[String]) -> Res<()> {
+    sqlx::query("INSERT INTO media_fingerprints(root,hashes,frames) VALUES($1,$2,$3) ON CONFLICT(root) DO UPDATE SET hashes=(SELECT ARRAY(SELECT DISTINCT unnest(media_fingerprints.hashes || EXCLUDED.hashes))),frames=(SELECT ARRAY(SELECT DISTINCT unnest(media_fingerprints.frames || EXCLUDED.frames)))")
+        .bind(root).bind(hashes).bind(frames).execute(db).await?;
+    Ok(())
 }
 
 pub async fn upload_allowed(db: &mut PgConnection, processed: &Processed) -> Res<()> {
@@ -34,13 +71,17 @@ pub async fn upload_allowed(db: &mut PgConnection, processed: &Processed) -> Res
         .execute(&mut *db)
         .await?;
     let denied: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM blocked_media_hashes WHERE hash=ANY($1)) OR EXISTS(SELECT 1 FROM media_removal_holds h LEFT JOIN media_fingerprints f USING(root) WHERE f.hashes && $1 OR h.root=$2)")
-        .bind(&processed.fingerprints).bind(stored_prefix(&processed.stored)).fetch_one(&mut *db).await?;
+        .bind([&processed.fingerprints[..], &processed.frames].concat()).bind(stored_prefix(&processed.stored)).fetch_one(&mut *db).await?;
     if denied {
         return Err(Fail::field("file", "This image is unavailable for upload."));
     }
-    sqlx::query("INSERT INTO media_fingerprints(root,hashes) VALUES($1,$2) ON CONFLICT(root) DO UPDATE SET hashes=(SELECT ARRAY(SELECT DISTINCT unnest(media_fingerprints.hashes || EXCLUDED.hashes)))")
-        .bind(stored_prefix(&processed.stored)).bind(&processed.fingerprints).execute(db).await?;
-    Ok(())
+    save(
+        db,
+        stored_prefix(&processed.stored),
+        &processed.fingerprints,
+        &processed.frames,
+    )
+    .await
 }
 
 /// Historical uploads have no source file; index the published files without fetching user URLs.
@@ -60,9 +101,8 @@ pub async fn index_existing(app: &App) -> Res<usize> {
                 .await?;
             continue;
         };
-        let hashes = identify(&bytes).0;
-        sqlx::query("INSERT INTO media_fingerprints(root,hashes) VALUES($1,$2) ON CONFLICT(root) DO UPDATE SET hashes=(SELECT ARRAY(SELECT DISTINCT unnest(media_fingerprints.hashes || EXCLUDED.hashes)))")
-            .bind(root).bind(hashes).execute(&app.db).await?;
+        let (hashes, frames, _) = identify(&key, &bytes);
+        save(&mut *app.db.acquire().await?, root, &hashes, &frames).await?;
         sqlx::query("UPDATE media_objects SET fingerprinted=true WHERE key=$1")
             .bind(key)
             .execute(&app.db)
@@ -117,13 +157,14 @@ pub async fn existing_root(db: &mut PgConnection, key: &str) -> Res<Option<Strin
 }
 
 /// Expands known exact matches, then durably registers the hold before touching object storage.
+/// An image brings the animations that show it; an animation never brings the images in its frames.
 pub async fn hold(db: &mut PgConnection, roots: &[String]) -> Res<Vec<String>> {
     sqlx::query("SELECT pg_advisory_xact_lock(1414087745)")
         .execute(&mut *db)
         .await?;
     let mut all = roots.to_vec();
     loop {
-        let copies: Vec<String> = sqlx::query_scalar("SELECT DISTINCT b.root FROM media_fingerprints a JOIN media_fingerprints b ON a.hashes && b.hashes WHERE a.root=ANY($1)")
+        let copies: Vec<String> = sqlx::query_scalar("SELECT DISTINCT b.root FROM media_fingerprints a JOIN media_fingerprints b ON a.hashes && b.hashes OR a.hashes && b.frames WHERE a.root=ANY($1)")
             .bind(&all).fetch_all(&mut *db).await?;
         let n = all.len();
         all.extend(copies);
@@ -258,9 +299,8 @@ pub async fn quarantine(app: &App, root: &str) -> Res<()> {
         let mut frames = vec![];
         for key in &keys {
             if let Some(bytes) = app.config.media.storage.get(&app.http, key).await? {
-                let (hashes, frame) = identify(&bytes);
-                sqlx::query("INSERT INTO media_fingerprints(root,hashes) VALUES($1,$2) ON CONFLICT(root) DO UPDATE SET hashes=(SELECT ARRAY(SELECT DISTINCT unnest(media_fingerprints.hashes || EXCLUDED.hashes)))")
-                    .bind(root).bind(hashes).execute(&mut *tx).await?;
+                let (hashes, shown, frame) = identify(key, &bytes);
+                save(&mut tx, root, &hashes, &shown).await?;
                 frames.extend(frame);
                 originals.insert(key.clone(), json!(STANDARD.encode(bytes)));
             }
@@ -312,7 +352,11 @@ pub async fn quarantine(app: &App, root: &str) -> Res<()> {
 }
 
 pub async fn make_permanent(db: &mut PgConnection, root: &str, minor: bool) -> Res<()> {
-    sqlx::query("INSERT INTO blocked_media_hashes(hash) SELECT unnest(hashes) FROM media_fingerprints WHERE root=$1 ON CONFLICT DO NOTHING")
+    // A removed animation's frames are blocked too, except one that is also someone's published
+    // image: that image isn't part of this removal.
+    sqlx::query("INSERT INTO blocked_media_hashes(hash) SELECT unnest(hashes) FROM media_fingerprints WHERE root=$1
+        UNION SELECT f FROM media_fingerprints m,unnest(m.frames) f WHERE m.root=$1 AND NOT EXISTS(SELECT 1 FROM media_fingerprints o JOIN media_objects k ON k.key=o.root OR k.key LIKE o.root||'/%' WHERE o.hashes && ARRAY[f] AND o.root<>$1 AND k.delete_after IS NULL)
+        ON CONFLICT DO NOTHING")
         .bind(root).execute(&mut *db).await?;
     // Video frames showing this image are found by frames::tick and at each new upload.
     sqlx::query("INSERT INTO removed_frames(source,hash) SELECT 'image:'||root,unnest(frames) FROM media_removal_holds WHERE root=$1 AND hidden_at IS NOT NULL ON CONFLICT DO NOTHING")
