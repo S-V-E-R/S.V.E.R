@@ -819,21 +819,24 @@ pub(crate) async fn drop_own_hooks(db: &mut sqlx::PgConnection, user: &str) -> R
         .await?;
     Ok(())
 }
+/// Each hook's next due rows, then every person's first before anyone's second, so a backlog neither
+/// fills a pass nor gets read whole.
+pub const DUE: &str = "SELECT d.id,d.hook_id,d.payload,d.attempts,h.url,h.secret,h.user_id,h.app_id FROM (SELECT id,n FROM
+            (SELECT q.id,row_number() OVER (PARTITION BY k.user_id ORDER BY q.id) n FROM event_hooks k CROSS JOIN LATERAL
+                (SELECT id FROM hook_deliveries WHERE hook_id=k.id AND delivered_at IS NULL AND available_at<=now() ORDER BY available_at,id LIMIT 100) q WHERE k.disabled_at IS NULL) ranked
+            WHERE n<=100 ORDER BY n,id LIMIT 500) r
+        JOIN hook_deliveries d ON d.id=r.id JOIN event_hooks h ON h.id=d.hook_id ORDER BY r.n,d.id";
+/// Deletes week-old deliveries, looking only at the oldest rows.
+pub const EXPIRE: &str = "DELETE FROM hook_deliveries WHERE id=ANY(ARRAY(SELECT id FROM hook_deliveries ORDER BY id LIMIT 5000)) AND created_at<now()-interval '7 days'";
 /// Sends due webhook deliveries (its own loop, beside board webhooks). Access is checked again at
 /// send time: a revoked or suspended app removes its hooks, and a topic the person may no longer
 /// receive (a moderator removed, a channel gone) is dropped. 50 failures in a row turn the hook
 /// off and tell its owner.
 pub async fn deliver_hooks(app: &App) -> Res<()> {
-    // Every person's first due row comes before anyone's second, so a backlog can't fill a pass.
-    let due: Vec<Due> = sqlx::query_as("SELECT d.id,d.hook_id,d.payload,d.attempts,h.url,h.secret,h.user_id,h.app_id FROM (SELECT q.id,row_number() OVER (PARTITION BY k.user_id ORDER BY q.id) n FROM hook_deliveries q
-            JOIN event_hooks k ON k.id=q.hook_id AND k.disabled_at IS NULL WHERE q.delivered_at IS NULL AND q.available_at<=now()) r
-        JOIN hook_deliveries d ON d.id=r.id JOIN event_hooks h ON h.id=d.hook_id WHERE r.n<=100 ORDER BY r.n,d.id LIMIT 500")
-        .fetch_all(&app.db).await?;
+    let due: Vec<Due> = sqlx::query_as(DUE).fetch_all(&app.db).await?;
     let due = due.into_iter().map(|row| (row.6.clone(), row)).collect();
     boards::fan_out(due, |row| deliver_hook(app, row)).await;
-    sqlx::query("DELETE FROM hook_deliveries WHERE created_at<now()-interval '7 days'")
-        .execute(&app.db)
-        .await?;
+    sqlx::query(EXPIRE).execute(&app.db).await?;
     Ok(())
 }
 async fn deliver_hook(

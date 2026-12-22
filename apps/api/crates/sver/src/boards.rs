@@ -2133,19 +2133,22 @@ where
 }
 
 type Due = (i64, String, Value, i32);
+/// Each channel's next due rows, everyone's first before anyone's second, so a backlog neither fills a
+/// pass nor gets read whole.
+pub const DUE: &str = "SELECT o.id,o.channel_id,o.payload,o.attempts FROM (SELECT id,n FROM
+            (SELECT q.id,row_number() OVER (PARTITION BY b.channel_id ORDER BY q.id) n FROM boards b CROSS JOIN LATERAL
+                (SELECT id FROM outbox WHERE channel_id=b.channel_id AND delivered_at IS NULL AND available_at<=now() ORDER BY available_at,id LIMIT 100) q) ranked
+            ORDER BY n,id LIMIT 500) d
+        JOIN outbox o ON o.id=d.id ORDER BY d.n,o.id";
+/// Deletes week-old deliveries, looking only at the oldest rows.
+pub const EXPIRE: &str = "DELETE FROM outbox WHERE id=ANY(ARRAY(SELECT id FROM outbox ORDER BY id LIMIT 5000)) AND created_at<now()-interval '7 days'";
 /// Sends due webhook deliveries; called every few seconds from its own loop. A failure retries
 /// with doubling backoff, up to MAX_ATTEMPTS.
 pub async fn deliver_due(app: &App) -> Res<()> {
-    // Every channel's first due row comes before anyone's second, so a backlog can't fill a pass.
-    let due: Vec<Due> = sqlx::query_as("SELECT o.id,o.channel_id,o.payload,o.attempts FROM (SELECT id,row_number() OVER (PARTITION BY channel_id ORDER BY id) n FROM outbox WHERE delivered_at IS NULL AND available_at<=now()) d
-        JOIN outbox o ON o.id=d.id WHERE d.n<=100 ORDER BY d.n,o.id LIMIT 500")
-        .fetch_all(&app.db)
-        .await?;
+    let due: Vec<Due> = sqlx::query_as(DUE).fetch_all(&app.db).await?;
     let due = due.into_iter().map(|row| (row.1.clone(), row)).collect();
     fan_out(due, |row| deliver_one(app, row)).await;
-    sqlx::query("DELETE FROM outbox WHERE created_at<now()-interval '7 days'")
-        .execute(&app.db)
-        .await?;
+    sqlx::query(EXPIRE).execute(&app.db).await?;
     Ok(())
 }
 async fn deliver_one(app: &App, (id, channel, payload, attempts): Due) -> Res<()> {
