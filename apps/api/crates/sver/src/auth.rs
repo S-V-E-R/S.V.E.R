@@ -160,7 +160,10 @@ pub async fn new_session(
         .execute(&mut *db)
         .await?;
     // Preserve the legacy ten-device ceiling, evicting the oldest sessions.
-    sqlx::query("DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id DESC OFFSET 10)").bind(&user.id).execute(&mut *db).await?;
+    let evicted: Vec<String> = sqlx::query_scalar("DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id DESC OFFSET 10) RETURNING id").bind(&user.id).fetch_all(&mut *db).await?;
+    for session in evicted {
+        end_pushes(&mut *db, &user.id, Some(&session)).await?;
+    }
     Ok(jar.add(cookie(app, app.config.cookie_name(), &token, 30 * 86400)))
 }
 /// Stops push to devices that lost their sign-in: the devices `session` turned on, or with None every

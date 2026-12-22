@@ -929,4 +929,36 @@ async fn signed_out_devices(e: &Env) {
         .await;
     sver::auth::invalidate(&mut db, "al-p", None).await.unwrap();
     assert_eq!(left().await, (0, 0, 0));
+    // An 11th sign-in signs the oldest device out and stops only that device's alerts: the second
+    // oldest and one with no recorded sign-in keep theirs.
+    for (n, id) in ["al-p-first", "al-p-second"].iter().enumerate() {
+        sqlx::query("INSERT INTO sessions(id,user_id,token_hash,auth_version,mfa_verified,user_agent,created_at) SELECT $1,id,$1,auth_version,false,'synthetic',now()-make_interval(days=>9-$2) FROM users WHERE id='al-p'")
+            .bind(id).bind(n as i32).execute(&mut *db).await.unwrap();
+    }
+    for statement in [
+        "INSERT INTO push_subscriptions(id,user_id,subscription,session_id) VALUES('al-p-1','al-p','sealed','al-p-first'),('al-p-2','al-p','sealed','al-p-second'),('al-p-old','al-p','sealed',NULL)",
+        "INSERT INTO staff_push_subscriptions(id,user_id,subscription,session_id) VALUES('al-p-1','al-p','sealed','al-p-first')",
+        "INSERT INTO expo_devices(id,user_id,token,session_id) VALUES('al-p-1','al-p','sealed','al-p-first')",
+    ] {
+        e.sql(statement).await;
+    }
+    let user: sver::auth::User = sqlx::query_as("SELECT * FROM users WHERE id='al-p'")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    for _ in 0..9 {
+        assert_eq!(left().await, (1, 3, 1));
+        let _ = sver::auth::new_session(
+            &e.app,
+            &mut db,
+            &user,
+            Default::default(),
+            &Default::default(),
+            false,
+        )
+        .await
+        .ok()
+        .unwrap();
+    }
+    assert_eq!(left().await, (0, 2, 0));
 }
