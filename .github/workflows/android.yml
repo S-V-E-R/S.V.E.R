@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-${{ github.ref }}
@@ -33,7 +33,9 @@ jobs:
       SVER_BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: apps/mobile/package.json
       - uses: actions/setup-node@v7
@@ -45,7 +47,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec expo prebuild --platform android --no-install
       # arm64 for phones, x86_64 for emulators and Chromebooks; 32-bit ABIs are left out to keep the build small.
@@ -93,15 +95,30 @@ jobs:
           name: sver-android-${{ github.run_number }}
           path: apps/mobile/android/app/build/outputs/apk/release/app-release.apk
           retention-days: 14
-      - name: Publish prerelease
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+  # The only job that can write to the repository: it installs and builds nothing.
+  publish:
+    name: Publish prerelease
+    needs: apk
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: sver-android-${{ github.run_number }}
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(node -p "require('./package.json').version")
+          version=$(node -p "require('./apps/mobile/package.json').version")
           tag="android-${version}-${{ github.run_number }}"
           apk="sver-${version}-${{ github.run_number }}.apk"
-          cp android/app/build/outputs/apk/release/app-release.apk "$apk"
+          mv app-release.apk "$apk"
           gh release create "$tag" "$apk" --prerelease --target "${{ github.sha }}" \
             --title "Android test build ${{ github.run_number }}" \
             --notes "Test APK of the S.V.E.R app from ${GITHUB_SHA::8}, pointed at sver.tv. On the phone: download the .apk, allow installs from your browser, open it. If it won't install over an older test build, uninstall that one first (builds from before the release key use a different signature), then log in again. Push alerts are not set up in this build."
