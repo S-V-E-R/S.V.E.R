@@ -3,7 +3,7 @@
 use super::Env;
 use super::chat::{call, person};
 use axum::http::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub async fn exercise(e: &Env) {
     let viewer = person(e, "re-viewer", "RavenViewer", true).await;
@@ -72,7 +72,7 @@ pub async fn exercise(e: &Env) {
     // while live splits the broadcast between the two.
     e.sql("INSERT INTO stream_settings(owner_id,title,category_id) VALUES('re-viewer','Raven test','minecraft') ON CONFLICT(owner_id) DO UPDATE SET category_id='minecraft'").await;
     e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,observed_at) VALUES('re-live','re-viewer','re-live',1,'LIVE','s','v','c',now()-interval '30 minutes',now(),now(),now())").await;
-    e.sql("INSERT INTO integrity_snapshots(broadcast_id,taken_at,raw,counted,trusted,excluded,pending) VALUES('re-live',now()-interval '10 minutes',60,40,20,0,0)").await;
+    e.sql("INSERT INTO integrity_snapshots(broadcast_id,taken_at,raw,counted,trusted,excluded,pending) VALUES('re-live',now()-interval '10 minutes',60,60,20,0,0)").await;
     e.sql("UPDATE stream_settings SET category_id='art' WHERE owner_id='re-viewer'")
         .await;
     e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now() WHERE id='re-live'")
@@ -103,8 +103,8 @@ pub async fn exercise(e: &Env) {
         "{minecraft}"
     );
     assert!(
-        minecraft["peak_viewers"].as_i64().unwrap() >= 60,
-        "{minecraft}"
+        (60..80).contains(&minecraft["peak_viewers"].as_i64().unwrap()),
+        "Trusted viewers are already in `counted`: {minecraft}"
     );
     assert!(minecraft["streamers"].as_i64().unwrap() >= 1);
     let genre: String =
@@ -134,4 +134,40 @@ pub async fn exercise(e: &Env) {
         .0,
         StatusCode::BAD_REQUEST
     );
+    corrected(e).await;
+}
+
+/// Migration 0218 corrects stored days that counted Trusted viewers twice, and keeps the rest.
+async fn corrected(e: &Env) {
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,ended_at,end_reason) VALUES('re-old','re-viewer','re-old',1,'ENDED','s','v','c','2025-01-05 10:00Z',now(),now(),'2025-01-05 12:00Z','test')").await;
+    e.sql("INSERT INTO integrity_snapshots(broadcast_id,taken_at,raw,counted,trusted,excluded,pending) VALUES('re-old','2025-01-05 11:00Z',6,6,6,0,0),('re-old','2025-01-05 11:01Z',3,3,0,0,0)").await;
+    e.sql(r#"INSERT INTO ravens_eye_days(day,stats) VALUES('2025-01-05','{"messages":7,"watch_hours":0.3,"peak_viewers":12,"top_channels":[]}'),('2025-01-06','{"messages":2,"watch_hours":0,"peak_viewers":0}')"#).await;
+    e.sql("INSERT INTO analytics_days(channel_id,day,peak_viewers,avg_viewers,chat_messages) VALUES('re-viewer','2025-01-05',12,7.5,7)").await;
+    sqlx::raw_sql(include_str!(
+        "../../../../../../migrations/0218_viewer_counts_once.sql"
+    ))
+    .execute(&e.app.db)
+    .await
+    .unwrap();
+    let days: Vec<Value> = sqlx::query_scalar(
+        "SELECT stats FROM ravens_eye_days WHERE day BETWEEN '2025-01-05' AND '2025-01-06' ORDER BY day",
+    )
+    .fetch_all(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        days,
+        [
+            json!({"messages":7,"watch_hours":0.2,"peak_viewers":6,"top_channels":[{"username":"RavenViewer","watch_hours":0.2}]}),
+            json!({"messages":2,"watch_hours":0,"peak_viewers":0}),
+        ]
+    );
+    let channel: (i32, f64, i32) = sqlx::query_as("SELECT peak_viewers,avg_viewers,chat_messages FROM analytics_days WHERE channel_id='re-viewer' AND day='2025-01-05'")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(channel, (6, 4.5, 7));
+    e.sql("DELETE FROM ravens_eye_days WHERE day<'2025-02-01'")
+        .await;
+    e.sql("DELETE FROM broadcasts WHERE id='re-old'").await;
 }
