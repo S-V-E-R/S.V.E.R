@@ -430,14 +430,15 @@ struct TypeSettings {
     push: bool,
 }
 async fn settings_json(app: &App, user: &str) -> Res<Json<Value>> {
-    let (site, push, email, devices, phones): (bool, bool, bool, i64, i64) = sqlx::query_as("SELECT coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,true) AND u.email_verified,(SELECT count(*) FROM push_subscriptions WHERE user_id=$1),(SELECT count(*) FROM expo_devices WHERE user_id=$1) FROM users u LEFT JOIN notification_settings s ON s.user_id=u.id WHERE u.id=$1")
+    let (site, push, email, browsers, phones): (bool, bool, bool, Vec<String>, i64) = sqlx::query_as("SELECT coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,true) AND u.email_verified,ARRAY(SELECT id FROM push_subscriptions WHERE user_id=$1),(SELECT count(*) FROM expo_devices WHERE user_id=$1) FROM users u LEFT JOIN notification_settings s ON s.user_id=u.id WHERE u.id=$1")
         .bind(user)
         .fetch_one(&app.db)
         .await?;
     let community:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('kind',k,'site',coalesce(t.site,true),'push',coalesce(t.push,true)) FROM unnest($2::text[]) k LEFT JOIN notification_type_settings t ON t.user_id=$1 AND t.kind=k")
         .bind(user).bind(COMMUNITY_TYPES.to_vec()).fetch_all(&app.db).await?;
+    // push_ids: SHA-256 of each endpoint, so a browser can tell whether its own is saved here.
     Ok(Json(
-        json!({"site":site,"push":push,"email":email,"push_devices":devices,"expo_devices":phones,"push_key":app.config.staff_push.public_key,"community":community}),
+        json!({"site":site,"push":push,"email":email,"push_devices":browsers.len(),"push_ids":browsers,"expo_devices":phones,"push_key":app.config.staff_push.public_key,"community":community}),
     ))
 }
 /// GET /api/me/notifications/settings
@@ -522,19 +523,26 @@ async fn subscribe(
 struct Endpoint {
     endpoint: String,
 }
-/// DELETE /api/me/push: forgets this browser's subscription.
+/// DELETE /api/me/push: forgets this browser's subscription. `staff_push` says staff push still
+/// uses the same endpoint, so the browser must keep its subscription.
 async fn unsubscribe_push(
     State(app): State<App>,
     jar: CookieJar,
     Json(input): Json<Endpoint>,
 ) -> Res<Json<Value>> {
     let user = signed_in(&app, &jar).await?;
+    let id = sec::digest(&input.endpoint);
     sqlx::query("DELETE FROM push_subscriptions WHERE id=$1 AND user_id=$2")
-        .bind(sec::digest(&input.endpoint))
+        .bind(&id)
         .bind(&user.id)
         .execute(&app.db)
         .await?;
-    Ok(Json(json!({"saved":false})))
+    let staff_push: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM staff_push_subscriptions WHERE id=$1)")
+            .bind(&id)
+            .fetch_one(&app.db)
+            .await?;
+    Ok(Json(json!({"saved":false,"staff_push":staff_push})))
 }
 
 #[derive(Deserialize)]

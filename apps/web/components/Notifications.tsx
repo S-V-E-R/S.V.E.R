@@ -14,7 +14,7 @@ type CommunityKind = "guild_application" | "guild_decision" | "guild_invite" | "
 type NoticeKind = CommunityKind | "sub_ending" | "hook_disabled" | "mod_review" | "good_works" | "achievement" | "tier";
 const names: Record<CommunityKind, string> = { guild_application: "New guild applications", guild_decision: "Guild application decisions", guild_invite: "Invitations to apply to guilds", squad_invite: "Co-stream invitations", dm: "Direct messages", light: "Lights" };
 type Item = { id: string; created_at: string; read: boolean } & ({ kind: "live"; live: boolean; channel: { username: string; display_name: string; avatar: Sizes } } | { kind: NoticeKind; payload: { title: string; body: string; url: string } });
-type Settings = { site: boolean; push: boolean; email: boolean; push_devices: number; push_key: string; community: { kind: CommunityKind; site: boolean; push: boolean }[] };
+type Settings = { site: boolean; push: boolean; email: boolean; push_devices: number; push_ids: string[]; push_key: string; community: { kind: CommunityKind; site: boolean; push: boolean }[] };
 
 /** The notifications list (last 30 days), with one go-live row per channel. Opening it marks everything read. */
 export function NotificationList({ reports, strikes }: { reports: number; strikes: number }) {
@@ -54,10 +54,15 @@ async function subscribe(publicKey: string) {
   const saved = await send("POST", "/api/me/push", subscription.toJSON());
   if (!saved.ok) throw new Error(saved.error);
 }
-async function currentEndpoint() {
+/** This browser's endpoint when this account saved it for viewer push. Staff push shares the browser's one
+ *  subscription, so having a subscription doesn't mean viewer push is on. `ids` are SHA-256 endpoint digests. */
+async function viewerEndpoint(ids: string[]) {
   if (!("serviceWorker" in navigator)) return null;
   const registration = await navigator.serviceWorker.getRegistration("/");
-  return (await registration?.pushManager.getSubscription())?.endpoint ?? null;
+  const endpoint = (await registration?.pushManager.getSubscription())?.endpoint;
+  if (!endpoint) return null;
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(endpoint)));
+  return ids.includes(Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("")) ? endpoint : null;
 }
 
 /** Settings → Notifications: the three delivery methods and push on this browser. */
@@ -68,8 +73,9 @@ export function NotificationSettings() {
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
     const result = await send<Settings>("GET", "/api/me/notifications/settings");
-    if (result.ok) setSettings(result.data); else setMessage(result.error);
-    setHere(await currentEndpoint().catch(() => null));
+    if (!result.ok) { setMessage(result.error); return; }
+    setSettings(result.data);
+    setHere(await viewerEndpoint(result.data.push_ids).catch(() => null));
   }, []);
   useLoad(load);
   async function save(change: Partial<Settings>) {
@@ -86,11 +92,13 @@ export function NotificationSettings() {
     setBusy(true); setMessage("");
     try {
       if (here) {
-        const removed = await send("DELETE", "/api/me/push", { endpoint: here });
+        const removed = await send<{ staff_push: boolean }>("DELETE", "/api/me/push", { endpoint: here });
         if (!removed.ok) throw new Error(removed.error);
-        // The browser forgets it too, so this page and the browser agree it's off.
-        const registration = await navigator.serviceWorker.getRegistration("/");
-        await (await registration?.pushManager.getSubscription())?.unsubscribe();
+        // The browser forgets it too, unless staff push still uses the same subscription.
+        if (!removed.data.staff_push) {
+          const registration = await navigator.serviceWorker.getRegistration("/");
+          await (await registration?.pushManager.getSubscription())?.unsubscribe();
+        }
         setMessage("Push alerts are off on this browser.");
       } else {
         await subscribe(settings.push_key);

@@ -37,7 +37,7 @@ const server=http.createServer(async(req,res)=>{
  else if(p==='/api/me/hosting')data={accept_hosts:true,accept_raids:true,auto_host:true,auto_list:['Oak']};
  else if(p==='/api/admin/appeals')data={items:[]};
  else if(p==='/api/admin/guilds')data={items:[{...guild,emblem_pending:true,verification_status:'OPEN',evidence:'A registered creator collective. Organization website: example.test',note:'',content:{image:guild.avatar,banner:null,tagline:guild.tagline,about:guild.about}}]};
- else if(p==='/api/me/notifications/settings')data={site:true,push:true,email:false,push_devices:0,push_key:'',community};
+ else if(p==='/api/me/notifications/settings')data={site:true,push:true,email:false,push_devices:0,push_ids:[],push_key:'',community};
  else if(p==='/api/me/notifications')data={items:[{id:'n1',kind:'guild_application',created_at:at,read:false,payload:{title:'New guild application',body:guild.name,url:'/g/workshop/settings'}},{id:'n2',kind:'squad_invite',created_at:at,read:false,payload:{title:'Co-stream invitation',body:'Oak invited you to a co-stream.',url:'/squads/merged'}}]};
  else if(p==='/api/me/reports')data={items:[],next_cursor:null};
  else if(p==='/api/me/standing')data={strikes:[],unread:0};

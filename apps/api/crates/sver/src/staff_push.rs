@@ -122,8 +122,15 @@ pub(crate) fn validate(input: &Subscription) -> Res<(PublicKey, Auth)> {
     Ok((public, Auth::clone_from_slice(&bytes)))
 }
 async fn config(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
-    safety::staff(&app, &jar).await?;
-    Ok(Json(json!({"public_key":app.config.staff_push.public_key})))
+    let staff = safety::staff(&app, &jar).await?;
+    let devices: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM staff_push_subscriptions WHERE user_id=$1")
+            .bind(&staff.id)
+            .fetch_one(&app.db)
+            .await?;
+    Ok(Json(
+        json!({"public_key":app.config.staff_push.public_key,"push_devices":devices}),
+    ))
 }
 async fn subscribe(
     State(app): State<App>,
@@ -243,6 +250,7 @@ pub async fn tick(app: &App) -> Res<()> {
                     .bind(subscription)
                     .execute(&mut *tx)
                     .await?;
+                eprintln!("staff_push_event=subscription outcome=removed reason=gone");
             }
             Sent::Retry => {
                 crate::take_down::notice_result(&mut tx, &id, "retrying", true).await?;

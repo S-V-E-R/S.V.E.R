@@ -91,6 +91,8 @@ Staff alerts use the same system but are a separate group that only staff accoun
 
 Staff alerts can't be turned off while someone holds the staff role.
 
+A browser has one push subscription, so staff push and viewer push share it and are saved separately. Turning off viewer push in settings keeps the browser's subscription while staff push still uses it, and that button shows whether this account saved viewer push for this browser. `/admin/take-it-down` shows how many of the signed-in admin's browsers get staff push, and says plainly when none do. When the push service reports a staff subscription gone (404/410), it is removed and the API logs `staff_push_event=subscription outcome=removed reason=gone`, with no account or endpoint.
+
 ## Data
 
 - **notifications:** recipient, type, grouping key, actors (up to a few, plus a count), target, read time, created time.
