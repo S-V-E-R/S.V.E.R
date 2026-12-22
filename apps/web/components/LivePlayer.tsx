@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { send, useLoad } from "../lib/client-api";
 import { PlayerEffects } from "./BoardEffects";
 import { ReportButton, TakeDownLink } from "./Report";
@@ -12,6 +12,7 @@ import { LiveVideoTools } from "./LiveVideoTools";
 import { PlayerSettings, Uptime } from "./PlayerSettings";
 import { CaptionOverlay, type CaptionStyle } from "./CaptionOverlay";
 import { AdBreak } from "./Ads";
+import { PlayerView, WatchViewContext } from "./WatchLayout";
 import { takeSource } from "../lib/view-source";
 import { startPlaying } from "../lib/playback-start";
 import { tagHref } from "../lib/tags";
@@ -134,7 +135,7 @@ export function playingWithin(video: HTMLVideoElement, ms: number) {
  * Live player for a channel. Shows `children` (the offline banner) when the channel isn't live.
  * `initialLive` (what the server saw) shows a loading note instead of that banner until the first load.
  * WebRTC first when offered; on failure or an 8-second startup timeout it falls back to HLS.
- * Uses native controls for keyboard, fullscreen, volume and captions.
+ * Uses native controls for keyboard, volume and captions; full screen is theater on a watch page.
  */
 export function LivePlayer({ username, focused = false, signedIn = false, nested = false, magnetLane, muted, onUnmute, followRaids = true, initialLive = false, children }: { username: string; focused?: boolean; signedIn?: boolean; nested?: boolean; magnetLane?: string; muted?: boolean; onUnmute?: () => void; followRaids?: boolean; initialLive?: boolean; children?: React.ReactNode }) {
   const router = useRouter();
@@ -155,6 +156,9 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   const captionsOn = useSyncExternalStore(onCaptions, captionsPreferred, () => false);
   const lowOn = useSyncExternalStore(onQuality, lowPreferred, () => false);
   const video = useRef<HTMLVideoElement>(null);
+  // On a watch page full screen is theater, so chat can stay: our button replaces the browser's
+  // (Chrome and Edge; others don't let a page hide theirs).
+  const theater = !!useContext(WatchViewContext)?.canTheater;
   // During a streamer's ad break the stream keeps playing behind the ad, muted (docs/ADVERTISERS.md).
   const [adOn, setAdOn] = useState(false);
   useEffect(() => {
@@ -343,7 +347,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
       : <>Raiding <strong>{counting.target.display_name}</strong> <span aria-hidden="true">in {Math.max(0, Math.ceil((Date.parse(counting.execute_at) - now) / 1000))}s</span><span className="sr-only">within 10 seconds</span> <button type="button" className="small quiet" onClick={() => setStayed(counting.id)}>Stay here</button></>}
   </div>;
   if (!live && unreachable) return <div className="live-player"><div className="panel" role="alert"><p>The stream couldn&apos;t be loaded.</p><button type="button" className="small" onClick={() => void load()}>Try again</button></div></div>;
-  if (!live && initialLive) return <div className="live-player"><p className="panel" role="status">Loading the stream…</p></div>;
+  if (!live && initialLive) return <div className="live-player player-loading"><p className="panel" role="status">Loading the stream…</p></div>;
   if (!live?.live) {
     // An offline channel hosting a live one shows that stream; its viewers count for the target.
     if (live?.hosting && !nested) return <div className="hosting">
@@ -366,7 +370,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   // the phone watch page can pin the frame while the rest scrolls (styles/discovery.css).
   return <div className="live-shell"><div className={`live-player${focused ? " focused" : ""}${adOn ? " ad-on" : ""}`}>
     {/* eslint-disable-next-line jsx-a11y/media-has-caption -- captions ride in the stream (CEA-608) and show through CaptionOverlay; there is no caption file to attach */}
-    {rewind ? <RecordedPlayer id={rewind} autoPlay /> : <video ref={video} controls playsInline muted={muted} onVolumeChange={event => { if (!event.currentTarget.muted) { setAutoMuted(false); onUnmute?.(); } }} onPause={() => setPaused(true)} onPlay={() => setPaused(false)} aria-label={`${live.title}, live`} />}
+    {rewind ? <RecordedPlayer id={rewind} autoPlay /> : <video ref={video} controls controlsList={theater ? "nofullscreen" : undefined} playsInline muted={muted} onVolumeChange={event => { if (!event.currentTarget.muted) { setAutoMuted(false); onUnmute?.(); } }} onPause={() => setPaused(true)} onPlay={() => setPaused(false)} aria-label={`${live.title}, live`} />}
     {!rewind && <PlayerEffects username={username} video={video} transport={transport} />}
     {!rewind && status && <p className="player-status" role="status">{status}</p>}
     {!rewind && live.ad_break && !live.is_owner && <AdBreak key={live.ad_break.id} username={username} endsAt={live.ad_break.ends_at} muted={!!muted || autoMuted} signedIn={!!signedIn} captioned={!!captioned} onActive={setAdOn} />}
@@ -382,6 +386,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     {!rewind && captioned && <CaptionOverlay key={transport ?? ""} video={video} on={wantCaptions} channel={live.caption_style} isOwner={live.is_owner} />}
     {!rewind && captioned && <button type="button" className="player-cc small" aria-pressed={captionsOn} onClick={() => setCaptionsPreferred(!captionsOn)} title={captionsOn ? "Turn captions off" : "Turn captions on (the stream plays a few seconds further behind live)"}>CC</button>}
     {!rewind && phase === "failed" && <div className="player-action" role="alert"><p>The stream couldn&apos;t be played.</p><button type="button" onClick={() => setAttempt(n => n + 1)}>Retry</button></div>}
+    {!rewind && theater && <PlayerView video={video} />}
     {raidBar}
   </div><div className="live-details">
     <LiveVideoTools username={username} signedIn={signedIn || live.is_owner} rewind={!!rewind} onRewind={setRewind} />
