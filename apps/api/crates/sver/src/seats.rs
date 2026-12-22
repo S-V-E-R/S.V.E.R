@@ -19,6 +19,7 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::HashMap;
 
 pub const COLUMNS: i32 = 40;
 pub const ROWS: i32 = 25;
@@ -215,37 +216,25 @@ async fn wall(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let settings = settings(&mut db).await?;
     let sold = sold(&mut db).await?;
     let stage = stage(&settings.stages, sold);
-    let rows: Vec<(Tile, Option<String>)> = {
-        let tiles: Vec<Tile> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "{TILE} WHERE status IN ('held','in_review','live','rejected','removed') ORDER BY y,x"
-        )))
+    let tiles: Vec<Tile> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "{TILE} WHERE status IN ('held','in_review','live','rejected','removed') ORDER BY y,x"
+    )))
+    .fetch_all(&mut *db)
+    .await?;
+    let owners: HashMap<String, String> = sqlx::query_as("SELECT u.id,u.username FROM users u WHERE u.deleted_at IS NULL AND EXISTS(SELECT 1 FROM wall_tiles t WHERE t.owner_id=u.id AND t.status='live')")
         .fetch_all(&mut *db)
-        .await?;
-        let mut out = Vec::new();
-        for tile in tiles {
-            let owner: Option<String> = match &tile.owner_id {
-                Some(id) if tile.status == "live" => {
-                    sqlx::query_scalar(
-                        "SELECT username FROM users WHERE id=$1 AND deleted_at IS NULL",
-                    )
-                    .bind(id)
-                    .fetch_optional(&mut *db)
-                    .await?
-                }
-                _ => None,
-            };
-            out.push((tile, owner));
-        }
-        out
-    };
-    let taken: i64 = rows.iter().map(|(t, _)| i64::from(t.size * t.size)).sum();
+        .await?
+        .into_iter()
+        .collect();
+    let owner = |t: &Tile| t.owner_id.as_ref().and_then(|id| owners.get(id));
+    let taken: i64 = tiles.iter().map(|t| i64::from(t.size * t.size)).sum();
     let viewer = profiles::viewer(&app, &jar).await?;
     let (can_buy, mine) = match &viewer {
         Some(user) => {
-            let mine: Vec<Value> = rows
+            let mine: Vec<Value> = tiles
                 .iter()
-                .filter(|(t, _)| t.owner_id.as_deref() == Some(&user.id))
-                .map(|(t, _)| private(&app, t))
+                .filter(|t| t.owner_id.as_deref() == Some(&user.id))
+                .map(|t| private(&app, t))
                 .collect();
             (adult(&mut db, user).await?, mine)
         }
@@ -257,7 +246,7 @@ async fn wall(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let open = settings.sales_opened_at.is_some() && !switches::off(&mut db, "wall_sales").await?;
     Ok(Json(json!({
         "columns": COLUMNS, "rows": ROWS,
-        "tiles": rows.iter().map(|(t, o)| public(&app, t, o.as_deref())).collect::<Vec<_>>(),
+        "tiles": tiles.iter().map(|t| public(&app, t, owner(t).map(String::as_str))).collect::<Vec<_>>(),
         "taken": taken, "sold": sold, "full": taken >= i64::from(COLUMNS * ROWS),
         "stage": stage, "next_stage_at": next,
         "prices": SIZES.iter().map(|(name, side, min)| json!({"size":name,"side":side,"min_picture":min,"cents":price(&settings,name,stage),"limit":settings.limits[*name],"taken":counts[*name]})).collect::<Vec<_>>(),

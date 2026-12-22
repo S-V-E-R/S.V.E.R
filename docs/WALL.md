@@ -91,7 +91,7 @@ The limits keep at least 440 cells for single seats, so the Wall stays mostly pe
 - **List view:** every tile in grid order, with its name, link and message. It's for keyboard and screen-reader users and for search engines. The overview's tiles are also focusable links.
 - **`/wall/{n}`:** one tile's page.
   - It shows the tile, the owner's name, the date it was claimed and where it sits on the Wall.
-  - It has a share card: an Open Graph image of the Wall with that tile marked. Each buyer gets something worth posting.
+  - It has a share card: an Open Graph image of the Wall with that tile marked. The card is redrawn at most once a minute, and a number with no live tile has none. Each buyer gets something worth posting.
 - **When it's full:** the page reads "The Wall is full." and stays up.
 - **Design:** there's no mockup. It's built from [DESIGN.md](DESIGN.md), reusing the Territories grid's patterns, as `docs/design/README.md` says.
   - The header is the page's one `.frame`.
