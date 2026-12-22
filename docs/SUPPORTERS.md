@@ -53,7 +53,7 @@ This reverses the "paid platform supporter subscription" entry under "Considered
 - **How:** card only, through Stripe Checkout as a subscription. Valor can't pay for it, because Valor is creators' money. Platform subscriptions can't be gifted at launch.
 - **Renewal terms:** the same California renewal terms as creator subscriptions ([SUPPORT.md](SUPPORT.md)). That means the price and "renews until cancelled" next to the button, the same text above Stripe's pay button, and an acknowledgment email.
 - **Cancelling:** cancel anytime from `/wallet`, and perks run to the end of the paid month.
-- **Under 18:** the guardian confirmation and the $50 monthly cap apply, counted with the account's other purchases.
+- **Under 18:** the guardian confirmation and the $50 monthly cap apply, counted with the account's other purchases. Turning renewal back on, or undoing a downgrade before it happens, is refused when the renewal due this month would pass the cap (December 21, 2026).
 - **Who gets the money:** 100% goes to SVER LLC, and the creator split doesn't apply. It's shown as its own line in Open data's monthly money charts ([CHANNEL_ADDITIONS.md](CHANNEL_ADDITIONS.md#open-data)).
 
 ## Pages
