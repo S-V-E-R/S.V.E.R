@@ -180,56 +180,48 @@ pub(crate) struct Lists {
     pub roles: Vec<Value>,
     pub permissions: u64,
 }
-pub(crate) async fn lists(app: &App, guild: &str) -> Res<Lists> {
-    let fail = || Fail::unavailable("Discord didn't answer. Try again in a minute.");
-    let channels = call(app, Method::GET, &format!("/guilds/{guild}/channels"), None)
-        .await
-        .ok_or_else(fail)?;
-    let roles = call(app, Method::GET, &format!("/guilds/{guild}/roles"), None)
-        .await
-        .ok_or_else(fail)?;
-    let me = call(app, Method::GET, "/users/@me", None)
-        .await
-        .ok_or_else(fail)?;
-    let bot = match me.1["id"].as_str() {
-        Some(id) => call(
-            app,
-            Method::GET,
-            &format!("/guilds/{guild}/members/{id}"),
-            None,
-        )
-        .await
-        .ok_or_else(fail)?,
-        None => (0, Value::Null),
-    };
-    if let Some(why) = [&channels, &roles, &bot].into_iter().find_map(problem) {
-        return Err(Fail::conflict(why));
+/// One read from Discord: a conflict when `problem` can explain the refusal, unavailable otherwise.
+async fn read(app: &App, path: &str) -> Res<Value> {
+    match call(app, Method::GET, path, None).await {
+        Some((200, body)) => Ok(body),
+        refused => Err(match refused.as_ref().and_then(problem) {
+            Some(why) => Fail::conflict(why),
+            None => Fail::unavailable("Discord didn't answer. Try again in a minute."),
+        }),
     }
+}
+pub(crate) async fn lists(app: &App, guild: &str) -> Res<Lists> {
+    // The first refusal ends it: Discord blocks an address that keeps collecting them.
+    let channels = read(app, &format!("/guilds/{guild}/channels")).await?;
+    let roles = read(app, &format!("/guilds/{guild}/roles")).await?;
+    let me = read(app, "/users/@me").await?;
+    let me = me["id"].as_str().unwrap_or_default();
+    let bot = read(app, &format!("/guilds/{guild}/members/{me}")).await?;
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let position = |id: &str| {
-        list(&roles.1)
+        list(&roles)
             .iter()
             .find(|r| r["id"] == id)
             .and_then(|r| r["position"].as_i64())
             .unwrap_or(0)
     };
     // The bot can give a role only below its own highest role.
-    let mine: Vec<String> = list(&bot.1["roles"])
+    let mine: Vec<String> = list(&bot["roles"])
         .iter()
         .filter_map(|r| r.as_str().map(String::from))
         .collect();
     let top = mine.iter().map(|r| position(r)).max().unwrap_or(0);
     // Server-wide permissions: @everyone's (its id is the server's) plus each of the bot's roles.
-    let permissions = list(&roles.1)
+    let permissions = list(&roles)
         .iter()
         .filter(|r| r["id"] == guild || mine.iter().any(|m| r["id"] == m.as_str()))
         .filter_map(|r| r["permissions"].as_str()?.parse::<u64>().ok())
         .fold(0, |all, p| all | p);
-    let channels = list(&channels.1)
+    let channels = list(&channels)
         .into_iter()
         .map(|c| json!({"id": c["id"], "name": c["name"], "type": c["type"], "parent": c["parent_id"]}))
         .collect();
-    let roles = list(&roles.1)
+    let roles = list(&roles)
         .into_iter()
         .filter(|r| r["id"] != guild && r["managed"] != true)
         .map(|r| json!({"id": r["id"], "name": r["name"], "givable": r["position"].as_i64().unwrap_or(0) < top}))
@@ -241,8 +233,10 @@ pub(crate) async fn lists(app: &App, guild: &str) -> Res<Lists> {
     })
 }
 
-/// The server's text channels and the roles the bot may hand out, read live from Discord.
-async fn choices(app: &App, guild: &str) -> Res<(Vec<Value>, Vec<Value>)> {
+/// The server's text channels and the roles the bot may hand out, read live from Discord. Every
+/// caller shares one limit per account, which has one server.
+async fn choices(app: &App, account: &str, guild: &str) -> Res<(Vec<Value>, Vec<Value>)> {
+    profiles::rate(app, format!("discord-lists:{account}"), 20, 60).await?;
     let l = lists(app, guild).await?;
     let text = l
         .channels
@@ -259,7 +253,7 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let Some(s) = server(&app, &me.id).await? else {
         return Ok(Json(json!({"available": available(&app), "server": null})));
     };
-    let (channels, roles, error) = match choices(&app, &s.guild_id).await {
+    let (channels, roles, error) = match choices(&app, &me.id, &s.guild_id).await {
         Ok((c, r)) => (c, r, None),
         Err(e) => (vec![], vec![], Some(e.message)),
     };
@@ -325,6 +319,7 @@ async fn link(app: &App, jar: &CookieJar, input: Callback) -> Res<()> {
     if who != me.id || expires.parse::<i64>().unwrap_or(0) < chrono::Utc::now().timestamp() {
         return Err(refused());
     }
+    profiles::rate(app, format!("discord-link:{}", me.id), 10, 600).await?;
     let p = client(app).ok_or_else(refused)?;
     let response = app
         .http
@@ -381,7 +376,7 @@ async fn save(
 ) -> Res<Json<Value>> {
     let me = profiles::signed_in(&app, &jar).await?;
     let s = server(&app, &me.id).await?.ok_or_else(Fail::missing)?;
-    let (channels, roles) = choices(&app, &s.guild_id).await?;
+    let (channels, roles) = choices(&app, &me.id, &s.guild_id).await?;
     let has = |list: &[Value], id: &str, givable: bool| {
         list.iter()
             .any(|x| x["id"] == id && (!givable || x["givable"] == true))

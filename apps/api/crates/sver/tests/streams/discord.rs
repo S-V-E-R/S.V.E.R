@@ -5,6 +5,18 @@ use super::*;
 
 type Calls = Arc<Mutex<Vec<String>>>;
 
+/// The bot was removed from server 900, and how many calls Discord has refused since.
+static REMOVED: Mutex<Option<usize>> = Mutex::new(None);
+fn unless_removed(answer: Value) -> (StatusCode, Json<Value>) {
+    match &mut *REMOVED.lock().unwrap() {
+        Some(refused) => {
+            *refused += 1;
+            (StatusCode::FORBIDDEN, Json(json!({"code": 50001})))
+        }
+        None => (StatusCode::OK, Json(answer)),
+    }
+}
+
 fn fake(calls: Calls) -> Router {
     let log = move |line: String| calls.lock().unwrap().push(line);
     let (a, b, c, d) = (log.clone(), log.clone(), log.clone(), log.clone());
@@ -60,7 +72,7 @@ fn fake(calls: Calls) -> Router {
         .route(
             "/guilds/900/channels",
             get(|| async {
-                Json(json!([{"id": "10", "name": "live", "type": 0}, {"id": "11", "name": "voice", "type": 2}]))
+                unless_removed(json!([{"id": "10", "name": "live", "type": 0}, {"id": "11", "name": "voice", "type": 2}]))
             }),
         )
         .route(
@@ -312,6 +324,31 @@ pub async fn exercise(e: &Env) {
         "{problem}"
     );
     taken(&calls);
+
+    // Taken out of the server in Discord: one refused call per look, not one per list, and looks
+    // are limited.
+    *REMOVED.lock().unwrap() = Some(0);
+    let looks = "UPDATE rate_limits SET expires_at=now()-interval '1 second' WHERE key='discord-lists:stream-owner'";
+    e.sql(looks).await;
+    for n in 0..25 {
+        let view = e.call("GET", "/api/me/discord", Value::Null).await;
+        let problem = view["server"]["problem"].as_str().unwrap().to_string();
+        assert_eq!(problem.contains("Too many attempts"), n >= 20, "{problem}");
+        assert_eq!(view["server"]["roles"], json!([]));
+    }
+    assert_eq!(REMOVED.lock().unwrap().take(), Some(20));
+    let (status, _) = e
+        .request(
+            "PUT",
+            "/api/me/discord",
+            json!({"post_channel": "10"}),
+            true,
+            true,
+            false,
+        )
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    e.sql(looks).await;
 
     // Removing it takes back its own roles and leaves the server.
     e.call("DELETE", "/api/me/discord", Value::Null).await;
