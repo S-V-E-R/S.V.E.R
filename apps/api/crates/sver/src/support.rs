@@ -739,8 +739,9 @@ async fn payment_of(
     let Some(intent) = object["payment_intent"].as_str() else {
         return Ok(None);
     };
+    // The Valor wallet comes from the ledger: the checkout forgets its buyer once they are erased.
     let checkout: Option<CheckoutRow> = sqlx::query_as(
-        "SELECT user_id,amount_cents,valor,kind,detail,status FROM checkout_sessions WHERE payment_intent=$1",
+        "SELECT coalesce((SELECT substr(e.account,7) FROM ledger_transactions t JOIN ledger_entries e ON e.transaction_id=t.id WHERE t.reference='checkout:'||s.id AND e.unit='valor' AND e.amount>0),s.user_id),s.amount_cents,s.valor,s.kind,s.detail,s.status FROM checkout_sessions s WHERE s.payment_intent=$1",
     )
     .bind(intent)
     .fetch_optional(&mut *tx)

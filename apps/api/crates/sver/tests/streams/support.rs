@@ -417,6 +417,26 @@ pub async fn exercise(e: &Env) {
         assert_eq!(valor(e, &buyer).await, before - 1_075, "reversed once");
     }
 
+    // Erasing the buyer's account doesn't keep what their refunded Valor paid the streamer.
+    let gone = person(e, "sp-gone", "SpGone", true).await;
+    buy(e, &gone, 499, false).await;
+    let session = last_session(e);
+    let paid = completed("evt_sp_gone", &session, 499, "pi_sp_gone");
+    assert_eq!(event(e, paid, true).await, StatusCode::OK);
+    let earned = earnings(e).await;
+    assert_eq!(tribute(e, &gone, &id(), 100).await.0, StatusCode::OK);
+    assert_eq!(earnings(e).await, earned + 800);
+    let mut tx = e.app.db.begin().await.unwrap();
+    assert!(
+        sver::profile_jobs::erase(&mut tx, "sp-gone").await.is_ok(),
+        "erased"
+    );
+    tx.commit().await.unwrap();
+    let refund = json!({"id": "evt_sp_gone_r", "type": "charge.refunded", "data": {"object": {
+        "payment_intent": "pi_sp_gone", "amount": 499, "amount_refunded": 499}}});
+    assert_eq!(event(e, refund, true).await, StatusCode::OK);
+    assert_eq!(earnings(e).await, earned, "taken back");
+
     // The ledger balances in every unit and can't be rewritten.
     let unbalanced: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (SELECT unit FROM ledger_entries GROUP BY unit HAVING sum(amount)<>0) u",
