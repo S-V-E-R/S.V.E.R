@@ -96,14 +96,14 @@ function Table({ rows, metrics: shownMetrics }: { rows: Row[]; metrics: Metric[]
 /** /open-data (docs/CHANNEL_ADDITIONS.md "Open data"): figures written nightly; no per-person numbers. */
 export default async function OpenData() {
   const data = (await apiGet<Data>("/api/open-data")).data;
-  return <SitePage path="/open-data" title="Open data" intro="How S.V.E.R is doing and where the money goes. There are no per-person or per-channel figures: a weekly count under 10 shows as fewer than 10 (faction members are shown exactly, since each faction's member directory is public), and a month in which fewer than 10 creators were paid is combined with the next." wide>
+  return <SitePage path="/open-data" title="Open data" intro="How S.V.E.R is doing and where the money goes. There are no per-person or per-channel figures: a weekly count under 10 shows as fewer than 10 (faction members are shown exactly, since each faction's member directory is public), and a month in which fewer than 10 creators were paid is combined with the next until 10 different creators were paid." wide>
     {!data ? <p role="alert">The figures couldn&apos;t be loaded. Please try again later.</p> : <>
       {data.updated && <p className="muted small">Updated {new Date(data.updated).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" })} UTC, once a day. Weeks run Monday to Sunday (UTC); a faded bar is the week or month still in progress.</p>}
       <h2>Weekly <a className="small" href="/api/open-data/weekly.csv" download>Download CSV</a></h2>
       <Charts rows={data.weekly} metrics={WEEKLY} notes={data.notes} unit="week" />
       <Table rows={data.weekly} metrics={WEEKLY} />
       <h2>Monthly <a className="small" href="/api/open-data/monthly.csv" download>Download CSV</a></h2>
-      {data.monthly.length === 0 ? <p className="muted">Monthly money figures appear once 10 creators have been paid in a month; until then each month is combined with the next.</p> : <>
+      {data.monthly.length === 0 ? <p className="muted">Monthly money figures appear once 10 different creators have been paid; until then each month is combined with the next.</p> : <>
         <Charts rows={data.monthly} metrics={MONTHLY} notes={data.notes} unit="period" />
         <Table rows={data.monthly} metrics={MONTHLY} />
       </>}
