@@ -16,7 +16,7 @@ type Payouts = {
 type Tier = { name: string; split: number; next: { name: string } | null };
 type Account = { has_password: boolean; reauthenticated: boolean };
 type Run = { id: string; kind: "payday" | "early_standard" | "early_instant" | "final"; amount_cents: number; fee_cents: number; status: string; error: string | null; created_at: string };
-type Summary = { available_cents: number; pending_cents: number; next_payday: string; early: { limit_cents: number; used_today: boolean; percent: number; instant_fee_percent: number }; enabled: boolean; held: boolean; history: Run[] };
+type Summary = { available_cents: number; settling_cents: number; pending_cents: number; next_payday: string; early: { limit_cents: number; used_today: boolean; percent: number; instant_fee_percent: number }; enabled: boolean; held: boolean; history: Run[] };
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 // Earnings accrue in tenths of a cent and round down only at payout.
 const tenths = (t: number) => money(Math.floor(t / 10));
@@ -70,10 +70,11 @@ export default function StudioPayouts() {
     {tier && <Section title={`Creator tier · ${tier.name}`} intro={`You keep ${tier.split}% of subscriptions and gift subs, and 0.8¢ per Valor at every tier.`}>
       <p><Link href="/studio/growth">See your progress toward {tier.next ? tier.next.name : "every tier"}</Link> in Growth.</p>
     </Section>}
-    <Section title="Earnings" intro="Payday every two weeks pays your whole balance. Between paydays, Early Pay withdraws up to 75% of what you've earned since the last payday, once a day. Taxes aren't withheld; Stripe handles your tax forms.">
+    <Section title="Earnings" intro="Payday every two weeks pays your balance. Earnings from card payments settle for 5 days first. Between paydays, Early Pay withdraws up to 75% of what you've earned and has settled since the last payday, once a day. Taxes aren't withheld; Stripe handles your tax forms.">
       <p className="valor-balance">{tenths(data.earnings_tenths)}</p>
       {summary && <>
         <p className="muted">Next payday {new Date(summary.next_payday).toLocaleDateString()}{summary.pending_cents > 0 && ` · ${money(summary.pending_cents)} on its way`}</p>
+        {summary.settling_cents > 0 && <p className="muted">Settling: {money(summary.settling_cents)}. It can be paid out 5 days after each payment.</p>}
         {summary.held && <p className="form-message">Payouts are on hold for a staff review of your streams.</p>}
         {summary.enabled && !summary.held && <div className="row wrap">
           <span>Early Pay available: <strong>{money(summary.early.limit_cents)}</strong>{summary.early.used_today && " · used today"}</span>

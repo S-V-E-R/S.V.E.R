@@ -136,15 +136,40 @@ pub async fn exercise(e: &Env) {
     assert_eq!(earnings(e, "rt-owner").await, 6_993);
 
     // ---- Early Pay and payday ----
-    let (_, s) = call(
+    let summary = || async {
+        call(
+            e,
+            "GET",
+            "/api/me/payouts/summary",
+            Some(&owner),
+            Value::Null,
+        )
+        .await
+        .1
+    };
+    // A card payment settles for 5 days first: it shows in the balance, but nothing pays it yet.
+    let s = summary().await;
+    assert_eq!(s["available_cents"], 699);
+    assert_eq!(s["settling_cents"], 699);
+    assert_eq!(s["early"]["limit_cents"], 0);
+    let (status, refused) = call(
         e,
-        "GET",
-        "/api/me/payouts/summary",
+        "POST",
+        "/api/me/payouts/early",
         Some(&owner),
-        Value::Null,
+        json!({"method": "standard"}),
     )
     .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    let before = Utc.with_ymd_and_hms(2026, 1, 2, 17, 0, 0).unwrap();
+    sver::payouts::payday(&e.app, before).await.unwrap();
+    assert_eq!(earnings(e, "rt-owner").await, 6_993, "payday leaves it");
+    // Moved to just past 5 days old, so the answer is the same wherever the last payday falls.
+    e.sql("UPDATE ledger_transactions SET created_at=created_at-interval '5 days 1 minute' WHERE reference='invoice:in_rt_1'")
+        .await;
+    let s = summary().await;
     assert_eq!(s["available_cents"], 699);
+    assert_eq!(s["settling_cents"], 0);
     assert_eq!(s["early"]["limit_cents"], 524, "75% of what was earned");
     let (status, paid) = call(
         e,
@@ -184,6 +209,8 @@ pub async fn exercise(e: &Env) {
         event(e, invoice("in_rt_2", "rt-owner", None, 999)).await,
         StatusCode::OK
     );
+    e.sql("UPDATE ledger_transactions SET created_at=created_at-interval '5 days 1 minute' WHERE reference='invoice:in_rt_2'")
+        .await;
     // 75% of what was earned, less the 524 already taken early (524 either side of a payday); instant costs 1%.
     let (status, paid) = call(
         e,
@@ -352,6 +379,17 @@ pub async fn exercise(e: &Env) {
         StatusCode::BAD_REQUEST,
         "members can't pay their own squad"
     );
+    // Valor bought days ago pays out at once; Valor its spender bought just now settles first.
+    let spent = summary().await;
+    assert_eq!(spent["settling_cents"], 0, "{spent}");
+    e.sql("INSERT INTO ledger_transactions(id,kind,reference,detail,created_at) VALUES('rt-bought','valor_purchase','rt-bought','{\"user\":\"rt-fan\"}',now()-interval '1 hour')").await;
+    let spent = summary().await;
+    assert_eq!(
+        spent["settling_cents"], 240,
+        "40¢ and $1.996, rounded up: {spent}"
+    );
+    e.sql("UPDATE ledger_transactions SET created_at=now()-interval '6 days' WHERE id='rt-bought'")
+        .await;
     // A card first month: half each, at each member's own split (70% and 65%); a refund reverses
     // exactly that.
     let (owner_now, mate_now) = (earnings(e, "rt-owner").await, earnings(e, "rt-mate").await);
