@@ -7,6 +7,8 @@ import { NextResponse, type NextRequest } from "next/server";
 const STATIC = new Set(["api", "_next", "login", "signup", "oauth-signup", "oauth", "forgot", "reset", "verify", "mfa", "welcome", "choose-side", "choose-faction", "account", "settings", "studio", "admin", "following", "messages", "notifications", "wallet", "browse", "search", "magnet", "war-map", "factions", "guilds", "g", "squads", "wall", "supporters", "advertise", "go", "dock", "unsubscribe", "about", "roadmap", "help", "terms", "privacy", "guidelines", "dmca", "contact", "take-it-down", "open-data", "credits", "developers", "crowdsync", "store", "favicon.ico", "apple-icon.png", "robots.txt", "manifest.webmanifest"]);
 const TABS: Record<string, string> = { wall: "/wall", schedule: "/schedule", about: "/about", videos: "/videos" };
 const NAME = /^[A-Za-z0-9_]{1,40}$/;
+const CARD = "opengraph-image";
+const noCard = () => new NextResponse(null, { status: 404 });
 const api = () => process.env.API_INTERNAL_ORIGIN || "http://127.0.0.1:8080";
 
 function to(request: NextRequest, path: string, status: 302 | 308, query = request.nextUrl.search) {
@@ -26,6 +28,9 @@ export async function proxy(request: NextRequest) {
     const moved = await rehome(request, "/store", segments[1], segments.slice(2));
     if (moved) return moved;
   }
+  // Share cards are cached per address, a 404 included, so an address that can't have one stops here.
+  // ponytail: 9,999 tile numbers for 1,000 cells (unpaid holds use numbers up); raise it if they run out.
+  if (segments[0] === "wall" && segments.length > 2 && !/^[1-9]\d{0,3}$/.test(segments[1])) return noCard();
   if (segments.length === 0 || STATIC.has(segments[0])) {
     // Signed-in pages read this to bring a signed-out visitor back here after login (loginPath in app/session.ts).
     // Always set here, so a value sent by the client never reaches a page.
@@ -38,7 +43,7 @@ export async function proxy(request: NextRequest) {
   if ((first === "s" || first === "u") && rest.length > 0) return to(request, `/${rest.join("/")}`, 308);
   if (first.startsWith("@") && first.length > 1) return to(request, `/${[first.slice(1), ...rest].join("/")}`, 308);
   if (first === "watch" && rest.length > 0) return to(request, `/${rest[0]}/live`, 302);
-  if (!NAME.test(first)) return NextResponse.next();
+  if (!NAME.test(first)) return rest[0] === CARD ? noCard() : NextResponse.next();
   const tab = request.nextUrl.searchParams.get("tab");
   if (tab !== null && rest.length === 0) {
     const query = new URLSearchParams(request.nextUrl.searchParams);
@@ -55,6 +60,7 @@ async function rehome(request: NextRequest, prefix: string, name: string, rest: 
   try {
     const response = await fetch(`${api()}/api/channels/${encodeURIComponent(name)}/resolve`, { cache: "no-store" });
     if (response.ok) resolved = await response.json();
+    else if (response.status === 404 && rest[0] === CARD) return noCard();
   } catch {
     resolved = null;
   }
