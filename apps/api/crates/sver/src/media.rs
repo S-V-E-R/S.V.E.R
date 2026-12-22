@@ -290,7 +290,7 @@ impl Storage {
             http,
             key,
             bytes,
-            "image/webp",
+            content_type(key),
             "public, max-age=31536000, immutable",
         )
         .await
@@ -1220,12 +1220,29 @@ pub async fn process_async(bytes: Vec<u8>, kind: Kind, crop: Option<Crop>) -> Re
 /// Category art widths (3:4), served as `categories/{hash}/{width}.webp`.
 pub const CATEGORY_ART_WIDTHS: [u32; 2] = [300, 600];
 
-/// Public media is WebP images, plus MP4 video for ads.
+/// Public media is WebP images, plus MP4 video for ads and outside emotes kept as PNG or GIF.
 fn content_type(key: &str) -> &'static str {
-    if key.ends_with(".mp4") {
-        "video/mp4"
-    } else {
-        "image/webp"
+    match key.rsplit('.').next() {
+        Some("mp4") => "video/mp4",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        _ => "image/webp",
+    }
+}
+/// Files kept exactly as another service made them (outside emotes), fingerprinted like uploads.
+/// CPU-bound: run on a blocking thread.
+pub fn copied(stored: String, variants: Vec<Variant>) -> Processed {
+    let (mut fingerprints, mut frames) = (vec![], vec![]);
+    for variant in &variants {
+        let (hashes, shown, _) = removal::identify(&variant.key, &variant.bytes);
+        fingerprints.extend(hashes);
+        frames.extend(shown);
+    }
+    Processed {
+        stored,
+        variants,
+        fingerprints,
+        frames,
     }
 }
 /// Uploads every variant before the database change commits. On failure, removes what it wrote.

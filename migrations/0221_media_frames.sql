@@ -14,3 +14,12 @@ WITH animated AS (
 )
 UPDATE media_objects o SET fingerprinted = false FROM animated a
 WHERE split_part(o.key, '/', 1) || '/' || split_part(o.key, '/', 2) = a.root;
+
+-- Outside emotes (7TV, BTTV, FFZ) copied before their files were recorded: a removal request can now
+-- find and delete them. Their fingerprints and sizes are filled in from the stored files.
+INSERT INTO media_objects(key, kind, bytes)
+SELECT 'outside/' || f.provider || '/' || lower(f.emote_id) || '/' || size || '.' || name.ext, 'outside_emote', 0
+FROM outside_emote_files f,
+    unnest(ARRAY[28, 56, 112]) size,
+    unnest(CASE WHEN f.still THEN ARRAY[f.ext, 'still.webp'] ELSE ARRAY[f.ext] END) name(ext)
+ON CONFLICT DO NOTHING;

@@ -50,8 +50,9 @@ pub fn prints(key: &str, bytes: &[u8], image: &DynamicImage) -> (Vec<String>, Ve
 /// Fingerprints for any stored object: the byte hash always, plus the pixel hash and video-frame
 /// hash when it decodes as an image. A file that won't decode (corrupt, truncated, a format the
 /// decoder rejects) is still indexed and still hidden, so it can never stall indexing or removal.
-fn identify(key: &str, bytes: &[u8]) -> (Vec<String>, Vec<String>, Option<i64>) {
-    match decode(bytes, Kind::Banner) {
+pub fn identify(key: &str, bytes: &[u8]) -> (Vec<String>, Vec<String>, Option<i64>) {
+    // A GIF (an outside emote) only decodes as an emote.
+    match decode(bytes, Kind::Banner).or_else(|_| decode(bytes, Kind::Emote)) {
         Ok(decoded) => {
             let (hashes, frames) = prints(key, bytes, &decoded);
             (hashes, frames, super::frames::image_hash(&decoded))
@@ -103,8 +104,9 @@ pub async fn index_existing(app: &App) -> Res<usize> {
         };
         let (hashes, frames, _) = identify(&key, &bytes);
         save(&mut *app.db.acquire().await?, root, &hashes, &frames).await?;
-        sqlx::query("UPDATE media_objects SET fingerprinted=true WHERE key=$1")
+        sqlx::query("UPDATE media_objects SET fingerprinted=true,bytes=$2 WHERE key=$1")
             .bind(key)
+            .bind(bytes.len() as i64)
             .execute(&app.db)
             .await?;
     }
