@@ -306,9 +306,20 @@ async fn animation_frames(e: &Env, staff: &Client, dir: &std::path::Path) {
         "/api/admin/take-it-down/{}",
         receipt["number"].as_str().unwrap()
     );
+    // Staff are shown the picture as a possible copy, before and after they decide.
+    let shown = async || {
+        let detail = staff.ok("GET", &path, Value::Null).await;
+        let matches = detail["matches"].as_array().unwrap().clone();
+        assert_eq!(matches.len(), 1, "{matches:?}");
+        assert_eq!(matches[0]["owner"], "TidPictured");
+        assert_eq!(matches[0]["kind"], "avatar");
+        matches[0]["url"].as_str().unwrap().to_string()
+    };
+    shown().await;
     let body = json!({"action":"remove","reason":"Synthetic valid request"});
     staff.ok("POST", &path, body).await;
     assert!(avatar(10).exists());
+    shown().await;
     assert_eq!(
         e.count("SELECT count(*) FROM strikes s JOIN users u ON u.id=s.user_id WHERE u.username='TidPictured'")
             .await,
@@ -330,6 +341,31 @@ async fn animation_frames(e: &Env, staff: &Client, dir: &std::path::Path) {
     let request = submission(e, "TidPictured");
     e.anon.ok("POST", "/api/take-it-down", request).await;
     assert!(!avatar(200).exists() && !animation.exists());
+    // Another animation with the same frame is a possible copy too. Its link can be located, which
+    // hides it and takes it off the list.
+    let (_, first) = e.user("TidFirst", true).await;
+    let (_, second) = e.user("TidSecond", true).await;
+    let (emote, _) = animate(&first, [30, 50]).await;
+    let (_, animation) = animate(&second, [30, 70]).await;
+    let mut request = submission(e, "TidFirst");
+    request["locations"] = json!([format!(
+        "{}/take-it-down?report=emote&id={}",
+        e.app.config.origin,
+        emote["id"].as_str().unwrap()
+    )]);
+    let receipt = e.anon.ok("POST", "/api/take-it-down", request).await;
+    let path = format!(
+        "/api/admin/take-it-down/{}",
+        receipt["number"].as_str().unwrap()
+    );
+    let detail = staff.ok("GET", &path, Value::Null).await;
+    assert_eq!(detail["matches"][0]["owner"], "TidSecond", "{detail}");
+    assert!(animation.exists());
+    let body = json!({"location":detail["matches"][0]["url"]});
+    staff.ok("POST", &format!("{path}/locations"), body).await;
+    assert!(!animation.exists());
+    let detail = staff.ok("GET", &path, Value::Null).await;
+    assert_eq!(detail["matches"], json!([]));
 }
 async fn failure_and_preservation(e: &Env, staff: &Client, dir: &std::path::Path) {
     let (_, owner) = e.user("TidPreserve", true).await;

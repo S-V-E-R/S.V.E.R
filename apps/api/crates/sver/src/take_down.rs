@@ -537,12 +537,20 @@ async fn detail(
             .bind(id)
             .fetch_all(&app.db)
             .await?;
+    // Only a hint: a slow or failed search (null) never keeps staff from deciding the request.
+    let matches = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        media::removal::frame_matches(&app, &roots),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok);
     let mut evidence = vec![];
     for root in roots {
         evidence.extend(media::removal::evidence_keys(&app, &root).await?);
     }
     Ok(Json(
-        json!({"number":number,"details":details,"minor":minor,"preservation_reference":preservation,"events":events,"notices":notices,"targets":targets,"evidence":evidence}),
+        json!({"number":number,"details":details,"minor":minor,"preservation_reference":preservation,"events":events,"notices":notices,"targets":targets,"evidence":evidence,"matches":matches}),
     ))
 }
 #[derive(Deserialize)]
