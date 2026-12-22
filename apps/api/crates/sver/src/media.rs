@@ -228,7 +228,7 @@ impl S3 {
 impl S3 {
     /// Query-signed PUT URL (SigV4, host header only, unsigned payload) so a browser can upload
     /// one object straight to private storage. The URL names one key and expires; nothing else
-    /// about the bucket is exposed.
+    /// about the bucket is exposed. It has no size limit: callers check the size after the upload.
     pub fn presign_put(&self, key: &str, seconds: u32) -> Res<String> {
         let mut url = url::Url::parse(&self.object_url(key)).map_err(|_| Fail::internal())?;
         let host = match url.port() {
