@@ -82,7 +82,7 @@ const signin = document.getElementById("signin"), signout = document.getElementB
 function connect(how) {
   board?.close();
   board = new SverBoard({
-    ...how, url: params.get("gateway") ?? undefined, api: params.get("api") ?? undefined,
+    ...how,
     // The code is the game's to show: here in the status line, with a link that fills it in.
     onCode({ code, url, link }) {
       status.replaceChildren(`Enter ${code} at `, Object.assign(document.createElement("a"), { href: link, target: "_blank", rel: "noopener", textContent: url.replace(/^https?:\/\//, "") }), " to connect this game.");
