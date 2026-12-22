@@ -177,10 +177,18 @@ async fn server(app: &App, channel: &str) -> Res<Option<Server>> {
 
 const ADMINISTRATOR: u64 = 1 << 3;
 const MANAGE_GUILD: u64 = 1 << 5;
+const MANAGE_ROLES: u64 = 1 << 28;
 /// What makes a role a staff role, which the bot never hands out: Kick, Ban, Administrator, Manage
 /// Channels, Manage Server, Manage Messages, Manage Roles, Manage Webhooks, Moderate Members.
-const STAFF_ROLE: u64 =
-    1 << 1 | 1 << 2 | ADMINISTRATOR | 1 << 4 | MANAGE_GUILD | 1 << 13 | 1 << 28 | 1 << 29 | 1 << 40;
+const STAFF_ROLE: u64 = 1 << 1
+    | 1 << 2
+    | ADMINISTRATOR
+    | 1 << 4
+    | MANAGE_GUILD
+    | 1 << 13
+    | MANAGE_ROLES
+    | 1 << 29
+    | 1 << 40;
 /// A role whose permissions can't be read counts as staff.
 fn staff_role(role: &Value) -> bool {
     role["permissions"]
@@ -300,6 +308,53 @@ pub(crate) async fn lists(app: &App, guild: &str) -> Res<Lists> {
         roles,
         permissions,
     })
+}
+
+/// The server's staff roles, which the bot never hands out.
+pub(crate) async fn staff_roles(app: &App, guild: &str) -> Res<HashSet<String>> {
+    staff_ids(&read(app, &format!("/guilds/{guild}/roles")).await?)
+}
+/// Why a command can't have the bot give this role, if it can't: the bot has to be able to, it's a
+/// staff role, or the person asking couldn't give it themselves in Discord.
+pub(crate) async fn cannot_give(
+    app: &App,
+    guild: &str,
+    i: &commands::Interaction,
+    role: &str,
+) -> Res<Option<&'static str>> {
+    let l = lists(app, guild).await?;
+    let Some(picked) = l
+        .roles
+        .iter()
+        .find(|r| r["id"] == role && r["givable"] == true)
+    else {
+        return Ok(Some(
+            "Pick a role below the bot's own role (Server Settings → Roles).",
+        ));
+    };
+    if picked["staff"] != false {
+        return Ok(Some(
+            "The bot doesn't give roles that carry staff permissions. Pick another one.",
+        ));
+    }
+    let server = read(app, &format!("/guilds/{guild}")).await?;
+    if server["owner_id"] == i.user.as_str() {
+        return Ok(None);
+    }
+    let top = |held: &[String]| {
+        let roles = server["roles"].as_array().into_iter().flatten();
+        roles
+            .filter(|r| held.iter().any(|h| r["id"] == h.as_str()))
+            .filter_map(|r| r["position"].as_i64())
+            .max()
+    };
+    let gives_roles =
+        permissions(&server, guild, &i.user, &i.roles) & (MANAGE_ROLES | ADMINISTRATOR) != 0;
+    // A role Discord doesn't list for the server has no position, and is refused.
+    let below = top(&[role.to_string()]).is_some_and(|p| Some(p) < top(&i.roles));
+    Ok((!gives_roles || !below).then_some(
+        "Pick a role you could give yourself: that needs Manage Roles, and a role of yours above it.",
+    ))
 }
 
 /// The server's text channels and roles, read live from Discord, for a link that still stands.

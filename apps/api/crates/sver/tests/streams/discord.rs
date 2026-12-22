@@ -746,6 +746,23 @@ async fn levels(e: &Env, calls: &Calls) {
 
 /// Every call as "METHOD path body", against members 910 (linked, holds role 66 by hand) and 912
 /// (linked, unverified); anyone else isn't in the server.
+fn home_roles() -> Value {
+    let role = |id: &str, position: i64, permissions: &str| json!({"id": id, "name": id, "position": position, "permissions": permissions});
+    let mut roles: Vec<Value> = ["61", "62", "63", "64", "65", "66", "67"]
+        .map(|id| role(id, 1, "0"))
+        .into();
+    roles.extend([
+        role("900", 0, "0"),
+        role("68", 2, "4"),
+        role("69", 9, "8"),
+        // Staff who can give roles below their own, and staff who can't give any.
+        role("70", 4, "268435488"),
+        role("71", 4, "32"),
+        role("72", 4, "0"),
+        json!({"id": "30", "name": "S.V.E.R", "position": 5, "managed": true, "permissions": "268435456"}),
+    ]);
+    json!(roles)
+}
 async fn fake_home(
     State(calls): State<Calls>,
     method: axum::http::Method,
@@ -771,13 +788,8 @@ async fn fake_home(
         ("GET", ["guilds", "900", "channels"]) => json!([
             {"id": "10", "name": "general", "type": 0}, {"id": "11", "name": "voice", "type": 2},
             {"id": "14", "name": "category", "type": 4}, {"id": "15", "name": "off-topic", "type": 0}]),
-        ("GET", ["guilds", "900", "roles"]) => json!([
-            {"id": "900", "name": "@everyone", "position": 0, "permissions": "0"},
-            {"id": "61", "name": "Myria", "position": 1}, {"id": "62", "name": "Aetheron", "position": 1},
-            {"id": "63", "name": "Glint", "position": 1}, {"id": "64", "name": "Wolfsworn", "position": 1},
-            {"id": "65", "name": "Founder", "position": 1}, {"id": "66", "name": "Level 1", "position": 1},
-            {"id": "67", "name": "Level 5", "position": 1}, {"id": "69", "name": "Admin", "position": 9},
-            {"id": "30", "name": "S.V.E.R", "position": 5, "managed": true, "permissions": "268435456"}]),
+        ("GET", ["guilds", "900"]) => json!({"owner_id": "44", "roles": home_roles()}),
+        ("GET", ["guilds", "900", "roles"]) => home_roles(),
         ("POST", ["channels", _, "messages"]) => json!({"id": "m1"}),
         _ => json!({}),
     };
@@ -810,7 +822,7 @@ async fn factions(e: &Env) {
     // or a deferred update) the edit that follows it. Each interaction's token is its id.
     let ask = async |id: &str, user: &str, staff: bool, kind: u64, data: Value| {
         interaction(&e.app, json!({"id": id, "token": id, "type": kind, "guild_id": "900", "channel_id": "10",
-            "member": {"user": {"id": user}, "permissions": if staff { "32" } else { "0" }, "roles": []}, "data": data}))
+            "member": {"user": {"id": user}, "permissions": if staff { "268435488" } else { "0" }, "roles": match user { "42" => json!(["70"]), "43" => json!(["71"]), _ => json!([]) }}, "data": data}))
             .await;
         let edit = format!("PATCH /webhooks/app1/{id}/messages/@original");
         for _ in 0..200 {
@@ -1131,6 +1143,30 @@ async fn factions(e: &Env) {
     )
     .await;
     assert!(reply.contains("below the bot"), "{reply}");
+    // Neither a level band nor a quest hands out a staff role, or one the asker couldn't give:
+    // no server-wide Manage Roles (43), or no higher role of their own (72 is level with 42's).
+    for (n, (user, role, why)) in [
+        ("42", "68", "staff permissions"),
+        ("43", "67", "could give yourself"),
+        ("42", "72", "could give yourself"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let band = json!([{"name": "level", "value": 5}, {"name": "role", "value": role}]);
+        let data = sub("levelroles", "add", band);
+        let reply = ask(&format!("lx{n}"), user, true, 2, data).await;
+        assert!(reply.contains(why), "{reply}");
+        let quest = json!([{"name": "name", "value": "Climb"}, {"name": "period", "value": "once"}, {"name": "needs", "value": "chat_messages"},
+            {"name": "target", "value": 1}, {"name": "role", "value": role}]);
+        let data = sub("questadmin", "create", quest);
+        let reply = ask(&format!("qx{n}"), user, true, 2, data).await;
+        assert!(reply.contains(why), "{reply}");
+    }
+    assert_eq!(
+        count("SELECT count(*) FROM discord_quests WHERE name='Climb'").await,
+        0
+    );
     ask(
         "l3",
         "42",
@@ -1207,6 +1243,18 @@ async fn factions(e: &Env) {
             && l.contains(r#""allowed_mentions":{"parse":[]}"#)),
         "{c:#?}"
     );
+    // A band whose role now carries staff permissions stops, and its grant is taken back.
+    e.sql("INSERT INTO discord_home_grants(discord_user,role) VALUES('910','68')")
+        .await;
+    e.sql("UPDATE discord_level_roles SET role='68' WHERE level=5")
+        .await;
+    sync::one(&e.app, "910").await.unwrap();
+    let c = taken();
+    assert!(has(&c, "DELETE /guilds/900/members/910/roles/68"), "{c:#?}");
+    e.sql("UPDATE discord_level_roles SET role='67' WHERE level=5")
+        .await;
+    sync::one(&e.app, "910").await.unwrap();
+    taken();
     // Leaving strips every role, so the grants end; rejoining brings the faction, rank and synced
     // roles back.
     let member = json!({"guild_id": "900", "user": {"id": "910", "username": "fx"}, "joined_at": "2026-01-01T00:00:00Z"});
