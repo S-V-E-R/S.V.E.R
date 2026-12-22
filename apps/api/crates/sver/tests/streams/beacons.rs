@@ -1433,6 +1433,28 @@ async fn beacons_publish_watermark_count_and_remove() {
         json!({"hidden":false,"reason":"Cleared"}),
     )
     .await;
+    // Opening the evidence or dismissing another report while a Take It Down request is open isn't
+    // a decision to keep the Beacon down: dismissing the request brings it back.
+    for (number, method, path) in [
+        (
+            "TID-SEEN-1",
+            "GET",
+            format!("/api/admin/beacons/{id}/review"),
+        ),
+        (
+            "TID-SEEN-2",
+            "POST",
+            format!("/api/admin/reports/beacon/{id}/actions"),
+        ),
+    ] {
+        let request = removal_request(&e, number, &id).await;
+        let body = json!({"action":"dismiss","note":"Nothing wrong here"});
+        let (status, body) = call(&e, method, &path, Some(&staff), body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(beacon(&e, &id).await["hidden"], true);
+        dismiss(&e, &staff, &request).await;
+        assert_eq!(beacon(&e, &id).await["hidden"], false, "{path}");
+    }
     let (status, body) = call(
         &e,
         "POST",
