@@ -18,27 +18,46 @@ function to(request: NextRequest, path: string, status: 302 | 308, query = reque
   return response;
 }
 
+/**
+ * Renders the page with a script policy: only scripts carrying this request's nonce run, and what those
+ * load. Next puts the nonce on its own scripts. Staff pages enforce it; the rest only report it until
+ * docs/ADMIN.md ("Script policy") says otherwise. The rest of the site's policy is in next.config.ts.
+ */
+function page(request: NextRequest) {
+  const { pathname, search } = request.nextUrl;
+  const nonce = crypto.randomUUID();
+  const development = process.env.NODE_ENV === "development" ? " 'unsafe-eval'" : "";
+  // 'self' and the Turnstile host are for browsers that don't know 'strict-dynamic'; hls.js runs a blob worker.
+  const scripts = `script-src 'nonce-${nonce}' 'strict-dynamic' 'self' https://challenges.cloudflare.com${development}; worker-src 'self' blob:`;
+  const enforced = /^\/admin(\/|$)/.test(pathname);
+  // This header replaces the one from next.config.ts, so an enforced policy repeats it whole.
+  const policy = enforced ? `object-src 'none'; base-uri 'self'; frame-ancestors 'none'; ${scripts}` : scripts;
+  const name = enforced ? "Content-Security-Policy" : "Content-Security-Policy-Report-Only";
+  const headers = new Headers(request.headers);
+  headers.set(name, policy);
+  // Signed-in pages read this to bring a signed-out visitor back here after login (loginPath in app/session.ts).
+  // Always set here, so a value sent by the client never reaches a page.
+  headers.set("x-sver-path", pathname + search);
+  const response = NextResponse.next({ request: { headers } });
+  response.headers.set(name, policy);
+  return response;
+}
+
 export async function proxy(request: NextRequest) {
   const segments = request.nextUrl.pathname.split("/").filter(Boolean);
-  if (["videos", "clips", "embed", "beacons"].includes(segments[0])) return NextResponse.next();
+  if (["videos", "clips", "embed", "beacons"].includes(segments[0])) return page(request);
   // Booths follow their owner's renames like channels do: /store/{name}[/{slug}].
   if (segments[0] === "store" && segments.length > 1 && NAME.test(segments[1])) {
     const moved = await rehome(request, "/store", segments[1], segments.slice(2));
     if (moved) return moved;
   }
-  if (segments.length === 0 || STATIC.has(segments[0])) {
-    // Signed-in pages read this to bring a signed-out visitor back here after login (loginPath in app/session.ts).
-    // Always set here, so a value sent by the client never reaches a page.
-    const headers = new Headers(request.headers);
-    headers.set("x-sver-path", request.nextUrl.pathname + request.nextUrl.search);
-    return NextResponse.next({ request: { headers } });
-  }
+  if (segments.length === 0 || STATIC.has(segments[0])) return page(request);
   const [first, ...rest] = segments;
   // Aliases: /s/{name}, /u/{name} and /@{name} are permanent; /watch/{name} goes to the live view.
   if ((first === "s" || first === "u") && rest.length > 0) return to(request, `/${rest.join("/")}`, 308);
   if (first.startsWith("@") && first.length > 1) return to(request, `/${[first.slice(1), ...rest].join("/")}`, 308);
   if (first === "watch" && rest.length > 0) return to(request, `/${rest[0]}/live`, 302);
-  if (!NAME.test(first)) return NextResponse.next();
+  if (!NAME.test(first)) return page(request);
   const tab = request.nextUrl.searchParams.get("tab");
   if (tab !== null && rest.length === 0) {
     const query = new URLSearchParams(request.nextUrl.searchParams);
@@ -46,7 +65,7 @@ export async function proxy(request: NextRequest) {
     const search = query.size ? `?${query}` : "";
     return to(request, `/${first}${TABS[tab] ?? ""}`, 308, search);
   }
-  return (await rehome(request, "", first, rest)) ?? NextResponse.next();
+  return (await rehome(request, "", first, rest)) ?? page(request);
 }
 
 /** Sends {prefix}/{name}/{rest} to the channel's current name: 302 during a rename hold, 308 to its casing. */

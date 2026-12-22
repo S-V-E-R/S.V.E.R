@@ -16,8 +16,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const WAIT_DAYS: i32 = 30;
-/// Inactive: no session seen for 12 months and the account is at least that old.
-const INACTIVE: &str = "u.created_at<now()-interval '12 months' AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=u.id AND s.last_seen_at>now()-interval '12 months')
+/// Inactive: not signed in for 12 months and the account is at least that old. Never read from
+/// `sessions`, whose rows are deleted at sign-out and 30 days after their last use.
+const INACTIVE: &str = "u.created_at<now()-interval '12 months' AND u.last_seen_at<now()-interval '12 months'
     AND NOT EXISTS(SELECT 1 FROM staff_roles r WHERE r.user_id=u.id) AND NOT EXISTS(SELECT 1 FROM profiles p WHERE p.user_id=u.id AND p.internal) AND u.deleted_at IS NULL";
 
 #[derive(Deserialize)]
@@ -101,7 +102,7 @@ async fn withdraw(
 
 /// Hourly: a holder who signed in keeps the name; after 30 days the claim waits for staff.
 pub async fn tick(app: &App) -> Res<()> {
-    sqlx::query("UPDATE username_claims c SET status='KEPT',decided_at=now(),reason='The holder signed in.' WHERE status IN ('WAITING','READY') AND EXISTS(SELECT 1 FROM sessions s WHERE s.user_id=c.holder_id AND s.last_seen_at>c.created_at)")
+    sqlx::query("UPDATE username_claims c SET status='KEPT',decided_at=now(),reason='The holder signed in.' WHERE status IN ('WAITING','READY') AND EXISTS(SELECT 1 FROM users u WHERE u.id=c.holder_id AND u.last_seen_at>c.created_at)")
         .execute(&app.db).await?;
     sqlx::query("UPDATE username_claims SET status='READY' WHERE status='WAITING' AND created_at<now()-make_interval(days=>$1)")
         .bind(WAIT_DAYS).execute(&app.db).await?;

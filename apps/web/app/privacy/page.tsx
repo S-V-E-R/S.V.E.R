@@ -18,7 +18,7 @@ export default function PrivacyPage() {
     { title: "Information we collect", content: <>
       <p>S.V.E.R collects information you provide when you create an account, use the Platform or contact us:</p>
       <ul>
-        <li><strong>Account information:</strong> email, username, date of birth, password hash, verification status, linked sign-in accounts and account security settings. Passwords are stored as hashes, not readable passwords.</li>
+        <li><strong>Account information:</strong> email, username, date of birth, password hash, verification status, linked sign-in accounts, account security settings and when you last used your account. Passwords are stored as hashes, not readable passwords.</li>
         <li><strong>Share links:</strong> a link someone shares can include their public username (<span className="muted">?ref=</span>). If you enlist from that link, we store that username on your account so we can see which links lead to new accounts. It is not sold, it is not shown on your page, and it does not change who gets seen.</li>
         <li><strong>Channel information:</strong> display name, bio, images, links, follows, Wall posts, fan art, schedule and other details you choose to publish.</li>
         <li><strong>Streaming and chat:</strong> stream titles and categories, broadcast sessions, playback activity needed to count viewers, and chat messages.</li>

@@ -261,7 +261,8 @@ async fn exercise_account_changes(app: &App, a: &mut Browser, router: &Router, p
             .await
             .iter()
             .any(|(to, text)| to == "first@example.invalid"
-                && text.contains("password was just changed"))
+                && text.contains("password was just changed")
+                && text.contains("/settings/connections"))
     );
     let pending = a
         .ok(
@@ -1167,7 +1168,10 @@ async fn exercise(app: App, mock: Mock) {
         json!(["google"])
     );
     let again = finish_oauth(&mut a, "google", &url, "google-first").await;
-    assert!(again["location"].to_str().unwrap().contains("error="));
+    assert_eq!(
+        again["location"],
+        "http://localhost:3000/login?error=expired"
+    );
     let mut provider_login = Browser::new(router.clone(), 5);
     let url = start_oauth(&mut provider_login, "google", "login", "", "").await;
     assert_eq!(
@@ -1318,11 +1322,10 @@ async fn exercise(app: App, mock: Mock) {
     );
     let mut collision = Browser::new(router.clone(), 7);
     let url = start_oauth(&mut collision, "discord", "signup", "NewIdentity", "").await;
-    assert!(
-        finish_oauth(&mut collision, "discord", &url, "discord-collision").await["location"]
-            .to_str()
-            .unwrap()
-            .contains("error=")
+    // The website gets a code, never a sentence to repeat from its address.
+    assert_eq!(
+        finish_oauth(&mut collision, "discord", &url, "discord-collision").await["location"],
+        "http://localhost:3000/login?error=account_exists"
     );
     let linked: i64 =
         sqlx::query_scalar("SELECT count(*) FROM identities WHERE subject='unlinked-discord'")
@@ -1338,11 +1341,9 @@ async fn exercise(app: App, mock: Mock) {
         // A valid browser/state cannot turn a rejected provider code into either a session or MFA challenge.
         let mut invalid = Browser::new(router.clone(), 30 + index as u8);
         let url = start_oauth(&mut invalid, p, "login", "", "").await;
-        assert!(
-            finish_oauth(&mut invalid, p, &url, "invalid-authorization-code").await["location"]
-                .to_str()
-                .unwrap()
-                .contains("Provider+authorization+failed")
+        assert_eq!(
+            finish_oauth(&mut invalid, p, &url, "invalid-authorization-code").await["location"],
+            "http://localhost:3000/login?error=failed"
         );
         assert_eq!(
             invalid.call("GET", "/api/auth/me", Value::Null).await.0,
@@ -1586,7 +1587,22 @@ async fn exercise(app: App, mock: Mock) {
         true,
     );
     let url = start_oauth(&mut a, "discord", "link", "", recovery[5].as_str().unwrap()).await;
+    a.ok(
+        "POST",
+        "/api/me/integrations",
+        json!({"kind":"game","name":"Before signing out"}),
+    )
+    .await;
     a.ok("DELETE", "/api/auth/sessions", Value::Null).await;
+    let kept: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM integration_tokens WHERE revoked_at IS NULL")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        kept, 0,
+        "signing out everywhere ends Studio integrations too"
+    );
     assert!(
         finish_oauth(&mut a, "discord", &url, "discord-first").await["location"]
             .to_str()
