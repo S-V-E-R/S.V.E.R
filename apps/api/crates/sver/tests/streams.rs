@@ -478,6 +478,39 @@ async fn isolated_database() -> (sqlx::PgPool, sqlx::PgPool, String) {
     (admin, db, schema)
 }
 
+#[tokio::test]
+async fn the_role_command_keeps_the_last_admin() {
+    let (admin, db, schema) = isolated_database().await;
+    for (id, name) in [("cli-a", "CliAdminOne"), ("cli-b", "CliAdminTwo")] {
+        sqlx::query("INSERT INTO users(id,email,username,email_verified,date_of_birth) VALUES($1,$1||'@example.test',$2,true,'1990-01-01')")
+            .bind(id).bind(name).execute(&db).await.unwrap();
+    }
+    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options[search_path]", &schema);
+    let role = |verb: &str, name: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sver-admin"))
+            .args(["role", verb, name])
+            .env("DATABASE_URL", url.as_str())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(role("grant", "CliAdminOne") && role("grant", "CliAdminTwo"));
+    assert!(role("revoke", "CliAdminOne"));
+    assert!(!role("revoke", "CliAdminTwo"), "the last admin stays");
+    let left: Vec<String> = sqlx::query_scalar("SELECT user_id FROM staff_roles")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(left, ["cli-b"]);
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
 async fn synthetic_owner(app: App, fake: Fake) -> Env {
     let cookie = sec::token();
     sqlx::query("INSERT INTO users(id,email,username,email_verified,mfa_enabled,mfa_secret,date_of_birth) VALUES('stream-owner','stream@example.test','Streamer',true,true,$1,'1990-01-01')")

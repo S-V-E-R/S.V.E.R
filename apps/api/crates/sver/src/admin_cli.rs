@@ -387,6 +387,16 @@ async fn main() -> Result<(), String> {
         .execute(&mut *tx)
         .await
     } else {
+        // Locking every admin row makes two revokes at once take turns.
+        let admins: Vec<String> = sqlx::query_scalar("SELECT r.user_id FROM staff_roles r JOIN users u ON u.id=r.user_id WHERE r.role='admin' AND u.deleted_at IS NULL ORDER BY r.user_id FOR UPDATE OF r")
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|_| "Database unavailable")?;
+        if admins == [id.as_str()] {
+            return Err(
+                "This is the last admin. Grant the role to someone else first.".into(),
+            );
+        }
         sqlx::query("DELETE FROM staff_roles WHERE user_id=$1 AND role='admin'")
             .bind(&id)
             .execute(&mut *tx)
