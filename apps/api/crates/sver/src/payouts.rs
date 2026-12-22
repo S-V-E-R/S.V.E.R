@@ -91,8 +91,8 @@ async fn left_by_payday(db: &mut PgConnection, user: &str) -> Res<(DateTime<Utc>
         .bind(user).bind(last_payday(Utc::now()).unwrap_or_default()).bind(earnings(user)).fetch_one(db).await?)
 }
 /// Earnings (tenths of a cent) still settling: (what the last payday left settling, all now).
-/// They come from card payments, ads, and Valor spent by someone who bought some in those days.
-/// They stay in the balance and are paid later.
+/// They come from card payments, Valor spent by someone who bought some in those days, and ads
+/// whose campaign was paid for in those days. They stay in the balance and are paid later.
 // ponytail: a refund of a payment that is still settling isn't netted here, so a payout can run
 // short by that amount until the payment is `SETTLE_DAYS` old.
 async fn settling(
@@ -102,7 +102,8 @@ async fn settling(
 ) -> Res<(i64, i64)> {
     let (then, older, newer): (i64, i64, i64) = sqlx::query_as("WITH buys AS MATERIALIZED (SELECT detail->>'user' AS buyer,created_at FROM ledger_transactions WHERE kind IN ('valor_purchase','store_purchase') AND created_at>$2-make_interval(days=>$3)),
         earned AS (SELECT e.amount,t.created_at,CASE
-                WHEN t.kind IN ('sub_payment','gift_purchase','ad_impression') THEN t.created_at
+                WHEN t.kind IN ('sub_payment','gift_purchase') THEN t.created_at
+                WHEN t.kind='ad_impression' THEN (SELECT paid_at FROM ad_campaigns WHERE id=t.detail->>'campaign')
                 WHEN t.kind IN ('tribute','valor_sub','valor_gift') THEN (SELECT max(b.created_at) FROM buys b WHERE b.buyer=t.detail->>'from' AND b.created_at<=t.created_at)
             END AS paid_at FROM ledger_entries e JOIN ledger_transactions t ON t.id=e.transaction_id
             WHERE e.account=$1 AND e.unit='usd' AND e.amount>0 AND t.created_at>$2-make_interval(days=>$3))

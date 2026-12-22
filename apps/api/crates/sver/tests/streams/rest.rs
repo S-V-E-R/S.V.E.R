@@ -847,6 +847,29 @@ pub async fn exercise(e: &Env) {
         let (_, s) = call(e, "GET", path, Some(&token), Value::Null).await;
         assert_eq!(s["early"]["limit_cents"], limit, "{who}: {s}");
     }
+    // Ads settle with their campaign's payment, not with each showing.
+    let token = creator(e, "rt-ads", "RtAds").await;
+    e.sql("INSERT INTO ad_campaigns(id,name,placement,impressions,cpm_cents,amount_cents,starts_on,ends_on,status,paid_at) VALUES('rt-ad','Ad','break',1000,500,500,current_date,current_date,'delivered',now()-interval '10 days')").await;
+    fund(
+        e,
+        "rt-ads",
+        "ad_impression",
+        "0 seconds",
+        1_000,
+        json!({"campaign": "rt-ad"}),
+    )
+    .await;
+    for (paid, settling) in [("10 days", 0), ("1 day", 100)] {
+        sqlx::query("UPDATE ad_campaigns SET paid_at=now()-$1::text::interval WHERE id='rt-ad'")
+            .bind(paid)
+            .execute(&e.app.db)
+            .await
+            .unwrap();
+        let path = "/api/me/payouts/summary";
+        let (_, s) = call(e, "GET", path, Some(&token), Value::Null).await;
+        assert_eq!(s["settling_cents"], settling, "paid {paid} ago: {s}");
+    }
+    e.sql("DELETE FROM ad_campaigns WHERE id='rt-ad'").await;
     // Later suites see no deleted creator, no queued notice and no payout runs from
     // here: open data counts the creators paid each month. The ledger rows stay; they balance.
     e.sql("UPDATE users SET deleted_at=NULL WHERE id='rt-gone'")
@@ -855,7 +878,7 @@ pub async fn exercise(e: &Env) {
         .execute(&e.app.db)
         .await
         .unwrap();
-    e.sql("UPDATE ledger_transactions SET kind='test' WHERE id IN (SELECT transaction_id FROM ledger_entries WHERE account IN ('usd:earnings:rt-all','usd:earnings:rt-recent','usd:earnings:rt-left'))")
+    e.sql("UPDATE ledger_transactions SET kind='test' WHERE id IN (SELECT transaction_id FROM ledger_entries WHERE account IN ('usd:earnings:rt-all','usd:earnings:rt-recent','usd:earnings:rt-left','usd:earnings:rt-ads'))")
         .await;
     sqlx::query("DELETE FROM mail_jobs WHERE user_id='rt-stuck'")
         .execute(&e.app.db)
