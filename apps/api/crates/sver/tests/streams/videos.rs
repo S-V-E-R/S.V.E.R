@@ -1813,7 +1813,16 @@ async fn copyright_flow(e: &Env, video: &str, staff: &str) {
         .0
     };
     assert!(!hidden().await);
+    // A removal request already hid it. Once that ends, the upheld notice alone keeps it down.
+    let mut tx = e.app.db.begin().await.unwrap();
+    let before = sver::beacons::review::hide(&mut tx, &beacon).await.unwrap();
+    tx.commit().await.unwrap();
     assert_eq!(decide("remove").await, StatusCode::OK);
+    let mut tx = e.app.db.begin().await.unwrap();
+    sver::beacons::review::unhide(&mut tx, &beacon, &before)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     assert!(
         hidden().await,
         "an upheld notice takes the Beacon out of the feeds"

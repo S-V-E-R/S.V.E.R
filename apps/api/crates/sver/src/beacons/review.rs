@@ -75,13 +75,31 @@ pub async fn hide(db: &mut PgConnection, id: &str) -> Res<Value> {
         .await?;
     Ok(json!({"previous": was.unwrap_or(true)}))
 }
+/// Ends one reason a Beacon is hidden: a removal request, a copyright removal or a frame match.
+/// Close that request, case or report first: the Beacon returns only when no other still holds it.
 pub async fn unhide(db: &mut PgConnection, id: &str, previous: &Value) -> Res<()> {
-    if previous["previous"] == false {
-        sqlx::query("UPDATE beacons SET hidden=false,revision=revision+1 WHERE id=$1 AND status NOT IN ('DELETING','DELETED')")
-            .bind(id)
-            .execute(db)
-            .await?;
+    let later: Option<bool> = sqlx::query_scalar("SELECT unhide_later FROM beacons WHERE id=$1 AND status NOT IN ('DELETING','DELETED') FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?;
+    let Some(later) = later else {
+        return Ok(());
+    };
+    if previous["previous"] != false && !later {
+        return Ok(());
     }
+    let kept = held(db, id).await?
+        || sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM copyright_cases WHERE beacon_id=$1 AND status IN ('REMOVED','COUNTER_PENDING','COUNTER','LITIGATION')) OR EXISTS(SELECT 1 FROM reports WHERE target_type='beacon' AND target_id=$1 AND reason='removal_match' AND status='OPEN')")
+            .bind(id)
+            .fetch_one(&mut *db)
+            .await?;
+    sqlx::query(
+        "UPDATE beacons SET hidden=hidden AND $2,unhide_later=$2,revision=revision+1 WHERE id=$1",
+    )
+    .bind(id)
+    .bind(kept)
+    .execute(db)
+    .await?;
     Ok(())
 }
 /// A valid removal request: every copy goes and exact copies are blocked from publishing again.
@@ -123,7 +141,7 @@ async fn staff_hide(
     // Hiding your own Beacon is fine; returning it is another admin's call when there is one.
     let owners: Vec<String> = beacon.owner_id.into_iter().collect();
     let self_review = !input.hidden && crate::safety::self_review(&mut tx, &owners, &actor).await?;
-    sqlx::query("UPDATE beacons SET hidden=$2,revision=revision+1 WHERE id=$1")
+    sqlx::query("UPDATE beacons SET hidden=$2,unhide_later=false,revision=revision+1 WHERE id=$1")
         .bind(&id)
         .bind(input.hidden)
         .execute(&mut *tx)

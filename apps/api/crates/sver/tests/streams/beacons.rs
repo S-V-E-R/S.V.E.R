@@ -1455,6 +1455,33 @@ async fn beacons_publish_watermark_count_and_remove() {
         dismiss(&e, &staff, &request).await;
         assert_eq!(beacon(&e, &id).await["hidden"], false, "{path}");
     }
+    // Hidden for two reasons at once, it returns only when both have ended, whichever ends first.
+    let flag = async || {
+        let mut tx = db.begin().await.unwrap();
+        sver::media::frames::flag(&mut tx, &format!("beacon:{id}"), "image:synthetic")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let dismiss_report = async || {
+        let path = format!("/api/admin/reports/beacon/{id}/actions");
+        let body = json!({"action":"dismiss","note":"A different video"});
+        let (status, body) = call(&e, "POST", &path, Some(&staff), body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    let hidden = async || beacon(&e, &id).await["hidden"].as_bool().unwrap();
+    let request = removal_request(&e, "TID-TWO-1", &id).await;
+    flag().await;
+    dismiss(&e, &staff, &request).await;
+    assert!(hidden().await, "a possible copy still waits for staff");
+    dismiss_report().await;
+    assert!(!hidden().await);
+    flag().await;
+    let request = removal_request(&e, "TID-TWO-2", &id).await;
+    dismiss_report().await;
+    assert!(hidden().await, "the request is still under review");
+    dismiss(&e, &staff, &request).await;
+    assert!(!hidden().await);
     let (status, body) = call(
         &e,
         "POST",

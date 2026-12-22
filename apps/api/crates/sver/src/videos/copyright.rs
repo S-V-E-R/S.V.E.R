@@ -359,12 +359,14 @@ async fn decide(
                 && case.restore_after.is_some_and(|t| t <= Utc::now())
                 && case.forward_state.as_deref() == Some("accepted") =>
         {
-            restore(&mut tx, &case).await?;
             "RESTORED"
         }
         _ => return Err(Fail::bad("That decision is not available for this case.")),
     };
     sqlx::query("UPDATE copyright_cases SET status=$2,reason=$3,reviewer_id=$4,reviewed_at=now() WHERE id=$1").bind(&id).bind(status).bind(&reason).bind(&actor.id).execute(&mut *tx).await?;
+    if status == "RESTORED" {
+        restore(&mut tx, &case).await?;
+    }
     crate::safety::audit(
         &mut tx,
         Some(&actor.id),

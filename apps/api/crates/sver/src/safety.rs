@@ -1375,14 +1375,6 @@ pub async fn admin_action(
     if crate::videos::review::is_video(&kind) {
         crate::videos::review::release(&mut tx, "REPORT", &report_ids).await?;
     }
-    // A dismissed frame match returns a Beacon it hid (docs/TAKE_IT_DOWN.md).
-    if kind == "beacon" && input.action == "dismiss" {
-        for (_, snapshot) in &reports {
-            if let Some(previous) = snapshot.get("hidden") {
-                crate::beacons::review::unhide(&mut tx, &id, previous).await?;
-            }
-        }
-    }
     if kind == "emote" && matches!(input.action.as_str(), "dismiss" | "remove_content") {
         crate::emotes::reviewed(&mut tx, &id).await?;
     }
@@ -1393,6 +1385,14 @@ pub async fn admin_action(
         .bind(actioned)
         .execute(&mut *tx)
         .await?;
+    // A dismissed frame match returns a Beacon it hid (docs/TAKE_IT_DOWN.md).
+    if kind == "beacon" && input.action == "dismiss" {
+        for (_, snapshot) in &reports {
+            if let Some(previous) = snapshot.get("hidden") {
+                crate::beacons::review::unhide(&mut tx, &id, previous).await?;
+            }
+        }
+    }
     audit(&mut tx, Some(&actor.id), &input.action, &kind, &id, &report_ids, &note, json!({"field": input.field, "item_id": input.item_id, "strike_id": strike_id, "removed": removed}), false).await?;
     tx.commit().await?;
     // Kept privately for an overturn, but its page leaves the CDN now.
