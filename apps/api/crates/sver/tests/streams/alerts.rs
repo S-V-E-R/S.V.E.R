@@ -841,4 +841,92 @@ async fn expo_delivery(e: &Env, live_token: &str) {
         0
     );
     server.abort();
+    signed_out_devices(e).await;
+}
+
+/// Ending a sign-in ends push to the device it was used on, and only there.
+async fn signed_out_devices(e: &Env) {
+    let phone = person(e, "al-p", "AlertPhone", true).await;
+    let mut tokens = vec![phone];
+    for id in ["al-p-laptop", "al-p-lost"] {
+        let token = sver::security::token();
+        sqlx::query("INSERT INTO sessions(id,user_id,token_hash,auth_version,mfa_verified,user_agent) SELECT $1,id,$2,auth_version,false,'synthetic' FROM users WHERE id='al-p'")
+            .bind(id).bind(sver::security::digest(&token)).execute(&e.app.db).await.unwrap();
+        tokens.push(token);
+    }
+    let register = |session: &str, n: u8| {
+        let session = session.to_string();
+        async move {
+            let token = json!({"token": format!("ExponentPushToken[alertphone{n:02}00000001]")});
+            let (status, _) = call(
+                e,
+                "POST",
+                "/api/me/push/expo",
+                Some(&session),
+                token.clone(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    };
+    // Phones, browsers and staff browsers that still get alerts.
+    let left = || async {
+        sqlx::query_as::<_, (i64, i64, i64)>("SELECT (SELECT count(*) FROM expo_devices WHERE user_id='al-p'),(SELECT count(*) FROM push_subscriptions WHERE user_id='al-p'),(SELECT count(*) FROM staff_push_subscriptions WHERE user_id='al-p')")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    register(&tokens[0], 1).await;
+    register(&tokens[2], 3).await;
+    // The laptop has go-live and staff alerts from before sessions were recorded. Its next visit
+    // ties both to its sign-in, and says go-live alerts are on; an unknown browser gets nothing.
+    let endpoint = "https://fcm.googleapis.com/synthetic-laptop";
+    for table in ["push_subscriptions", "staff_push_subscriptions"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table}(id,user_id,subscription) VALUES($1,'al-p','sealed')"
+        )))
+        .bind(sver::security::digest(endpoint))
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    }
+    for (address, saved) in [(endpoint, true), ("https://example.test/other", false)] {
+        let (_, linked) = call(
+            e,
+            "PATCH",
+            "/api/me/push",
+            Some(&tokens[1]),
+            json!({"endpoint": address}),
+        )
+        .await;
+        assert_eq!(linked["saved"], saved, "{address}");
+    }
+
+    // Revoking the lost phone's session stops only that phone.
+    let (status, _) = call(
+        e,
+        "DELETE",
+        "/api/auth/sessions/al-p-lost",
+        Some(&tokens[0]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(left().await, (1, 1, 1));
+    // Signing out on the laptop stops the laptop, staff alerts included.
+    call(e, "POST", "/api/auth/logout", Some(&tokens[1]), json!({})).await;
+    assert_eq!(left().await, (1, 0, 0));
+    // A password change keeps the device it was made on. One with no recorded sign-in goes.
+    e.sql("INSERT INTO push_subscriptions(id,user_id,subscription) VALUES('al-p-old','al-p','sealed')")
+        .await;
+    let mut db = e.app.db.acquire().await.unwrap();
+    sver::auth::invalidate(&mut db, "al-p", Some("al-p-session"))
+        .await
+        .unwrap();
+    assert_eq!(left().await, (1, 0, 0));
+    // A reset or "sign out everywhere" leaves none.
+    e.sql("INSERT INTO push_subscriptions(id,user_id,subscription) VALUES('al-p-old','al-p','sealed')")
+        .await;
+    sver::auth::invalidate(&mut db, "al-p", None).await.unwrap();
+    assert_eq!(left().await, (0, 0, 0));
 }

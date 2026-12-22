@@ -136,7 +136,7 @@ async fn subscribe(
         return Err(Fail::unavailable("Staff push is not configured."));
     }
     let id = sec::digest(&input.endpoint);
-    let mut tx = app.db.begin().await?;
+    let (mut tx, _, session) = crate::auth::session(&app, &jar, false).await?;
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM staff_push_subscriptions WHERE user_id=$1 AND id<>$2",
     )
@@ -149,8 +149,8 @@ async fn subscribe(
             "This account already has ten push subscriptions.",
         ));
     }
-    sqlx::query("INSERT INTO staff_push_subscriptions(id,user_id,subscription) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,subscription=EXCLUDED.subscription")
-        .bind(&id).bind(&staff.id).bind(sec::seal(&app,"staff-push",&serde_json::to_string(&input).map_err(|_|Fail::internal())?)?).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO staff_push_subscriptions(id,user_id,subscription,session_id) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,subscription=EXCLUDED.subscription,session_id=EXCLUDED.session_id")
+        .bind(&id).bind(&staff.id).bind(sec::seal(&app,"staff-push",&serde_json::to_string(&input).map_err(|_|Fail::internal())?)?).bind(&session.id).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO staff_push_jobs(id,subscription_id) VALUES($1,$2)")
         .bind(new_id())
         .bind(id)

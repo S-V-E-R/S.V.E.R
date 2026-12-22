@@ -163,6 +163,33 @@ pub async fn new_session(
     sqlx::query("DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id DESC OFFSET 10)").bind(&user.id).execute(&mut *db).await?;
     Ok(jar.add(cookie(app, app.config.cookie_name(), &token, 30 * 86400)))
 }
+/// Stops push to devices that lost their sign-in: the devices `session` turned on, or with None every
+/// device of this account without a live session (one never tied to a session counts as without).
+/// Call it after deleting the sessions. Queued jobs go with their device.
+pub async fn end_pushes(db: &mut PgConnection, user_id: &str, session: Option<&str>) -> Result<()> {
+    const ENDED: &str = "d.user_id=$1 AND CASE WHEN $2::text IS NULL THEN NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=d.session_id) ELSE d.session_id=$2 END";
+    // A removal alert that can no longer arrive is logged as failed on its request.
+    let undelivered: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT j.id FROM staff_push_jobs j JOIN staff_push_subscriptions d ON d.id=j.subscription_id WHERE j.delivered_at IS NULL AND {ENDED}")))
+        .bind(user_id).bind(session).fetch_all(&mut *db).await?;
+    for job in undelivered {
+        crate::take_down::notice_result(&mut *db, &job, "failed", false).await?;
+    }
+    for table in [
+        "push_subscriptions",
+        "expo_devices",
+        "staff_push_subscriptions",
+    ] {
+        // Table names come from the list above, the condition from ENDED.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} d WHERE {ENDED}"
+        )))
+        .bind(user_id)
+        .bind(session)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(())
+}
 pub async fn invalidate(
     db: &mut PgConnection,
     user_id: &str,
@@ -177,6 +204,7 @@ pub async fn invalidate(
         .bind(keep_session)
         .execute(&mut *db)
         .await?;
+    end_pushes(&mut *db, user_id, None).await?;
     sqlx::query("UPDATE sessions SET auth_version=(SELECT auth_version FROM users WHERE id=$1) WHERE user_id=$1").bind(user_id).execute(&mut *db).await?;
     sqlx::query("DELETE FROM challenges WHERE user_id=$1")
         .bind(user_id)
@@ -531,11 +559,12 @@ pub async fn me(State(app): State<App>, jar: CookieJar) -> Result<(CookieJar, Js
 }
 pub async fn logout(State(app): State<App>, jar: CookieJar) -> Result<(CookieJar, Json<Value>)> {
     match session(&app, &jar, true).await {
-        Ok((mut tx, _, session)) => {
+        Ok((mut tx, user, session)) => {
             sqlx::query("DELETE FROM sessions WHERE id=$1")
-                .bind(session.id)
+                .bind(&session.id)
                 .execute(&mut *tx)
                 .await?;
+            end_pushes(&mut tx, &user.id, Some(&session.id)).await?;
             tx.commit().await?;
         }
         Err(e)
@@ -581,9 +610,10 @@ pub async fn revoke_session(
     let (mut tx, user, current) = session(&app, &jar, false).await?;
     sqlx::query("DELETE FROM sessions WHERE id=$1 AND user_id=$2")
         .bind(&id)
-        .bind(user.id)
+        .bind(&user.id)
         .execute(&mut *tx)
         .await?;
+    end_pushes(&mut tx, &user.id, None).await?;
     tx.commit().await?;
     Ok((
         if id == current.id {
@@ -949,11 +979,6 @@ pub async fn delete_account(
             .fetch_one(&mut *tx)
             .await?;
     invalidate(&mut tx, &user.id, None).await?;
-    // Phones can't unregister once their session is gone; they register again when signed in.
-    sqlx::query("DELETE FROM expo_devices WHERE user_id=$1")
-        .bind(&user.id)
-        .execute(&mut *tx)
-        .await?;
     // Queued after `invalidate`, and as mail it never clears, so the address always hears of a
     // deletion while it can still be undone.
     let subject = "Your S.V.E.R account is scheduled for deletion";
