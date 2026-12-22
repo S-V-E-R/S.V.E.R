@@ -277,6 +277,12 @@ async fn decide(
     let notice: Notice =
         serde_json::from_str(&security::unseal(&app, "copyright-notice", &case.notice)?)
             .map_err(|_| Fail::internal())?;
+    // These keep the content up or bring it back, so they're not a decision to make about your own.
+    let self_review = matches!(
+        input.action.as_str(),
+        "reject" | "accept_counter" | "restore"
+    ) && crate::safety::self_review(&mut tx, case.owner_id.as_slice(), &actor)
+        .await?;
     let status = match input.action.as_str() {
         "remove" if case.status == "OPEN" => {
             match case.target() {
@@ -368,7 +374,7 @@ async fn decide(
         &[],
         &reason,
         json!({"status":status}),
-        false,
+        self_review,
     )
     .await?;
     crate::jobs::queue_address(&app,&mut tx,None,&notice.email,"Copyright case update",&format!("Case {id}: {status}.\n\n{reason}\n\nContact dmca@sver.tv with this reference if you have further information.")).await?;

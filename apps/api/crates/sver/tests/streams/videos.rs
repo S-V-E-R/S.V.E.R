@@ -1714,6 +1714,58 @@ async fn copyright_flow(e: &Env, video: &str, staff: &str) {
         StatusCode::OK
     );
 
+    // Staff can't clear a case about their own content while another admin can; with none, it goes
+    // ahead marked as a self-review. Taking your own content down is never refused.
+    super::bans::staff(e, "cr-other", "CopyrightOther").await;
+    for (own, status) in [("cr-own-1", "OPEN"), ("cr-own-2", "COUNTER_PENDING")] {
+        sqlx::query("INSERT INTO copyright_cases(id,video_id,owner_id,status,notice,contact_hash,counter_notice,counter_received_at) SELECT $1,video_id,'video-staff',$2,notice,contact_hash,counter_notice,now() FROM copyright_cases WHERE id=$3")
+            .bind(own).bind(status).bind(id).execute(&e.app.db).await.unwrap();
+    }
+    let own = |case: &'static str, action: &'static str| async move {
+        call(
+            e,
+            "POST",
+            &format!("/api/admin/copyright/{case}"),
+            Some(staff),
+            json!({"action": action, "reason": "Synthetic own-case decision"}),
+        )
+        .await
+        .0
+    };
+    let clearing = [
+        ("cr-own-1", "reject"),
+        ("cr-own-2", "accept_counter"),
+        ("cr-own-2", "restore"),
+    ];
+    for (case, action) in clearing {
+        assert_eq!(own(case, action).await, StatusCode::FORBIDDEN, "{action}");
+    }
+    let others: Vec<String> = sqlx::query_scalar("UPDATE users SET mfa_enabled=false WHERE id<>'video-staff' AND mfa_enabled AND id IN (SELECT user_id FROM staff_roles) RETURNING id")
+        .fetch_all(&e.app.db)
+        .await
+        .unwrap();
+    for (case, action) in clearing {
+        if action == "restore" {
+            sqlx::query("UPDATE copyright_cases SET restore_after=now()-interval '1 second',forward_state='accepted' WHERE id=$1")
+                .bind(case).execute(&e.app.db).await.unwrap();
+        }
+        assert_eq!(own(case, action).await, StatusCode::OK, "{action}");
+    }
+    let marked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM moderation_actions WHERE target_id LIKE 'cr-own-%' AND self_review",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(marked, 3);
+    sqlx::query("UPDATE users SET mfa_enabled=true WHERE id=ANY($1)")
+        .bind(&others)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    e.sql("DELETE FROM staff_roles WHERE user_id='cr-other'")
+        .await;
+
     // An uploaded Beacon gets its own case: upheld, it leaves the feeds; a forwarded counter-notice
     // brings it back. A Beacon made from a clip names the clip's case instead.
     let beacon = uuid::Uuid::new_v4().to_string();
