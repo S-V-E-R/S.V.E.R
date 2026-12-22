@@ -46,11 +46,22 @@
 /* Wider screens: the player's shell dissolves into the stage so the war note can sit under the
    streamer bar, keeping the channel's name and Follow next to the video. */
 @media(min-width:960px){.watch-stage{display:flex;flex-direction:column}.watch-stage>.watch-player:has(>.live-shell),.watch-stage>.watch-player>.live-shell,.watch-stage>.watch-player>.live-shell>.live-details{display:contents}.watch-stage .war-activity{order:1}}
-/* Theater and Hide chat (WatchView): a row under the stream's details on wide screens; phones have the
-   Play / Chat switch and the video's own full screen (WatchView leaves theater below 960 px). */
+/* Theater and Hide chat sit in the player (PlayerView), above the browser's control bar. Hidden, they
+   take no clicks; the pointer moving or the keyboard shows them. */
+.player-view{position:absolute;right:8px;bottom:56px;z-index:2;display:flex;gap:8px;opacity:0;pointer-events:none;transition:opacity .15s}
+.player-view.shown,.player-view:has(:focus-visible){opacity:1;pointer-events:auto}
+@media(hover:hover){.player-view:hover{opacity:1;pointer-events:auto}}
+.player-view button,.player-view button:hover:not(:disabled){background:rgba(7,8,11,.78)}.player-full{min-width:44px;padding:0;display:grid;place-items:center}
+/* Chrome only greys out its own full-screen button for controlsList=nofullscreen; ours replaces it. */
+.live-player video[controlslist~=nofullscreen]::-webkit-media-controls-fullscreen-button{display:none}
+.live-player.ad-on .player-view{right:calc(32% + 8px);bottom:calc(32% + 56px)}
+/* Without a player that holds them (WatchView): a row under the stream's details on wide screens.
+   Touch screens keep the row too, outside theater: there is no pointer to reveal the others.
+   Phones have the Play / Chat switch and the video's own full screen. */
 .watch-view{display:none}
 @media(min-width:960px){
-.watch-view{display:flex;justify-content:flex-end;gap:8px;padding-top:8px}
+.watch-stage:not(:has(.player-view,.live-player.player-loading))>.watch-view{display:flex}
+.watch-stage>.watch-view{justify-content:flex-end;gap:8px;padding-top:8px}
 .channel.watch[data-chat=hidden]{grid-template-columns:minmax(0,1fr);grid-template-areas:"player" "streamer" "interact" "next"}
 .channel.watch[data-chat=hidden]>.chat{display:none}
 /* Chat's column no longer limits the width, so keep the whole picture on screen. */
@@ -61,11 +72,18 @@
 .channel.watch:fullscreen .watch-main>:not(.watch-stage),.channel.watch:fullscreen .streamer-bar,.channel.watch:fullscreen .live-details>:not(.turnstile){display:none}
 /* Anything taller than the screen (a co-stream, the security check) scrolls instead of being clipped. */
 .channel.watch:fullscreen .watch-stage{height:100%;overflow-y:auto;justify-content:safe center}
-/* One stream fills the screen above the View row; co-stream tiles and an ad break keep their own sizes. */
-.channel.watch:fullscreen .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:calc(100dvh - 52px)}
-.channel.watch:fullscreen .watch-view{padding:4px 8px 4px}
+/* One stream fills the screen, leaving room for the security check so it is seen and the view counts;
+   co-stream tiles and an ad break keep their own sizes. */
+.channel.watch:fullscreen .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:100dvh}
+.channel.watch:fullscreen:has(.turnstile) .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:calc(100dvh - 100px)}
+/* A hosted stream shows the taller, compact check. */
+.channel.watch:fullscreen:has(.hosting .turnstile) .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:calc(100dvh - 172px)}
+.channel.watch:fullscreen .live-player:has(.player-view:not(.shown))>video{cursor:none}
+.channel.watch:fullscreen .watch-stage>.watch-view{padding:4px 8px}
+.channel.watch:fullscreen .hosting-bar{display:none}
 .channel.watch:fullscreen>.chat{position:static;height:100dvh;max-height:none;border-radius:0}
 }
+@media(min-width:960px) and (hover:none){.channel.watch:not(:fullscreen) .watch-stage>.watch-view{display:flex}}
 .watch-interact{grid-area:interact;min-width:0;display:flex;flex-direction:column;gap:16px}
 .watch-interact:has(> *){padding-top:24px}
 .streamer-tags{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 0}
