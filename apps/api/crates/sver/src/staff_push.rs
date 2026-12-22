@@ -163,19 +163,40 @@ pub async fn enqueue(db: &mut PgConnection, user: &str) -> Res<Vec<String>> {
     Ok(sqlx::query_scalar("INSERT INTO staff_push_jobs(id,subscription_id) SELECT $1||id,id FROM staff_push_subscriptions WHERE user_id=$2 RETURNING id")
         .bind(new_id()).bind(user).fetch_all(db).await?)
 }
-/// Staff hear about every go-live, by staff push on each browser they enabled and by email, and a
-/// channel's first stream says so. Called once per broadcast, when it first reaches LIVE.
+/// Staff hear, by staff push on each browser they enabled and by email, when a channel goes live
+/// with nobody else live but S.V.E.R Plays, for the first time, or after 30 days away (Discover's
+/// "Back after a while"). Called once per broadcast, when it first reaches LIVE.
 pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner: &str) -> Res<()> {
-    // sent/throttled: an earlier broadcast that reached LIVE.
-    let channel: Option<(String, String, bool)> = sqlx::query_as("SELECT c.username,c.display_name,NOT EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=c.id AND p.id<>$1 AND p.alert_state IN ('sent','throttled')) FROM channel_users c WHERE c.id=$2")
-        .bind(broadcast).bind(owner).fetch_optional(&mut *db).await?;
-    let Some((username, display_name, first)) = channel else {
+    let plays = crate::plays::owner(&mut *db).await?;
+    if plays.as_deref() == Some(owner) {
+        return Ok(());
+    }
+    // sent/throttled: a broadcast that reached LIVE and was already handled here, so when two
+    // channels start together the first one still counts as alone. Not ENDED: a dropped stream
+    // passes through STARTING again as it reconnects.
+    let channel: Option<(String, String, bool, bool, bool)> = sqlx::query_as("SELECT c.username,c.display_name,
+          NOT EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=c.id AND p.id<>$1 AND p.alert_state IN ('sent','throttled')),
+          coalesce((SELECT max(p.ended_at) FROM broadcasts p WHERE p.owner_id=c.id AND p.id<>$1 AND p.alert_state IN ('sent','throttled'))<now()-interval '30 days',false),
+          NOT EXISTS(SELECT 1 FROM broadcasts o WHERE o.owner_id<>c.id AND o.owner_id IS DISTINCT FROM $3 AND o.state<>'ENDED' AND o.alert_state IN ('sent','throttled'))
+        FROM channel_users c WHERE c.id=$2")
+        .bind(broadcast).bind(owner).bind(&plays).fetch_optional(&mut *db).await?;
+    let Some((username, display_name, first, returning, alone)) = channel else {
         return Ok(());
     };
+    if !(first || returning || alone) {
+        return Ok(());
+    }
     let (title, body) = if first {
         (
             format!("First stream: {display_name}"),
             format!("{display_name} (@{username}) just went live on S.V.E.R for the first time."),
+        )
+    } else if returning {
+        (
+            format!("Back after a break: {display_name}"),
+            format!(
+                "{display_name} (@{username}) just went live on S.V.E.R after 30 days or more away."
+            ),
         )
     } else {
         (
@@ -195,9 +216,9 @@ pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner:
             app.config.origin
         );
         let mail = json!({"to": [email], "subject": title, "text": text});
-        // A first stream is worth reading later; any other go-live is stale after two hours.
+        // A first stream or a return is worth reading later; any other go-live is stale after two hours.
         sqlx::query("INSERT INTO mail_jobs(id,user_id,payload,expires_at) VALUES($1,$2,$3,now()+CASE WHEN $4 THEN interval '1 day' ELSE interval '2 hours' END)")
-            .bind(new_id()).bind(&user).bind(sec::seal(app, "mail", &mail.to_string())?).bind(first).execute(&mut *db).await?;
+            .bind(new_id()).bind(&user).bind(sec::seal(app, "mail", &mail.to_string())?).bind(first || returning).execute(&mut *db).await?;
     }
     Ok(())
 }
