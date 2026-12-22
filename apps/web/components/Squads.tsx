@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { send } from "../lib/client-api";
 import type { Chip } from "../lib/types";
 import { LivePlayer } from "./LivePlayer";
+import { WatchViewContext } from "./WatchLayout";
 import { Chat } from "./Chat";
 import { Subscribe } from "./Subscribe";
 import { Crest } from "./FactionIdentity";
@@ -89,7 +90,8 @@ export function CoStreamPlayers({ initial, focus, account }: { initial: Squad; f
   const shown = solo && members.some(m => m.username === solo) ? members.filter(m => m.username === solo) : members.length > 1 ? [...members].sort((a, b) => Number(b.username === main) - Number(a.username === main)) : [];
   const pip = layout === "pip" && shown.length > 1;
   if (!shown.length) return <div className="watch-player"><LivePlayer username={focus} focused signedIn={!!account} /></div>;
-  return <div className="watch-player costream">
+  // Each tile keeps the browser's own full screen (that stream alone); theater for them all is in the row below.
+  return <WatchViewContext.Provider value={null}><div className="watch-player costream">
     <div className="costream-bar row"><span className="eyebrow">Co-stream · {members.length} streams</span>
       <button type="button" className="small quiet" aria-pressed={!solo} onClick={() => setSolo(null)}>All streams</button>
       {members.map(m => <button key={m.username} type="button" className="small quiet" aria-pressed={solo === m.username} onClick={() => { setSolo(m.username); setAudio(m.username); }}>Only {m.display_name}</button>)}
@@ -104,5 +106,5 @@ export function CoStreamPlayers({ initial, focus, account }: { initial: Squad; f
         <button type="button" className="small quiet" aria-pressed={audio === m.username} onClick={() => setAudio(audio === m.username ? null : m.username)}>{audio === m.username ? "Mute" : "Listen"}</button>
         {pip && i > 0 && <button type="button" className="small quiet" onClick={() => setMain(m.username!)}>Make main</button>}</div>
     </section>)}</div>
-  </div>;
+  </div></WatchViewContext.Provider>;
 }

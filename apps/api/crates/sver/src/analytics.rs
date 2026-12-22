@@ -311,7 +311,7 @@ pub async fn report(app: &App, channel: Option<&str>, from: DateTime<Utc>) -> Re
     let mut db = app.db.acquire().await?;
     let totals: Value = sqlx::query_scalar("WITH v AS (SELECT * FROM watch_visits WHERE ($1::text IS NULL OR channel_id=$1) AND counted AND started_at>=$2),
         firsts AS (SELECT viewer_key,min(started_at) AS first FROM watch_visits WHERE ($1::text IS NULL OR channel_id=$1) AND counted GROUP BY 1),
-        m AS (SELECT date_trunc('minute',s.taken_at),sum(s.counted+s.trusted) AS n FROM integrity_snapshots s JOIN broadcasts b ON b.id=s.broadcast_id WHERE ($1::text IS NULL OR b.owner_id=$1) AND s.taken_at>=$2 GROUP BY 1)
+        m AS (SELECT date_trunc('minute',s.taken_at),sum(s.counted) AS n FROM integrity_snapshots s JOIN broadcasts b ON b.id=s.broadcast_id WHERE ($1::text IS NULL OR b.owner_id=$1) AND s.taken_at>=$2 GROUP BY 1)
         SELECT jsonb_build_object(
           'visits',(SELECT count(*) FROM v),
           'viewers',(SELECT count(DISTINCT viewer_key) FROM v),
@@ -385,7 +385,7 @@ pub async fn report(app: &App, channel: Option<&str>, from: DateTime<Utc>) -> Re
           'viewers',(SELECT count(DISTINCT viewer_key) FROM watch_visits v WHERE v.broadcast_id=b.id AND v.counted),
           'watch_hours',round(coalesce((SELECT sum(seconds) FROM watch_visits v WHERE v.broadcast_id=b.id AND v.counted),0)::numeric/3600,1),
           'avg_minutes',round(coalesce((SELECT avg(seconds) FROM watch_visits v WHERE v.broadcast_id=b.id AND v.counted),0)::numeric/60,1),
-          'peak_viewers',coalesce((SELECT max(counted+trusted) FROM integrity_snapshots s WHERE s.broadcast_id=b.id),0),
+          'peak_viewers',coalesce((SELECT max(counted) FROM integrity_snapshots s WHERE s.broadcast_id=b.id),0),
           'new_follows',(SELECT count(*) FROM follow_gains f WHERE f.channel_id=b.owner_id AND f.at BETWEEN b.started_at AND coalesce(b.ended_at,now())),
           'top_source',(SELECT source FROM watch_visits v WHERE v.broadcast_id=b.id AND v.counted GROUP BY source ORDER BY sum(seconds) DESC LIMIT 1))
         FROM broadcasts b WHERE ($1::text IS NULL OR b.owner_id=$1) AND b.started_at IS NOT NULL AND coalesce(b.ended_at,now())>=$2 ORDER BY b.started_at DESC LIMIT 30")
@@ -413,7 +413,9 @@ struct Window {
 /// GET /api/growth?days=1..90 for an outside growth tracker: platform totals since `days` ago,
 /// nothing per person or per channel. Needs `Authorization: Bearer <GROWTH_TOKEN>`; with the
 /// variable unset (or shorter than 32 characters) the route answers 404 like any unknown path.
-/// Chat messages are kept 7 days, so a longer window undercounts them.
+/// Chat messages are kept 7 days, so a longer window undercounts them. The top level is everything;
+/// `community` leaves out S.V.E.R's own accounts and SVER Plays, and `plays` is SVER Plays alone
+/// (docs/ANALYTICS.md "The growth feed").
 async fn growth(
     State(app): State<App>,
     headers: HeaderMap,
@@ -451,8 +453,48 @@ async fn growth(
     ) {
         o.extend(t);
     }
+    out["community"] = community(&app, from).await?;
+    let plays: Option<String> = sqlx::query_scalar("SELECT channel_id FROM plays_runtime")
+        .fetch_optional(&app.db)
+        .await?;
+    out["plays"] = match plays {
+        Some(id) => report(&app, Some(&id), from).await?["totals"].take(),
+        None => Value::Null,
+    };
     out["from"] = json!(from);
     Ok(Json(out))
+}
+
+/// What people outside S.V.E.R did since `from`, away from SVER Plays: nothing by staff, internal
+/// accounts or the Plays account. Watching, chatting on or following a staff member's channel counts.
+async fn community(app: &App, from: DateTime<Utc>) -> Res<Value> {
+    Ok(sqlx::query_scalar("WITH plays AS (SELECT channel_id AS id FROM plays_runtime),
+        ours AS (SELECT id FROM plays UNION SELECT user_id FROM staff_roles UNION SELECT user_id FROM profiles WHERE internal),
+        seen AS (SELECT * FROM watch_visits WHERE counted AND viewer_key NOT IN (SELECT 'u:'||id FROM ours)),
+        v AS (SELECT * FROM seen WHERE started_at>=$1 AND channel_id NOT IN (SELECT id FROM plays)),
+        firsts AS (SELECT viewer_key,min(started_at) AS first FROM seen GROUP BY 1),
+        b AS (SELECT * FROM broadcasts WHERE owner_id NOT IN (SELECT id FROM ours)),
+        c AS (SELECT author_id FROM chat_messages WHERE created_at>=$1 AND deleted_at IS NULL
+            AND author_id NOT IN (SELECT id FROM ours) AND coalesce(channel_id,'') NOT IN (SELECT id FROM plays)),
+        f AS (SELECT created_at FROM follows WHERE follower_id NOT IN (SELECT id FROM ours) AND following_id NOT IN (SELECT id FROM plays))
+        SELECT jsonb_build_object(
+          'accounts_total',(SELECT count(*) FROM users WHERE deleted_at IS NULL AND id NOT IN (SELECT id FROM ours)),
+          'accounts_new',(SELECT count(*) FROM users WHERE created_at>=$1 AND id NOT IN (SELECT id FROM ours)),
+          'active_users',(SELECT count(DISTINCT user_id) FROM sessions WHERE last_seen_at>=$1 AND user_id NOT IN (SELECT id FROM ours)),
+          'streams_live',(SELECT count(*) FROM b WHERE state IN ('LIVE','RECONNECTING')),
+          'streams_started',(SELECT count(*) FROM b WHERE confirmed_live_at>=$1),
+          'channels_streamed',(SELECT count(DISTINCT owner_id) FROM b WHERE confirmed_live_at>=$1),
+          'live_hours',(SELECT round(coalesce(sum(extract(epoch FROM coalesce(ended_at,now())-greatest(started_at,$1))),0)::numeric/3600,1) FROM b WHERE coalesce(ended_at,now())>$1),
+          'visits',(SELECT count(*) FROM v),
+          'viewers',(SELECT count(DISTINCT viewer_key) FROM v),
+          'new_viewers',(SELECT count(DISTINCT viewer_key) FROM v JOIN firsts USING(viewer_key) WHERE first>=$1),
+          'returning_viewers',(SELECT count(DISTINCT viewer_key) FROM v JOIN firsts USING(viewer_key) WHERE first<$1),
+          'watch_hours',(SELECT round(coalesce(sum(seconds),0)::numeric/3600,1) FROM v),
+          'follows_total',(SELECT count(*) FROM f),
+          'new_follows',(SELECT count(*) FROM f WHERE created_at>=$1),
+          'chat_messages',(SELECT count(*) FROM c),
+          'chatters',(SELECT count(DISTINCT author_id) FROM c))")
+        .bind(from).fetch_one(&app.db).await?)
 }
 
 pub fn routes() -> Router<App> {

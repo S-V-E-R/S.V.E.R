@@ -44,8 +44,8 @@ pub(super) async fn broadcast(
     // Chat is kept 7 days, so older streams show no chat figures.
     let summary: Value = sqlx::query_scalar("SELECT jsonb_build_object(
           'minutes',floor(extract(epoch FROM coalesce(b.ended_at,now())-b.started_at)/60)::bigint,
-          'peak_viewers',coalesce((SELECT max(counted+trusted) FROM integrity_snapshots WHERE broadcast_id=b.id),0),
-          'avg_viewers',(SELECT round(avg(counted+trusted)::numeric,1) FROM integrity_snapshots WHERE broadcast_id=b.id),
+          'peak_viewers',coalesce((SELECT max(counted) FROM integrity_snapshots WHERE broadcast_id=b.id),0),
+          'avg_viewers',(SELECT round(avg(counted)::numeric,1) FROM integrity_snapshots WHERE broadcast_id=b.id),
           'viewers',(SELECT count(DISTINCT viewer_key) FROM watch_visits WHERE broadcast_id=b.id AND counted),
           'watch_hours',round(coalesce((SELECT sum(seconds) FROM watch_visits WHERE broadcast_id=b.id AND counted),0)::numeric/3600,1),
           'avg_minutes',(SELECT round((avg(seconds)/60)::numeric,1) FROM watch_visits WHERE broadcast_id=b.id AND counted),
@@ -61,7 +61,7 @@ pub(super) async fn broadcast(
         .bind(&id).fetch_all(&mut *db).await?;
     let minutes: Vec<Minute> = sqlx::query_as("WITH b AS (SELECT owner_id,started_at,coalesce(ended_at,now()) AS e FROM broadcasts WHERE id=$1),
           m AS (SELECT generate_series(date_trunc('minute',b.started_at),b.e,interval '1 minute') AS t FROM b),
-          s AS (SELECT date_trunc('minute',taken_at) AS t,max(counted+trusted)::bigint AS n FROM integrity_snapshots WHERE broadcast_id=$1 GROUP BY 1),
+          s AS (SELECT date_trunc('minute',taken_at) AS t,max(counted)::bigint AS n FROM integrity_snapshots WHERE broadcast_id=$1 GROUP BY 1),
           a AS (SELECT date_trunc('minute',started_at) AS t,count(*) AS n FROM watch_visits WHERE broadcast_id=$1 AND counted GROUP BY 1),
           p AS (SELECT to_timestamp(minute*60) AS t,count(DISTINCT user_id) AS n FROM surge_participation WHERE broadcast_id=$1 GROUP BY minute),
           f AS (SELECT date_trunc('minute',at) AS t,count(*) AS n FROM follow_gains,b WHERE channel_id=b.owner_id AND at>=b.started_at AND at<=b.e GROUP BY 1),
