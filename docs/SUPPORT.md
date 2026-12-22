@@ -19,7 +19,7 @@ Not in this module: Lights and Shine Moments (Phase 2, with Progression), Ad Val
 
 ## Who can earn
 
-Any account that is verified, has authenticator 2FA, and has finished Stripe Connect onboarding including the tax form. There is no follower count or hours threshold. Accounts aged 13 to 17 (by date of birth) can earn only through an Express account owned by a parent or legal guardian, as Stripe requires: the guardian completes onboarding, accepts the Connected Account Agreement, and receives the payouts. A restricted or banned account stops earning new revenue while restricted; balances already earned stay owed to it under the Terms.
+Any account that is verified, has authenticator 2FA, and has finished Stripe Connect onboarding including the tax form. There is no follower count or hours threshold. Accounts aged 13 to 17 (by date of birth) can earn only through an Express account owned by a parent or legal guardian, as Stripe requires: the guardian completes onboarding, accepts the Connected Account Agreement, and receives the payouts. A restricted or banned account stops earning new revenue while restricted; balances already earned stay owed to it under the Terms. As built (December 21, 2026): a subscription renewal, a gift paid after the restriction began, tributes and ad breaks credit the streamer nothing while it runs, and that share stays with S.V.E.R. The viewer still gets what they paid for, and renewals keep charging until the viewer cancels.
 
 ## Payments and the ledger
 

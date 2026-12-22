@@ -156,7 +156,8 @@ async fn grant(
 }
 
 /// Card revenue shares (tenths of a cent): each streamer at their own tier split, the money split
-/// equally among a merged co-stream's members.
+/// equally among a merged co-stream's members. A restricted streamer's share is 0: it stays with
+/// S.V.E.R.
 async fn card_shares(
     db: &mut PgConnection,
     members: &[String],
@@ -164,7 +165,11 @@ async fn card_shares(
 ) -> Res<Vec<(String, i64)>> {
     let mut shares = Vec::new();
     for (member, part) in split_equally(members, cents * 10) {
-        let split = tiers::split(db, &member).await?;
+        let split = if support::restricted(db, &member).await? {
+            0
+        } else {
+            tiers::split(db, &member).await?
+        };
         shares.push((member, part * split / 100));
     }
     Ok(shares)

@@ -41,8 +41,21 @@ pub(crate) async fn age(db: &mut PgConnection, user: &str) -> Res<Option<i32>> {
     .await?)
 }
 
-/// Who can earn: verified, authenticator 2FA, and Stripe onboarding (with the tax form) finished.
+/// Whether a suspension or restriction is running: nothing new is earned until it ends.
+pub(crate) async fn restricted(db: &mut PgConnection, user: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM profiles WHERE user_id=$1 AND restricted_until>now())",
+    )
+    .bind(user)
+    .fetch_one(db)
+    .await?)
+}
+/// Who can earn: verified, authenticator 2FA, Stripe onboarding (with the tax form) finished, and
+/// not restricted.
 pub async fn can_earn(db: &mut PgConnection, owner: &str) -> Res<bool> {
+    if restricted(db, owner).await? {
+        return Ok(false);
+    }
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payout_accounts p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1 AND p.details_submitted AND u.email_verified AND u.mfa_enabled AND u.deleted_at IS NULL)")
         .bind(owner).fetch_one(db).await?)
 }
@@ -622,7 +635,7 @@ async fn paid(app: &App, tx: &mut PgConnection, object: &Value) -> Res<()> {
     .fetch_optional(&mut *tx)
     .await?;
     // Not one of ours (another integration on the same Stripe account), or already handled.
-    let Some((user, cents, valor, kind, detail, status)) = row else {
+    let Some((user, cents, valor, kind, mut detail, status)) = row else {
         return Ok(());
     };
     if status == "paid" {
@@ -647,6 +660,22 @@ async fn paid(app: &App, tx: &mut PgConnection, object: &Value) -> Res<()> {
     }
     if kind == "gift" {
         crate::subs::grant_gifts(tx, &detail).await?;
+        // Shares were set as Checkout opened. A streamer restricted since then earns nothing from
+        // the gift, and the stored share says so, so a refund takes nothing from them.
+        if let Some(mut shares) = shares_from(&detail["shares"]) {
+            for (member, share) in &mut shares {
+                if restricted(tx, member).await? {
+                    *share = 0;
+                }
+            }
+            detail["share_tenths"] = json!(shares.iter().map(|s| s.1).sum::<i64>());
+            detail["shares"] = shares.iter().map(|(m, s)| json!([m, s])).collect();
+            sqlx::query("UPDATE checkout_sessions SET detail=$2 WHERE id=$1")
+                .bind(id)
+                .bind(&detail)
+                .execute(&mut *tx)
+                .await?;
+        }
         // Faction influence counts a gifter watching as Checkout opened (docs/FACTIONS.md).
         if let Some(gifter) = &user {
             let watched: Vec<String> =

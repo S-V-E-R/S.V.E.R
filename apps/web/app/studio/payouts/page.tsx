@@ -71,7 +71,7 @@ export default function StudioPayouts() {
         {summary.history.length > 0 && <table className="table"><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>Status</th></tr></thead>
           <tbody>{summary.history.map(run => <tr key={run.id}><td>{new Date(run.created_at).toLocaleDateString()}</td><td>{KIND[run.kind]}</td><td>{money(run.amount_cents)}{run.fee_cents > 0 && <span className="muted"> (fee {money(run.fee_cents)})</span>}</td><td>{run.status}{run.error && <span className="muted"> · {run.error}</span>}</td></tr>)}</tbody></table>}
       </>}
-      <p className="muted">{data.can_earn ? "Your channel can receive tributes and subscriptions." : "Finish payout setup to start earning."}</p>
+      <p className="muted">{data.can_earn ? "Your channel can receive tributes and subscriptions." : ready && a?.details_submitted ? "Your channel can't earn while it's restricted." : "Finish payout setup to start earning."}</p>
     </Section>
     <Section title="Payout setup" intro="Payouts go through Stripe Connect. Stripe collects your identity, bank details and tax form; S.V.E.R never sees them.">
       <ul className="list">

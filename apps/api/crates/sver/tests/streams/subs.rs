@@ -657,6 +657,35 @@ pub async fn exercise(e: &Env) {
     );
     assert_eq!(mine(e, &outsider).await["mine"]["tier"], 2);
 
+    // While the channel is restricted, a renewal and a gift already at checkout still count for the
+    // viewer, but the streamer earns nothing, and a refund takes nothing from them.
+    let (status, started) = post(
+        e,
+        &gifter,
+        "/gifts",
+        json!({"tier": 2, "count": 1, "recipient": "@SbOutsider", "pay": "card"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let session = format!("cs_test_{}", e.fake.lock().unwrap().stripe.len());
+    e.sql("INSERT INTO profiles(user_id,display_name,restricted_until) VALUES('stream-owner','Streamer',now()+interval '1 day') ON CONFLICT(user_id) DO UPDATE SET restricted_until=EXCLUDED.restricted_until").await;
+    let before = balance(e, "usd:earnings:stream-owner").await;
+    let renewal = invoice("in_sb_held", "sb-keeper", 1, 499, "subscription_cycle", 30);
+    assert_eq!(event(e, renewal).await, StatusCode::OK);
+    let gift = json!({"id": "evt_sb_held", "type": "checkout.session.completed", "data": {"object": {
+        "id": session, "payment_status": "paid", "amount_total": 999, "payment_intent": "pi_sb_held"}}});
+    assert_eq!(event(e, gift).await, StatusCode::OK);
+    assert_eq!(months(e, "sb-keeper").await, 2);
+    assert_eq!(months(e, "sb-out").await, 2);
+    e.sql("UPDATE profiles SET restricted_until=NULL WHERE user_id='stream-owner'")
+        .await;
+    for (intent, amount) in [("pi_in_sb_held", 499), ("pi_sb_held", 999)] {
+        let refund = json!({"id": format!("evt_{intent}"), "type": "charge.refunded", "data": {"object": {
+            "payment_intent": intent, "amount": amount, "amount_refunded": 200}}});
+        assert_eq!(event(e, refund).await, StatusCode::OK);
+    }
+    assert_eq!(balance(e, "usd:earnings:stream-owner").await, before);
+
     // A full refund of a subscription payment reverses the streamer's share. Refunding an older
     // month leaves the later paid month; refunding the latest payment ends benefits and renewal.
     let before = balance(e, "usd:earnings:stream-owner").await;
