@@ -88,7 +88,7 @@ pub async fn upload_allowed(db: &mut PgConnection, processed: &Processed) -> Res
 /// Historical uploads have no source file; index the published files without fetching user URLs.
 pub async fn index_existing(app: &App) -> Res<usize> {
     let keys: Vec<String> = sqlx::query_scalar(
-        "SELECT key FROM media_objects WHERE NOT fingerprinted ORDER BY key LIMIT 100",
+        "SELECT key FROM media_objects WHERE NOT fingerprinted OR reindex ORDER BY key LIMIT 100",
     )
     .fetch_all(&app.db)
     .await?;
@@ -96,7 +96,7 @@ pub async fn index_existing(app: &App) -> Res<usize> {
     for key in keys {
         let root = root_of_key(&key);
         let Some(bytes) = app.config.media.storage.get(&app.http, &key).await? else {
-            sqlx::query("UPDATE media_objects SET fingerprinted=true WHERE key=$1")
+            sqlx::query("UPDATE media_objects SET fingerprinted=true,reindex=false WHERE key=$1")
                 .bind(&key)
                 .execute(&app.db)
                 .await?;
@@ -104,11 +104,13 @@ pub async fn index_existing(app: &App) -> Res<usize> {
         };
         let (hashes, frames, _) = identify(&key, &bytes);
         save(&mut *app.db.acquire().await?, root, &hashes, &frames).await?;
-        sqlx::query("UPDATE media_objects SET fingerprinted=true,bytes=$2 WHERE key=$1")
-            .bind(key)
-            .bind(bytes.len() as i64)
-            .execute(&app.db)
-            .await?;
+        sqlx::query(
+            "UPDATE media_objects SET fingerprinted=true,reindex=false,bytes=$2 WHERE key=$1",
+        )
+        .bind(key)
+        .bind(bytes.len() as i64)
+        .execute(&app.db)
+        .await?;
     }
     Ok(count)
 }
@@ -334,7 +336,7 @@ pub async fn quarantine(app: &App, root: &str) -> Res<()> {
             .execute(&mut *tx)
             .await?;
         sqlx::query(
-            "UPDATE media_objects SET fingerprinted=true WHERE key=$1 OR key LIKE $1||'/%'",
+            "UPDATE media_objects SET fingerprinted=true,reindex=false WHERE key=$1 OR key LIKE $1||'/%'",
         )
         .bind(root)
         .execute(&mut *tx)
@@ -454,7 +456,7 @@ pub async fn evidence(app: &App, key: &str) -> Res<Vec<u8>> {
 }
 pub async fn ready(db: &mut PgConnection) -> Res<bool> {
     Ok(!sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM media_objects WHERE NOT fingerprinted)",
+        "SELECT EXISTS(SELECT 1 FROM media_objects WHERE NOT fingerprinted OR reindex)",
     )
     .fetch_one(db)
     .await?)
