@@ -1168,7 +1168,10 @@ async fn exercise(app: App, mock: Mock) {
         json!(["google"])
     );
     let again = finish_oauth(&mut a, "google", &url, "google-first").await;
-    assert!(again["location"].to_str().unwrap().contains("error="));
+    assert_eq!(
+        again["location"],
+        "http://localhost:3000/login?error=expired"
+    );
     let mut provider_login = Browser::new(router.clone(), 5);
     let url = start_oauth(&mut provider_login, "google", "login", "", "").await;
     assert_eq!(
@@ -1319,11 +1322,10 @@ async fn exercise(app: App, mock: Mock) {
     );
     let mut collision = Browser::new(router.clone(), 7);
     let url = start_oauth(&mut collision, "discord", "signup", "NewIdentity", "").await;
-    assert!(
-        finish_oauth(&mut collision, "discord", &url, "discord-collision").await["location"]
-            .to_str()
-            .unwrap()
-            .contains("error=")
+    // The website gets a code, never a sentence to repeat from its address.
+    assert_eq!(
+        finish_oauth(&mut collision, "discord", &url, "discord-collision").await["location"],
+        "http://localhost:3000/login?error=account_exists"
     );
     let linked: i64 =
         sqlx::query_scalar("SELECT count(*) FROM identities WHERE subject='unlinked-discord'")

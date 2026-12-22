@@ -17,6 +17,22 @@ type Session = { id: string; user_agent: string; last_seen_at: string; created_a
 type Reply = { error?: string; requires_mfa?: boolean; url?: string; secret?: string; uri?: string; recovery_codes?: string[]; email_changed?: boolean; pending_deletion?: boolean; deletion_due?: string };
 /** What deletion touches, shown before the button. `partial`: at least one check failed. */
 type Affected = { subs: { username: string; display_name: string; paid_through: string }[]; plan: SupporterPlan | null; founder: number | null; earningsCents: number; valor: number; adTenths: number; partial: boolean };
+/** What `?error=` on these pages can say: codes from `error_code` in apps/api oauth.rs. Anyone can write a link, so its text is never shown. */
+const providerErrors = new Map([
+  ["cancelled", "That sign-in was cancelled."],
+  ["expired", "That sign-in expired. Please start again."],
+  ["email_access", "Allow access to your email at the provider, or sign up with email."],
+  ["email_unverified", "Verify your email with the provider first, or sign up with email."],
+  ["account_exists", "You already have a S.V.E.R account with that email. Log in, then connect this provider in Account security."],
+  ["already_linked", "That login is already connected to a S.V.E.R account."],
+  ["not_linked", "Confirm with a provider that's already connected to this account."],
+  ["confirm_again", "Confirm it's you again, then connect the provider."],
+  ["no_channel", "That Google account has no YouTube channel. Choose the account your channel is on."],
+  ["verify_email", "Verify your email before you connect a chat account."],
+  ["needs_mfa", "Set up an authenticator before you connect a chat account."],
+  ["youtube_access", "Allow S.V.E.R to manage your YouTube account, so it can read and post in your live chat."],
+  ["chat_taken", "That account is linked to another S.V.E.R channel."],
+]);
 declare global { interface Window { turnstile?: { render(el: HTMLElement, options: Record<string, unknown>): string; remove(id: string): void } } }
 
 async function request<T = Reply>(path: string, data?: unknown, method?: string): Promise<T> {
@@ -167,7 +183,7 @@ export default function AuthScreen({ screen }: { screen: string }) {
     // Otherwise the page the visitor was on (kept by SiteShell), so a login from a stream returns to it.
     try { returnTo.current = here(sessionStorage.getItem("return-to") ?? "") ?? "/"; } catch { /* storage blocked */ }
     const providerError = new URLSearchParams(window.location.search).get("error");
-    if (providerError) setError(providerError);
+    if (providerError) setError(providerErrors.get(providerError) ?? "That sign-in didn't finish. Please try again.");
     // The account page sends the erasure date here after scheduling. It is shown only when it falls inside the 14-day grace period (a day of slack for the clock).
     const deleted = new URLSearchParams(window.location.search).get("deleted");
     const dueIn = deleted ? new Date(deleted).getTime() - Date.now() : NaN;
