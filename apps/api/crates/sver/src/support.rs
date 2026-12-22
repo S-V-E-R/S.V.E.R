@@ -817,15 +817,27 @@ async fn refunded(app: &App, tx: &mut PgConnection, object: &Value) -> Res<()> {
     // reversed twice (`disputed` does the same the other way round).
     let room = cents - disputed_cents(tx, &intent).await?;
     let (now, was) = (refunded.min(room).max(0), before.min(room).max(0));
-    post_pairs(
+    // A Valor pack: its wallet stays locked against spending while the refund is posted.
+    let wallet = pairs
+        .iter()
+        .find(|p| p.2 == "valor")
+        .map(|p| (p.0.clone(), p.3 * now / cents - p.3 * was / cents));
+    if let Some((wallet, _)) = &wallet {
+        ledger::lock(tx, wallet).await?;
+    }
+    let step = format!("refund:{intent}:{refunded}");
+    let posted = post_pairs(
         tx,
         "refund",
-        &format!("refund:{intent}:{refunded}"),
+        &step,
         json!({"payment_intent": intent, "refunded_cents": refunded}),
         &pairs,
         |amount| -(amount * now / cents - amount * was / cents).max(0),
     )
     .await?;
+    if let (true, Some((wallet, valor))) = (posted, wallet) {
+        claw_back_spent(tx, &step, &intent, &wallet, valor, false).await?;
+    }
     // An ad campaign reacts to partial refunds too (adnet.rs tells its own refunds apart).
     crate::adnet::refunded(tx, &intent, refunded).await?;
     if refunded == cents {
@@ -842,8 +854,8 @@ async fn disputed_cents(tx: &mut PgConnection, intent: &str) -> Res<i64> {
         .bind(intent).fetch_one(tx).await?)
 }
 
-/// Disputed Valor that was already spent: what it paid creators (tributes, Valor months and gifts)
-/// is taken back, newest spend first, for as much Valor as the dispute left the wallet short. The
+/// Disputed or refunded Valor that was already spent: what it paid creators (tributes, Valor months
+/// and gifts) is taken back, newest spend first, for as much Valor as that left the wallet short. The
 /// buyer's balance stays negative, so spending stays locked; a creator's earnings may go negative
 /// and are recovered from later earnings. Winning the dispute posts the same amounts back. The
 /// caller holds the wallet's lock. Store refunds (app_store.rs) use it too.

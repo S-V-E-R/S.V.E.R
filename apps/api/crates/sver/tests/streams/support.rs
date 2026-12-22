@@ -253,11 +253,18 @@ pub async fn exercise(e: &Env) {
         StatusCode::OK
     );
     assert_eq!(valor(e, &buyer).await, 425 - 105);
+    assert_eq!(earnings(e).await, 800, "the wallet covered this refund");
     assert_eq!(
         event(e, refund("evt_sp_r2", 499), true).await,
         StatusCode::OK
     );
     assert_eq!(valor(e, &buyer).await, -100);
+    // The 100 Valor the wallet is short was spent on the tribute, so the streamer's 80¢ goes back.
+    assert_eq!(
+        event(e, refund("evt_sp_r3", 499), true).await,
+        StatusCode::OK
+    );
+    assert_eq!(earnings(e).await, 0, "taken back, once");
     let (_, wallet) = call(e, "GET", "/api/me/wallet", Some(&buyer), Value::Null).await;
     assert_eq!(wallet["locked"], true);
     e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%:sp-buyer'")
@@ -274,6 +281,10 @@ pub async fn exercise(e: &Env) {
         StatusCode::OK
     );
     assert_eq!(valor(e, &buyer).await, 975);
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%:sp-buyer'")
+        .await;
+    assert_eq!(tribute(e, &buyer, &id(), 100).await.0, StatusCode::OK);
+    assert_eq!(valor(e, &buyer).await, 875);
     let earned = earnings(e).await;
     let dispute = |evt: &str, kind: &str, status: &str| {
         json!({"id": evt, "type": kind, "data": {"object": {
@@ -288,9 +299,10 @@ pub async fn exercise(e: &Env) {
         .await,
         StatusCode::OK
     );
-    assert_eq!(valor(e, &buyer).await, -100);
-    // The 100 Valor the wallet is short was spent on a tribute: its 80¢ comes back from the
-    // streamer (once, however often the event is replayed), and returns when the dispute is won.
+    assert_eq!(valor(e, &buyer).await, -200);
+    // Of the 200 Valor the wallet is short, the refund already took back the first 100. The new
+    // tribute's 80¢ comes back from the streamer (once, however often the event is replayed), and
+    // returns when the dispute is won.
     assert_eq!(
         event(
             e,
@@ -310,7 +322,7 @@ pub async fn exercise(e: &Env) {
         .await,
         StatusCode::OK
     );
-    assert_eq!(valor(e, &buyer).await, 975);
+    assert_eq!(valor(e, &buyer).await, 875);
     assert_eq!(earnings(e).await, earned);
     // An inquiry takes no money, so nothing is reversed when it opens or when it closes.
     let inquiry = |evt: &str, kind: &str, status: &str| {
@@ -329,7 +341,7 @@ pub async fn exercise(e: &Env) {
             event(e, inquiry(evt, kind, status), true).await,
             StatusCode::OK
         );
-        assert_eq!(valor(e, &buyer).await, 975, "{kind}");
+        assert_eq!(valor(e, &buyer).await, 875, "{kind}");
         assert_eq!(earnings(e).await, earned, "{kind}");
     }
 
@@ -339,8 +351,8 @@ pub async fn exercise(e: &Env) {
     let quiet = last_session(e);
     e.fake.lock().unwrap().session = json!({"id": quiet, "status": "complete",
         "payment_status": "paid", "amount_total": 199, "payment_intent": "pi_sp_quiet"});
-    assert_eq!(valor(e, &buyer).await, 1_175);
-    assert_eq!(valor(e, &buyer).await, 1_175);
+    assert_eq!(valor(e, &buyer).await, 1_075);
+    assert_eq!(valor(e, &buyer).await, 1_075);
     assert_eq!(
         event(
             e,
@@ -350,7 +362,7 @@ pub async fn exercise(e: &Env) {
         .await,
         StatusCode::OK
     );
-    assert_eq!(valor(e, &buyer).await, 1_175);
+    assert_eq!(valor(e, &buyer).await, 1_075);
     e.fake.lock().unwrap().session = Value::Null;
 
     // Under 18: a guardian confirms once, and purchases are capped at $50 a month.
