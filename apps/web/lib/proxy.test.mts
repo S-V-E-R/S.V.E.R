@@ -18,4 +18,6 @@ test("an address with no share card never reaches the card's cache", async t => 
   for (const path of ["/wall/0/opengraph-image", "/wall/07/opengraph-image", "/wall/%37/opengraph-image", "/wall/8/opengraph-image", "/wall/9/opengraph-image", "/wall/x/opengraph-image", "/nobody/opengraph-image", "/not-a-name/opengraph-image"]) {
     assert.equal(await status(path), 404, path);
   }
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 502 }));
+  assert.equal(await status("/wall/7/opengraph-image"), 503, "an API outage isn't a missing tile");
 });

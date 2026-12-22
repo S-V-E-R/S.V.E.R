@@ -29,7 +29,11 @@ export async function proxy(request: NextRequest) {
     if (moved) return moved;
   }
   // Share cards are cached per address, a 404 included, so an address that can't have one stops here.
-  if (segments[0] === "wall" && segments.length > 2 && !(await liveTile(segments[1]))) return noCard();
+  if (segments[0] === "wall" && segments.length > 2) {
+    const live = await liveTile(segments[1]);
+    if (live === null) return new NextResponse(null, { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "60" } });
+    if (!live) return noCard();
+  }
   if (segments.length === 0 || STATIC.has(segments[0])) {
     // Signed-in pages read this to bring a signed-out visitor back here after login (loginPath in app/session.ts).
     // Always set here, so a value sent by the client never reaches a page.
@@ -53,15 +57,16 @@ export async function proxy(request: NextRequest) {
   return (await rehome(request, "", first, rest)) ?? NextResponse.next();
 }
 
-/** Whether this is the plain number of a tile on the Wall now. */
+/** Whether this is the plain number of a tile on the Wall now, or null when the API can't say. */
 async function liveTile(n: string) {
   if (!/^[1-9]\d{0,8}$/.test(n)) return false;
   try {
     const response = await fetch(`${api()}/api/wall`, { cache: "no-store", signal: AbortSignal.timeout(3000) });
-    const wall: { tiles: { n: number; state: string }[] } | null = response.ok ? await response.json() : null;
-    return wall?.tiles.some(t => t.n === Number(n) && t.state === "live") ?? false;
+    if (!response.ok) return null;
+    const wall: { tiles: { n: number; state: string }[] } = await response.json();
+    return wall.tiles.some(t => t.n === Number(n) && t.state === "live");
   } catch {
-    return false;
+    return null;
   }
 }
 
