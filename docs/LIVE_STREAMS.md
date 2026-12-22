@@ -387,7 +387,7 @@ Creator Studio shows the public count and, after the stream, "n viewers were not
 ### Privacy and retention
 
 - IP addresses are kept only as keyed hashes (network prefix and full address) with a key rotated every 30 days, so they can't be reversed or linked across months.
-- Session-level integrity rows are deleted 30 days after the broadcast ends. Per-broadcast snapshots are kept for 1 year; open staff cases keep their evidence until closed plus 1 year.
+- Session-level integrity rows are deleted 30 days after the broadcast ends. Per-broadcast snapshots are kept for 1 year; open staff cases keep their evidence until closed plus 1 year, or until staff lift a payout hold or tier pause they set.
 - The Privacy Policy describes this counting in plain words.
 
 ### Storage and API outline

@@ -450,14 +450,14 @@ pub async fn tick(app: &App) -> Res<()> {
         tx.commit().await?;
     }
     // Retention: session rows 30 days after the broadcast ends, snapshots 1 year, closed cases
-    // 1 year after their decision.
+    // 1 year after their decision (one that still holds payouts or pauses tiers stays).
     sqlx::query("DELETE FROM playback_leases l USING broadcasts b WHERE b.id=l.broadcast_id AND b.ended_at<now()-interval '30 days'")
         .execute(&app.db).await?;
     sqlx::query("DELETE FROM integrity_snapshots WHERE taken_at<now()-interval '1 year'")
         .execute(&app.db)
         .await?;
     sqlx::query(
-        "DELETE FROM integrity_cases WHERE status<>'OPEN' AND NOT hold_payouts AND decided_at<now()-interval '1 year'",
+        "DELETE FROM integrity_cases WHERE status<>'OPEN' AND NOT hold_payouts AND NOT pause_tier AND decided_at<now()-interval '1 year'",
     )
     .execute(&app.db)
     .await?;
