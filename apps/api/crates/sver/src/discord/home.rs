@@ -429,6 +429,9 @@ const NEEDED: &[(u64, &str)] = &[
     (1 << 40, "Timeout Members"),
 ];
 const ADMINISTRATOR: u64 = 1 << 3;
+pub(super) fn needed() -> u64 {
+    NEEDED.iter().fold(0, |all, (bit, _)| all | bit)
+}
 pub fn missing(permissions: u64) -> Vec<&'static str> {
     if permissions & ADMINISTRATOR != 0 {
         return vec![];
