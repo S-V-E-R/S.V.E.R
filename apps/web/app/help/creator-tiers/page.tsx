@@ -22,7 +22,7 @@ export default function CreatorTiersPage() {
         <li>Streams, stream hours, average viewers, unique viewers and days active count the last 90 days. Followers and subscribers count what you have at the check.</li>
         <li>Average and unique viewers count Trusted viewers only, so viewbots never help anyone climb.</li>
         <li>Your tier never goes down.</li>
-        <li>Promotion is paused while a staff review of your streams is open.</li>
+        <li>Staff can pause promotion if a review finds fake viewers on your streams. A review that is only open changes nothing.</li>
         <li>Trailblazer, Pioneer and Pathfinder show as a badge on your channel and beside your name in chat.</li>
       </ul>
     </section>

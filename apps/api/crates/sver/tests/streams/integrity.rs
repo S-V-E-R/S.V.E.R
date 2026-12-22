@@ -307,6 +307,18 @@ pub async fn exercise(e: &Env) {
             .await
             .unwrap();
     assert_eq!(old, 0);
+    // A decided case goes after a year, but not while it still pauses the streamer's tier.
+    for (paused, left) in [(true, 1), (false, 0)] {
+        sqlx::query("UPDATE integrity_cases SET hold_payouts=false,pause_tier=$2,decided_at=now()-interval '2 years' WHERE id=$1")
+            .bind(&case).bind(paused).execute(&e.app.db).await.unwrap();
+        tick(e).await;
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM integrity_cases WHERE id=$1")
+            .bind(&case)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+        assert_eq!(kept, left, "paused: {paused}");
+    }
 
     for statement in [
         "DELETE FROM integrity_cases",

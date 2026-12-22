@@ -251,9 +251,9 @@ async fn subscribe(
 }
 
 /// The viewer's auto-renewing platform subscription: Stripe id, tier.
-async fn renewing(app: &App, user: &str) -> Res<(String, i16)> {
+async fn renewing(db: impl sqlx::PgExecutor<'_>, user: &str) -> Res<(String, i16)> {
     sqlx::query_as("SELECT stripe_subscription,tier FROM platform_subscriptions WHERE user_id=$1 AND stripe_subscription IS NOT NULL AND paid_through>now()")
-        .bind(user).fetch_optional(&app.db).await?
+        .bind(user).fetch_optional(db).await?
         .ok_or_else(|| Fail::conflict("You don't have a supporter subscription that renews."))
 }
 
@@ -272,27 +272,43 @@ async fn change(
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     let tier = tier_named(&input.tier)?;
-    let (subscription, current) = renewing(&app, &user.id).await?;
+    // Each try holds a database connection while Stripe answers.
+    sec::reserve(
+        &app,
+        vec![format!("supporter-change:{}", user.id)],
+        10,
+        3600,
+    )
+    .await?;
+    let mut tx = app.db.begin().await?;
+    ledger::lock(&mut tx, &format!("checkout:{}", user.id)).await?;
+    let (subscription, current) = renewing(&mut *tx, &user.id).await?;
     // The row's last change: the same request sent twice reuses one Stripe idempotency key.
     let (pending, version): (Option<i16>, String) = sqlx::query_as(
         "SELECT pending_tier,(extract(epoch FROM updated_at)*1000000)::bigint::text FROM platform_subscriptions WHERE user_id=$1",
     )
     .bind(&user.id)
-    .fetch_one(&app.db)
+    .fetch_one(&mut *tx)
     .await?;
     if tier == pending.unwrap_or(current) {
         return Err(Fail::field("tier", "That's already your plan."));
     }
     let up = tier > current;
-    let mut tx = app.db.begin().await?;
     let gate = format!("platform-upgrade:{subscription}:{version}");
+    // The plan changes first, so a renewal still due this month counts at its new price toward the
+    // under-18 cap. A refusal, or a charge Stripe declines, rolls all of this back.
+    sqlx::query("UPDATE platform_subscriptions SET tier=greatest(tier,$2::smallint),pending_tier=CASE WHEN $2<tier THEN $2 END,updated_at=now() WHERE user_id=$1")
+        .bind(&user.id).bind(tier).execute(&mut *tx).await?;
+    // The prorated charge is at most the difference for a full month. Undoing a downgrade that
+    // hadn't happened yet charges nothing now, but its next renewal costs more.
+    let cents = price(tier) - price(current);
     if up {
         switches::guard(&mut tx, "purchases").await?;
-        // The prorated charge is at most the difference for a full month; it counts toward the
-        // under-18 cap like any other purchase.
-        let cents = price(tier) - price(current);
-        ledger::lock(&mut tx, &format!("checkout:{}", user.id)).await?;
+    }
+    if tier >= current {
         support::card_gate(&mut tx, &user.id, cents, input.guardian_consent).await?;
+    }
+    if up {
         sqlx::query("INSERT INTO checkout_sessions(id,user_id,kind,amount_cents,detail,status) VALUES($1,$2,'platform',$3,$4,'paid') ON CONFLICT(id) DO NOTHING")
             .bind(&gate).bind(&user.id).bind(cents as i32).bind(json!({"tier": tier, "upgrade": true}))
             .execute(&mut *tx).await?;
@@ -349,26 +365,6 @@ async fn change(
         .await?;
         return Err(failed);
     }
-    if up {
-        sqlx::query("UPDATE platform_subscriptions SET tier=$2,pending_tier=NULL,updated_at=now() WHERE user_id=$1")
-            .bind(&user.id).bind(tier).execute(&mut *tx).await?;
-    } else if tier == current {
-        // Undoing a downgrade that hadn't happened yet.
-        sqlx::query(
-            "UPDATE platform_subscriptions SET pending_tier=NULL,updated_at=now() WHERE user_id=$1",
-        )
-        .bind(&user.id)
-        .execute(&mut *tx)
-        .await?;
-    } else {
-        sqlx::query(
-            "UPDATE platform_subscriptions SET pending_tier=$2,updated_at=now() WHERE user_id=$1",
-        )
-        .bind(&user.id)
-        .bind(tier)
-        .execute(&mut *tx)
-        .await?;
-    }
     tx.commit().await?;
     Ok(Json(mine(&mut *app.db.acquire().await?, &user.id).await?))
 }
@@ -376,7 +372,7 @@ async fn change(
 /// POST /api/supporters/cancel: stops renewal; the supporter look lasts to the end of the paid month.
 async fn cancel(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
-    let (subscription, _) = renewing(&app, &user.id).await?;
+    let (subscription, _) = renewing(&app.db, &user.id).await?;
     stripe::post(
         &app.http,
         &app.config.stripe,
@@ -394,8 +390,23 @@ async fn cancel(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
 /// POST /api/supporters/resume: turns renewal back on before the paid month ends.
 async fn resume(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
-    let (subscription, _) = renewing(&app, &user.id).await?;
-    switches::guard(&mut *app.db.acquire().await?, "purchases").await?;
+    // Each try holds a database connection while Stripe answers.
+    sec::reserve(
+        &app,
+        vec![format!("supporter-change:{}", user.id)],
+        10,
+        3600,
+    )
+    .await?;
+    let mut tx = app.db.begin().await?;
+    ledger::lock(&mut tx, &format!("checkout:{}", user.id)).await?;
+    let (subscription, _) = renewing(&mut *tx, &user.id).await?;
+    switches::guard(&mut tx, "purchases").await?;
+    // Renewing first, so a renewal due this month counts toward the under-18 cap; a refusal here
+    // or from Stripe rolls it back.
+    sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=false,updated_at=now() WHERE stripe_subscription=$1")
+        .bind(&subscription).execute(&mut *tx).await?;
+    support::card_gate(&mut tx, &user.id, 0, false).await?;
     stripe::post(
         &app.http,
         &app.config.stripe,
@@ -404,8 +415,7 @@ async fn resume(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         None,
     )
     .await?;
-    sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=false,updated_at=now() WHERE stripe_subscription=$1")
-        .bind(&subscription).execute(&app.db).await?;
+    tx.commit().await?;
     Ok(Json(mine(&mut *app.db.acquire().await?, &user.id).await?))
 }
 
