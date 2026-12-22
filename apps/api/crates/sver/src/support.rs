@@ -2,7 +2,7 @@
 //! Valor by Stripe Checkout, and the Stripe webhook that turns payments, refunds and disputes into
 //! ledger entries. Tributes are chat messages (chat::send_from) that spend Valor.
 use crate::{
-    App, ledger,
+    App, auth, ledger,
     profiles::{self, Fail, Res},
     security as sec, stripe,
 };
@@ -306,10 +306,24 @@ pub async fn payouts(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>>
     })))
 }
 
+#[derive(Deserialize)]
+pub struct Proof {
+    code: String,
+}
 /// Creates the Express account on first use, then returns a Stripe-hosted link: onboarding until
 /// it's finished, the Express dashboard after. A guardian onboards for a creator aged 13 to 17.
-pub async fn payout_setup(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
-    let user = profiles::signed_in(&app, &jar).await?;
+/// Both links can change where the money goes, so this needs a recent sign-in and a fresh code.
+pub async fn payout_setup(
+    State(app): State<App>,
+    jar: CookieJar,
+    Json(input): Json<Proof>,
+) -> Res<Json<Value>> {
+    if input.code.len() > 64 {
+        return Err(Fail::bad("Invalid authenticator/recovery code."));
+    }
+    let (tx, user, _) = auth::sensitive(&app, &jar, &input.code).await?;
+    // The code is spent, and nothing stays locked while Stripe answers.
+    tx.commit().await?;
     profiles::ensure_verified(&user, "Verify your email address to set up payouts.")?;
     if !user.mfa_enabled {
         return Err(Fail::denied(

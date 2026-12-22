@@ -186,7 +186,7 @@ Decided by Joe on October 3, 2026.
 - Stripe Chargeback Protection is turned on for Checkout payments (S.V.E.R pays its 0.4% fee). It reimburses fraud disputes only, up to its annual cap, and doesn't cover "cancelled subscription" or "not received" disputes or renewals outside Checkout.
 - A dispute that isn't reimbursed reverses the streamer's share. If that share was already paid out, the streamer's balance goes negative and is recovered from their future earnings before the next payout or Early Pay.
 - Guardian-owned payout accounts (ages 13 to 17) work the same way; payouts go to the guardian's account.
-- Payout setup, Early Pay and payout history live in Creator Studio.
+- Payout setup, Early Pay and payout history live in Creator Studio. Opening payout setup or the Stripe dashboard, where the bank account is chosen, needs a sign-in confirmed in the last five minutes and a fresh authenticator or recovery code, the same as the stream key (December 21, 2026).
 - Earnings still owed to a deleted account are paid as one final payout before it is erased. Erasure waits until that payout is done.
 
 ## Before launch

@@ -129,9 +129,39 @@ pub async fn exercise(e: &Env) {
     let (status, refused) = tribute(e, &buyer, &id(), 100).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["field"], "tribute");
-    // Payout setup: an Express account and an onboarding link, then the Express dashboard.
-    let setup = e.call("POST", "/api/me/payouts/setup", Value::Null).await;
-    assert_eq!(setup["url"], "https://connect.stripe.test/onboarding");
+    // Payout setup: an Express account and an onboarding link, then the Express dashboard. It
+    // needs a fresh authenticator or recovery code and a recent sign-in.
+    let owner = e.cookie.clone();
+    let setup = |code: String| {
+        let owner = owner.clone();
+        async move {
+            call(
+                e,
+                "POST",
+                "/api/me/payouts/setup",
+                Some(&owner),
+                json!({"code": code}),
+            )
+            .await
+        }
+    };
+    let calls = e.fake.lock().unwrap().stripe.len();
+    let (status, refused) = setup("WRONGCODE".into()).await;
+    assert!(status.is_client_error(), "{refused}");
+    e.sql("UPDATE sessions SET authenticated_at=authenticated_at-interval '1 hour' WHERE user_id='stream-owner'")
+        .await;
+    let (status, refused) = setup(e.code().await).await;
+    assert!(status.is_client_error(), "{refused}");
+    e.sql("UPDATE sessions SET authenticated_at=authenticated_at+interval '1 hour' WHERE user_id='stream-owner'")
+        .await;
+    assert_eq!(
+        e.fake.lock().unwrap().stripe.len(),
+        calls,
+        "a refused setup never reaches Stripe"
+    );
+    let (status, started) = setup(e.code().await).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(started["url"], "https://connect.stripe.test/onboarding");
     assert_eq!(
         e.call("GET", "/api/me/payouts", Value::Null).await["can_earn"],
         false
@@ -144,8 +174,9 @@ pub async fn exercise(e: &Env) {
     let payouts = e.call("GET", "/api/me/payouts", Value::Null).await;
     assert_eq!(payouts["can_earn"], true);
     assert_eq!(payouts["account"]["payouts_enabled"], true);
-    let setup = e.call("POST", "/api/me/payouts/setup", Value::Null).await;
-    assert_eq!(setup["url"], "https://connect.stripe.test/express");
+    let (status, dashboard) = setup(e.code().await).await;
+    assert_eq!(status, StatusCode::OK, "{dashboard}");
+    assert_eq!(dashboard["url"], "https://connect.stripe.test/express");
     let accounts = e
         .fake
         .lock()
