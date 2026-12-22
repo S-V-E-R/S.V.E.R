@@ -250,11 +250,16 @@ async fn desktop_clip_uploads_check_remux_and_publish() {
             .any(|c| c["video"]["id"] == id),
         "{latest}"
     );
+    let original = private.join(format!("{id}/upload"));
+    assert!(!original.exists(), "the original is removed");
+    // The signed link lasts an hour: a file put back with it goes once the link has expired.
+    std::fs::write(&original, b"put back").unwrap();
     sver::videos::worker::maintain(&e.app).await.unwrap();
-    assert!(
-        !private.join(format!("{id}/upload")).exists(),
-        "the original is removed"
-    );
+    assert!(original.exists());
+    e.sql("UPDATE video_objects SET delete_after=delete_after-interval '65 minutes' WHERE key LIKE '%/upload'")
+        .await;
+    sver::videos::worker::maintain(&e.app).await.unwrap();
+    assert!(!original.exists());
 
     // A recording whose live segment took too long to read is compared in full once it's ready.
     use sver::media::frames;

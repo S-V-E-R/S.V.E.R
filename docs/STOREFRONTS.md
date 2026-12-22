@@ -122,7 +122,7 @@ Before launch: Joe signs Fourthwall's terms, and a lawyer updates the Terms of S
 
 **Next:** cart, Checkout and the ledger; Library downloads; line refunds; the official store link. The `/store` mall page and booth sitemap entries need their own API reads; product JSON-LD comes with Checkout, once there is an offer to describe.
 
-**Server setup before uploads open:** install ClamAV's `clamd` and `freshclam` on the API host, set `StreamMaxLength 100M` and `TCPAddr 127.0.0.1`, and set `STORE_CLAMD_ADDR=127.0.0.1:3310`. Until then, production refuses store uploads (503). On S3, add a bucket lifecycle rule that expires `store-uploads/` after 2 days, for uploads that were started and never finished.
+**Server setup before uploads open:** install ClamAV's `clamd` and `freshclam` on the API host, set `StreamMaxLength 100M` and `TCPAddr 127.0.0.1`, and set `STORE_CLAMD_ADDR=127.0.0.1:3310`. Until then, production refuses store uploads (503). On S3, add a bucket lifecycle rule that expires `store-uploads/` after 2 days, for uploads that were started and never finished. The API deletes a finished or refused upload itself, 20 minutes later, when its upload link has expired.
 
 **Not built yet:** checking that a seller is in the US. No seller country is stored today; Checkout will read it from the Stripe account. Booth reports (a booth has no text of its own yet).
 

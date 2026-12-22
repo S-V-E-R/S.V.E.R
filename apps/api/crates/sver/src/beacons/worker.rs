@@ -903,6 +903,17 @@ pub async fn maintain(app: &App) -> Res<()> {
     sqlx::query("DELETE FROM beacon_playback WHERE day<current_date-2")
         .execute(&app.db)
         .await?;
+    // An upload's signed link lasts an hour and can put the file back, so it is deleted again after.
+    let uploads: Vec<String> = sqlx::query_scalar("SELECT key FROM beacon_objects WHERE key LIKE 'beacons/%/upload' AND deleted_at<now()-interval '65 minutes' LIMIT 100")
+        .fetch_all(&app.db)
+        .await?;
+    for key in uploads {
+        app.config.videos.storage.delete(&app.http, &key).await?;
+        sqlx::query("DELETE FROM beacon_objects WHERE key=$1")
+            .bind(key)
+            .execute(&app.db)
+            .await?;
+    }
     // Beacons published before frame matching are compared once, one per pass.
     let unindexed: Option<(String, String)> = sqlx::query_as("SELECT id,clean_key FROM beacons b WHERE status IN ('PUBLISHED','READY') AND clean_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM frame_sources WHERE source='beacon:'||b.id) ORDER BY created_at LIMIT 1")
         .fetch_optional(&app.db).await?;

@@ -561,9 +561,16 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
     tx.commit().await?;
     finish_cut(app, job, Some(&key)).await?;
     // The original is no longer needed once the clip is published.
-    sqlx::query("UPDATE video_objects SET delete_after=now() WHERE key=$1")
+    spent(&mut *app.db.acquire().await?, source).await?;
+    let _ = storage.delete(&app.http, source).await;
+    Ok(())
+}
+/// Queues a finished upload for deletion once its signed link has expired: until then the link can
+/// put the file back.
+async fn spent(db: &mut PgConnection, source: &str) -> Res<()> {
+    sqlx::query("UPDATE video_objects SET delete_after=now()+interval '65 minutes' WHERE key=$1")
         .bind(source)
-        .execute(&app.db)
+        .execute(db)
         .await?;
     Ok(())
 }
@@ -575,11 +582,9 @@ async fn refuse(app: &App, job: &Job, source: &str, reason: &str) -> Res<()> {
         .bind(reason)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE video_objects SET delete_after=now() WHERE key=$1")
-        .bind(source)
-        .execute(&mut *tx)
-        .await?;
+    spent(&mut tx, source).await?;
     tx.commit().await?;
+    let _ = app.config.videos.storage.delete(&app.http, source).await;
     eprintln!("video_event=upload outcome=refused");
     Ok(())
 }
