@@ -52,8 +52,8 @@ export default function Integrity() {
         {c.status !== "DISMISSED" && <button type="button" className="small" onClick={() => pause(c)}>{c.pause_tier ? "Resume tier promotion" : "Pause tier promotion"}</button>}</p>
       {c.status === "OPEN" ? <form onSubmit={e => decide(e, c)}>
         <fieldset className="row"><legend className="sr-only">Outcome</legend><label className="row"><input type="radio" name="outcome" value="dismiss" required /> Dismiss</label><label className="row"><input type="radio" name="outcome" value="action" /> Take action</label></fieldset>
-        <label className="row"><input type="checkbox" name="hold" defaultChecked={c.hold_payouts} /> Hold payouts</label>
-        <label className="row"><input type="checkbox" name="pause" defaultChecked={c.pause_tier} /> Pause tier promotion</label>
+        <label className="row"><input key={String(c.hold_payouts)} type="checkbox" name="hold" defaultChecked={c.hold_payouts} /> Hold payouts</label>
+        <label className="row"><input key={String(c.pause_tier)} type="checkbox" name="pause" defaultChecked={c.pause_tier} /> Pause tier promotion</label>
         <label className="field"><span>Staff note (required)</span><textarea name="note" required maxLength={500} rows={2} /></label>
         <button type="submit" className="small">Decide</button>
       </form> : <p className="muted">{c.decided_by ? `@${c.decided_by}` : "Staff"} · {c.decided_at && when(c.decided_at)}{c.hold_payouts && " · payouts held"}{c.pause_tier && " · tier paused"} · {c.note}</p>}
