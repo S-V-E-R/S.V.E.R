@@ -616,24 +616,18 @@ async fn notification_delivery(e: &Env, staff: &Client) {
     // uses it, and leaves the staff row alone.
     let endpoint = subscription["endpoint"].as_str().unwrap();
     let settings = "/api/me/notifications/settings";
-    let before = push_staff.ok("GET", settings, Value::Null).await;
-    assert_eq!(
-        before["push_ids"],
-        json!([]),
-        "a staff row is not a viewer row"
-    );
+    let link = json!({"endpoint":endpoint});
+    let before = push_staff.ok("PATCH", "/api/me/push", link.clone()).await;
+    assert_eq!(before["saved"], false, "a staff row is not a viewer row");
     push_staff
         .ok("POST", "/api/me/push", subscription.clone())
         .await;
     let on = push_staff.ok("GET", settings, Value::Null).await;
-    assert_eq!(on["push_ids"], json!([sver::security::digest(endpoint)]));
     assert_eq!(on["push_devices"], 1);
-    let off = push_staff
-        .ok("DELETE", "/api/me/push", json!({"endpoint":endpoint}))
-        .await;
+    let off = push_staff.ok("DELETE", "/api/me/push", link.clone()).await;
     assert_eq!(off, json!({"saved":false,"staff_push":true}));
-    let after = push_staff.ok("GET", settings, Value::Null).await;
-    assert_eq!(after["push_ids"], json!([]));
+    let after = push_staff.ok("PATCH", "/api/me/push", link).await;
+    assert_eq!(after["saved"], false);
     let config_now = push_staff.ok("GET", "/api/admin/push", Value::Null).await;
     assert_eq!(config_now["push_devices"], 1);
     let other = json!({"endpoint":"https://fcm.googleapis.com/synthetic-viewer-only"});

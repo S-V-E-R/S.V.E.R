@@ -1,7 +1,6 @@
 // Browser push checks with a mocked browser subscription and API; no push service traffic.
 // node scripts/check-push.cjs <path-to-jsdom>
 const assert = require("node:assert/strict");
-const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -31,7 +30,6 @@ function compile(file) {
 
 // One browser has one subscription; the API keeps separate viewer and staff rows for it.
 const endpoint = "https://fcm.googleapis.com/synthetic-check-push";
-const digest = createHash("sha256").update(endpoint).digest("hex");
 let subscribed, viewer, staff, staffError;
 const subscription = { endpoint, toJSON: () => ({ endpoint }), unsubscribe: async () => { subscribed = false; return true; } };
 const registration = { pushManager: { getSubscription: async () => subscribed ? subscription : null, subscribe: async () => { subscribed = true; return subscription; } } };
@@ -40,8 +38,9 @@ dom.window.PushManager = function PushManager() {};
 global.Notification = { requestPermission: async () => "granted" };
 global.fetch = async (url, { method }) => {
   const respond = (data, status = 200) => ({ ok: status === 200, status, headers: new Headers(), json: async () => data });
+  if (url === "/api/me/push" && method === "PATCH") return respond({ saved: viewer });
   if (url === "/api/me/push") { viewer = method === "POST"; return respond(method === "POST" ? { saved: true } : { saved: false, staff_push: staff > 0 }); }
-  if (url === "/api/me/notifications/settings") return respond({ site: true, push: true, email: false, push_devices: viewer ? 1 : 0, push_ids: viewer ? [digest] : [], push_key: "AAAA", community: [] });
+  if (url === "/api/me/notifications/settings") return respond({ site: true, push: true, email: false, push_devices: viewer ? 1 : 0, push_key: "AAAA", community: [] });
   assert.equal(url, "/api/admin/push");
   if (staffError) return respond({ error: "Synthetic failure" }, 503);
   if (method === "POST") { staff += 1; return respond({ saved: true }); }
@@ -58,8 +57,7 @@ async function show(component, state) {
   await settle();
   return () => act(async () => root.unmount());
 }
-// crypto.subtle answers off the microtask queue, so give it real time inside act.
-const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve)); });
 async function click(text) { assert.ok(button(text), `Missing button: ${text}`); await act(async () => button(text).click()); await settle(); }
 
 (async () => {
