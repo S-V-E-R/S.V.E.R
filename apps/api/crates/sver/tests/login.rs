@@ -261,7 +261,8 @@ async fn exercise_account_changes(app: &App, a: &mut Browser, router: &Router, p
             .await
             .iter()
             .any(|(to, text)| to == "first@example.invalid"
-                && text.contains("password was just changed"))
+                && text.contains("password was just changed")
+                && text.contains("/settings/connections"))
     );
     let pending = a
         .ok(
@@ -1586,7 +1587,22 @@ async fn exercise(app: App, mock: Mock) {
         true,
     );
     let url = start_oauth(&mut a, "discord", "link", "", recovery[5].as_str().unwrap()).await;
+    a.ok(
+        "POST",
+        "/api/me/integrations",
+        json!({"kind":"game","name":"Before signing out"}),
+    )
+    .await;
     a.ok("DELETE", "/api/auth/sessions", Value::Null).await;
+    let kept: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM integration_tokens WHERE revoked_at IS NULL")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        kept, 0,
+        "signing out everywhere ends Studio integrations too"
+    );
     assert!(
         finish_oauth(&mut a, "discord", &url, "discord-first").await["location"]
             .to_str()

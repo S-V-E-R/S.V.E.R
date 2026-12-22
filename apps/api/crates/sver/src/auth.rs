@@ -624,15 +624,32 @@ pub async fn revoke_session(
         Json(json!({"revoked":true})),
     ))
 }
+/// Ends what reaches the account or its channel without a session, and which whoever held the account
+/// may have kept: connected apps, Studio integrations, overlay links and the owner's webhooks.
+async fn end_access(db: &mut PgConnection, user: &str) -> Result<()> {
+    crate::devapps::revoke_all(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::gateway::revoke_all(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::overlays::unlink(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::boards::unlink_overlay(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::events::drop_own_hooks(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())
+}
 pub async fn revoke_all(
     State(app): State<App>,
     jar: CookieJar,
 ) -> Result<(CookieJar, Json<Value>)> {
     let (mut tx, user, _) = session(&app, &jar, false).await?;
     invalidate(&mut tx, &user.id, None).await?;
-    crate::devapps::revoke_all(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
+    end_access(&mut tx, &user.id).await?;
     tx.commit().await?;
     Ok((
         clear_cookie(&app, jar, app.config.cookie_name()),
@@ -794,24 +811,7 @@ pub async fn reset(
     let hash = sec::new_password(&app, input.password).await?;
     let (mut tx, user) = consume(&app, &input.token, "reset").await?;
     crate::streams::revoke(&mut tx, &user.id).await?;
-    // A reset ends third-party app access along with every session.
-    crate::devapps::revoke_all(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
-    // So do the channel's own bearer links: Studio integrations and the overlay links, which
-    // whoever held the account before the reset may have kept.
-    crate::gateway::revoke_all(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
-    crate::overlays::unlink(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
-    crate::boards::unlink_overlay(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
-    crate::events::drop_own_hooks(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
+    end_access(&mut tx, &user.id).await?;
     // A reset link proves who owns the address. A provider added while the address was unverified
     // may belong to whoever signed up with it, even after the owner clicked the verify link: those
     // providers go (and every provider on an account still unverified).
