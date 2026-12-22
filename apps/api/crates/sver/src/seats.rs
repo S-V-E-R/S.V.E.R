@@ -150,8 +150,9 @@ struct Tile {
     rejected_at: Option<chrono::DateTime<chrono::Utc>>,
     approved_at: Option<chrono::DateTime<chrono::Utc>>,
     created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
 }
-const TILE: &str = "SELECT n,owner_id,x,y,size,status,price_cents,image_key,name,link,message,crest,pending,review_note,hold_until,checkout_id,payment_intent,paid_at,rejected_at,approved_at,created_at FROM wall_tiles";
+const TILE: &str = "SELECT n,owner_id,x,y,size,status,price_cents,image_key,name,link,message,crest,pending,review_note,hold_until,checkout_id,payment_intent,paid_at,rejected_at,approved_at,created_at,updated_at FROM wall_tiles";
 async fn load(db: &mut PgConnection, n: i64, lock: bool) -> Res<Tile> {
     sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "{TILE} WHERE n=$1{}",
@@ -197,6 +198,7 @@ fn private(app: &App, tile: &Tile) -> Value {
     }),
     "review_note":tile.review_note,"price_cents":tile.price_cents,"hold_until":tile.hold_until,
     "paid_at":tile.paid_at,"rejected_at":tile.rejected_at,"approved_at":tile.approved_at,
+    "updated_at":tile.updated_at,
     "resubmit_until":tile.rejected_at.map(|at| at + chrono::Duration::days(30)),
     "refundable": matches!(tile.status.as_str(), "in_review" | "rejected"),
     "hold_active": tile.status == "held" && tile.hold_until > chrono::Utc::now(),
@@ -888,9 +890,12 @@ async fn admin(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
 struct Review {
     action: String,
     note: Option<String>,
+    /// The `updated_at` of the tile staff looked at.
+    version: chrono::DateTime<chrono::Utc>,
 }
 /// POST /api/admin/wall/{n}/review: approve or reject a tile in review, or a change to a live
-/// tile. Rejecting tells the buyer why; they can resubmit for 30 days or ask for a refund.
+/// tile, as staff saw it (409 if the owner changed it since). Rejecting tells the buyer why; they
+/// can resubmit for 30 days or ask for a refund.
 async fn review(
     State(app): State<App>,
     jar: CookieJar,
@@ -905,6 +910,11 @@ async fn review(
     if tile.status != "in_review" && !change {
         return Err(Fail::conflict(
             "Nothing on this tile is waiting for review.",
+        ));
+    }
+    if tile.updated_at != input.version {
+        return Err(Fail::conflict(
+            "This tile changed since you opened it. Check the new version.",
         ));
     }
     match (input.action.as_str(), change) {

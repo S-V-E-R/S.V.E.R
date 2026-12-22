@@ -13,7 +13,7 @@ export type MyTile = {
   min_picture: number; pending: { name: string; link: string | null; message: string | null; image: string | null } | null;
   review_note: string; price_cents: number | null; hold_until: string; paid_at: string | null;
   rejected_at: string | null; approved_at: string | null; resubmit_until: string | null; refundable: boolean;
-  hold_active: boolean; can_edit: boolean;
+  hold_active: boolean; can_edit: boolean; updated_at: string;
 };
 export type WallPrice = { size: WallSize; side: number; min_picture: number; cents: number | null; limit: number | null; taken: number | null };
 export type WallData = {

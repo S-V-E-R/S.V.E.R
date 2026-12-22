@@ -11,7 +11,7 @@ As built:
 - **Prices.** `wall_settings` holds the prices per stage, the cell counts at which later stages start, the limits and `sales_opened_at`. Cells sold count paid tiles that weren't refunded; a removed tile's spot stays sold and empty. After sales open, only prices of stages not reached yet can change and the limits are fixed.
 - **Pictures** go through the image pipeline as `wall_tile` (square, kept at 100, 200 and 400 px, never upscaled), so Take It Down fingerprinting and quarantine cover them. Tables need 200 px and halls 400 px.
 - **Money.** Checkout uses `checkout_sessions` (kind `wall`) and Support's signed webhook. A paid seat posts `wall_purchase` from `usd:stripe` to `usd:wall` only; refunds and disputes reverse it through the existing handlers. Open data shows "Wall seats sold" per month.
-- **Review** is in `/admin/media`. Rejecting needs a reason, which the buyer sees on `/wall/{n}` and by email. A change to a live tile waits in `pending` while the approved version stays up.
+- **Review** is in `/admin/media`. A decision applies only to the version staff saw: if the owner changed the tile meanwhile, it's refused and the new version loads. Rejecting needs a reason, which the buyer sees on `/wall/{n}` and by email. A change to a live tile waits in `pending` while the approved version stays up.
 - **Reports** use the `wall_tile` target ("Report this seat"); removing through the report queue or `/admin/wall` keeps the spot empty, and an overturned removal restores the tile. Staff can also remove just the link. Every staff action is audited.
 - **`wall` is a reserved username**, since `/wall` is a site route.
 
