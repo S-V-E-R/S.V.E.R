@@ -753,21 +753,22 @@ async fn remove(app: &App, job: &Job) -> Res<bool> {
             let video = load(&mut *app.db.acquire().await?, &job.video_id).await?;
             let limit = Duration::from_secs(10 * app.config.videos.tuning.frame_turn_seconds);
             let mut hashes = vec![];
-            match frames(app, &video, 0, limit, &mut hashes).await {
-                Ok(None) => {}
-                // A slow or very long recording never holds up a legal removal: it goes on with
-                // the frames read so far, and staff look for its other copies.
-                Ok(Some(_)) => eprintln!("video_event=delete frames=partial"),
-                Err(error) if frames::too_slow(&error) => {
-                    eprintln!("video_event=delete frames=too_slow");
-                }
+            // A slow or very long recording never holds up a legal removal: it goes on with the
+            // frames read so far, and the request tells staff to look for its other copies.
+            let unread = match frames(app, &video, 0, limit, &mut hashes).await {
+                Ok(until) => until.map(Some),
+                Err(error) if frames::too_slow(&error) => Some(None),
                 Err(error) => return Err(error),
-            }
-            Some(hashes)
+            };
+            Some((hashes, unread))
         };
         // One transaction: a crash never leaves the source indexed without its frames.
         let mut tx = app.db.begin().await?;
-        if let Some(hashes) = hashes {
+        if let Some((hashes, unread)) = hashes {
+            if let Some(until) = unread {
+                eprintln!("video_event=delete frames=partial");
+                crate::take_down::frames_unread(app, &mut tx, &job.video_id, until).await?;
+            }
             let distance = app.config.videos.tuning.frame_distance;
             frames::record(&mut tx, &source, &hashes, distance).await?;
             // The next batch of deletes doesn't read them again.

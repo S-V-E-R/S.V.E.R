@@ -1239,8 +1239,18 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    sqlx::query("WITH r AS (INSERT INTO take_down_requests(number,email_hash,details) VALUES('TID-LONG','synthetic','') RETURNING id) INSERT INTO take_down_targets(request_id,kind,target_id,owner_id,snapshot) SELECT id,'highlight',$1,'stream-owner','' FROM r")
+        .bind(highlight)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
     let short = short_turns(e);
     assert!(sver::videos::worker::run_one(&short, false).await.unwrap());
+    let told: i64 = sqlx::query_scalar("SELECT count(*) FROM take_down_events v JOIN take_down_requests r ON r.id=v.request_id WHERE r.number='TID-LONG' AND v.action='frames_not_all_read'")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(told, 1, "staff are told to look for copies by hand");
     let read = async || {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM removed_frames WHERE source=$1")
             .bind(&source)

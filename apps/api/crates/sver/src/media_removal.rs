@@ -188,10 +188,16 @@ pub async fn hold(db: &mut PgConnection, roots: &[String]) -> Res<Vec<String>> {
 /// Public images and animations that share a frame with these roots but aren't held: possible
 /// copies that [`hold`] leaves up, for staff to look at. One file of each.
 pub async fn frame_matches(app: &App, roots: &[String]) -> Res<Vec<Value>> {
+    let mut tx = app.db.begin().await?;
+    // Postgres itself stops a slow search, so it can't keep a connection busy.
+    sqlx::query("SET LOCAL statement_timeout='5s'")
+        .execute(&mut *tx)
+        .await?;
     let rows: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT DISTINCT ON (o.root) k.key,k.kind,u.username FROM media_fingerprints m JOIN media_fingerprints o ON o.hashes && m.frames OR o.frames && m.frames JOIN media_objects k ON k.key=o.root OR k.key LIKE o.root||'/%' LEFT JOIN users u ON u.id=k.owner_id WHERE m.root=ANY($1) AND o.root<>ALL($1) AND k.delete_after IS NULL AND NOT EXISTS(SELECT 1 FROM media_removal_holds h WHERE h.root=o.root) ORDER BY o.root,k.key LIMIT 200")
         .bind(roots)
-        .fetch_all(&app.db)
+        .fetch_all(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(rows
         .into_iter()
         .map(|(key, kind, owner)| json!({"url":media_url(app, &key),"kind":kind,"owner":owner}))

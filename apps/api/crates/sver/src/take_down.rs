@@ -132,6 +132,33 @@ fn email_hash(app: &App, email: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+/// Tells staff on every request naming this recording that its copies may be missed.
+pub(crate) async fn frames_unread(
+    app: &App,
+    db: &mut PgConnection,
+    video: &str,
+    until: Option<i64>,
+) -> Res<()> {
+    let requests: Vec<i64> = sqlx::query_scalar("SELECT request_id FROM take_down_targets WHERE target_id=$1 AND kind IN ('vod','highlight','clip')")
+        .bind(video)
+        .fetch_all(&mut *db)
+        .await?;
+    let read = until.map_or("Some of its frames took too long to read".into(), |ms| {
+        let s = ms / 1000;
+        format!(
+            "Frames were read only up to {}:{:02}:{:02}",
+            s / 3600,
+            s / 60 % 60,
+            s % 60
+        )
+    });
+    let detail =
+        format!("{read}, so copies of the rest aren't found automatically. Look for them by hand.");
+    for id in requests {
+        event(app, db, id, None, "frames_not_all_read", &detail).await?;
+    }
+    Ok(())
+}
 async fn event(
     app: &App,
     db: &mut PgConnection,
@@ -538,13 +565,7 @@ async fn detail(
             .fetch_all(&app.db)
             .await?;
     // Only a hint: a slow or failed search (null) never keeps staff from deciding the request.
-    let matches = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        media::removal::frame_matches(&app, &roots),
-    )
-    .await
-    .ok()
-    .and_then(Result::ok);
+    let matches = media::removal::frame_matches(&app, &roots).await.ok();
     let mut evidence = vec![];
     for root in roots {
         evidence.extend(media::removal::evidence_keys(&app, &root).await?);
