@@ -1,6 +1,9 @@
 use super::*;
 use crate::media::frames;
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::Stdio,
+    time::{Duration, Instant},
+};
 use tokio::{io::AsyncWriteExt, process::Command};
 
 #[derive(sqlx::FromRow)]
@@ -115,24 +118,33 @@ async fn process(app: &App, job: &Job) -> Res<bool> {
             if video.status != "READY" {
                 return Ok(true);
             }
+            let source = format!("video:{}", video.id);
+            let from = job.input["from"].as_i64().unwrap_or(0);
+            let turn = Duration::from_secs(app.config.videos.tuning.frame_turn_seconds);
             let mut hashes = vec![];
-            let read = frames(app, &video, &mut hashes).await;
+            let read = frames(app, &video, from, turn, &mut hashes).await;
             let unread =
                 job.attempts >= SLOW_ATTEMPTS && read.as_ref().is_err_and(frames::too_slow);
-            if !unread {
-                read?;
-            }
+            let next = if unread { None } else { read? };
             let mut tx = app.db.begin().await?;
             fence(&mut tx, job).await?;
             compare(app, &mut tx, &video.id, &hashes).await?;
-            sqlx::query("UPDATE frame_sources SET slow=false WHERE source='video:'||$1")
-                .bind(&video.id)
-                .execute(&mut *tx)
-                .await?;
+            if let Some(next) = next {
+                // The rest of a long recording is read after the jobs already waiting.
+                frames::skipped(&mut tx, &source, next).await?;
+                sqlx::query("UPDATE video_jobs SET input=input || $2 WHERE id=$1")
+                    .bind(&job.id)
+                    .bind(json!({"from":next}))
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                return Ok(false);
+            }
+            frames::finished(&mut tx, &source).await?;
             if unread {
                 // It can't be compared with removed media, so staff look at it instead.
                 let note = "Its frames take too long to read, so it couldn't be compared with media removed under Take It Down. Watch it before deciding.";
-                frames::report(&mut tx, &format!("video:{}", video.id), note).await?;
+                frames::report(&mut tx, &source, note).await?;
             }
             tx.commit().await?;
             Ok(true)
@@ -172,8 +184,16 @@ async fn live_frames(
     }
 }
 /// Frames of a stored video: a clip's MP4, or a recording's segments sampled as live. Objects
-/// already deleted are skipped rather than waited for. On an error, `hashes` keeps what was read.
-async fn frames(app: &App, video: &Video, hashes: &mut Vec<i64>) -> Res<()> {
+/// already deleted are skipped rather than waited for. A recording is read from `from` on, and
+/// returns where to go on from when `limit` runs out first (always at least one segment further).
+/// On an error, `hashes` keeps what was read.
+async fn frames(
+    app: &App,
+    video: &Video,
+    from: i64,
+    limit: Duration,
+    hashes: &mut Vec<i64>,
+) -> Res<Option<i64>> {
     let get = |key: String| async move { app.config.videos.storage.get(&app.http, &key).await };
     if video.kind == "CLIP" {
         if let Some(key) = video.mp4_key.clone()
@@ -181,26 +201,33 @@ async fn frames(app: &App, video: &Video, hashes: &mut Vec<i64>) -> Res<()> {
         {
             hashes.extend(frames::video_hashes(&bytes, "mp4").await?);
         }
-        return Ok(());
+        return Ok(None);
     }
     let every = app.config.videos.tuning.frame_every_ms;
     let segments: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT object_key,start_ms FROM video_segments WHERE video_id=$1 ORDER BY start_ms",
+        "SELECT object_key,start_ms FROM video_segments WHERE video_id=$1 AND start_ms>=$2 ORDER BY start_ms",
     )
     .bind(&video.id)
+    .bind(from)
     .fetch_all(&app.db)
     .await?;
+    let started = Instant::now();
     let mut last = None;
     for (key, start) in segments {
-        if frames::due(start, last, every)
-            && let Some(bytes) = get(key).await?
+        if !frames::due(start, last, every) {
+            continue;
+        }
+        if start > from && started.elapsed() >= limit {
+            return Ok(Some(start));
+        }
+        if let Some(bytes) = get(key).await?
             && let Some(found) = frames::segment_hashes(&bytes).await?
         {
             hashes.extend(found);
             last = Some(start);
         }
     }
-    Ok(())
+    Ok(None)
 }
 /// Stores the frames; a match with removed media files a report and holds the video.
 async fn compare(app: &App, db: &mut PgConnection, video: &str, hashes: &[i64]) -> Res<()> {
@@ -724,13 +751,17 @@ async fn remove(app: &App, job: &Job) -> Res<bool> {
             None
         } else {
             let video = load(&mut *app.db.acquire().await?, &job.video_id).await?;
+            let limit = Duration::from_secs(10 * app.config.videos.tuning.frame_turn_seconds);
             let mut hashes = vec![];
-            match frames(app, &video, &mut hashes).await {
-                // A slow file never holds up a legal removal; its copies are found by staff instead.
+            match frames(app, &video, 0, limit, &mut hashes).await {
+                Ok(None) => {}
+                // A slow or very long recording never holds up a legal removal: it goes on with
+                // the frames read so far, and staff look for its other copies.
+                Ok(Some(_)) => eprintln!("video_event=delete frames=partial"),
                 Err(error) if frames::too_slow(&error) => {
                     eprintln!("video_event=delete frames=too_slow");
                 }
-                read => read?,
+                Err(error) => return Err(error),
             }
             Some(hashes)
         };
@@ -739,6 +770,8 @@ async fn remove(app: &App, job: &Job) -> Res<bool> {
         if let Some(hashes) = hashes {
             let distance = app.config.videos.tuning.frame_distance;
             frames::record(&mut tx, &source, &hashes, distance).await?;
+            // The next batch of deletes doesn't read them again.
+            frames::finished(&mut tx, &source).await?;
         }
         frames::removed(&mut tx, &source).await?;
         tx.commit().await?;

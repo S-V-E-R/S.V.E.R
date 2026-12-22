@@ -1224,12 +1224,43 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
     sver::videos::review::remove(&mut tx, highlight, true, true)
         .await
         .unwrap();
+    // A recording too long to read in time goes on with the frames it has, read once however many
+    // batches its files take to delete.
+    let source = format!("video:{highlight}");
+    sver::media::frames::forget(&mut tx, &source).await.unwrap();
+    sqlx::query("INSERT INTO video_objects(key,video_id,content_type) SELECT $1||'/synthetic-'||n||'.ts',$1,'video/mp2t' FROM generate_series(1,150) n")
+        .bind(highlight)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE video_jobs SET available_at=now()-interval '1 minute' WHERE video_id=$1 AND kind='DELETE'")
+        .bind(highlight)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
+    let short = short_turns(e);
+    assert!(sver::videos::worker::run_one(&short, false).await.unwrap());
+    let read = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM removed_frames WHERE source=$1")
+            .bind(&source)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    assert_eq!(read().await, 1);
+    assert!(
+        sver::media::frames::indexed(&mut e.app.db.acquire().await.unwrap(), &source)
+            .await
+            .unwrap(),
+        "the next batch doesn't read them again"
+    );
     for _ in 0..10 {
-        if !sver::videos::worker::run_one(&e.app, false).await.unwrap() {
+        if !sver::videos::worker::run_one(&short, false).await.unwrap() {
             break;
         }
     }
+    assert_eq!(read().await, 1);
     assert!(
         sver::videos::review::removed(&mut e.app.db.acquire().await.unwrap(), highlight)
             .await
@@ -1299,6 +1330,46 @@ async fn frame_matching(e: &Env, highlight: &str, clip: &str) {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+
+    // A recording that takes long to read is read in turns, and other jobs run in between.
+    let short = short_turns(e);
+    let source = format!("video:{highlight}");
+    let mut db = e.app.db.acquire().await.unwrap();
+    sver::media::frames::skipped(&mut db, &source, 0)
+        .await
+        .unwrap();
+    sver::videos::enqueue(&mut db, highlight, "FRAMES", Some(&source), json!({}))
+        .await
+        .unwrap();
+    for from in [1000, 2000] {
+        assert!(sver::videos::worker::run_one(&short, false).await.unwrap());
+        let next: Option<i64> = sqlx::query_scalar("SELECT (input->>'from')::bigint FROM video_jobs WHERE kind='FRAMES' AND video_id=$1 AND lease_until IS NULL")
+            .bind(highlight)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+        assert_eq!(next, Some(from));
+        assert!(
+            !sver::media::frames::indexed(&mut db, &source)
+                .await
+                .unwrap()
+        );
+    }
+    while sver::videos::worker::run_one(&short, false).await.unwrap() {}
+    assert!(
+        sver::media::frames::indexed(&mut db, &source)
+            .await
+            .unwrap()
+    );
+    assert!(frames(highlight).await.unwrap().len() > saved.len());
+}
+/// Every turn at a recording's frames reads one segment.
+fn short_turns(e: &Env) -> App {
+    let mut app = e.app.clone();
+    let tuning = &mut Arc::make_mut(&mut app.config).videos.tuning;
+    tuning.frame_every_ms = 1000;
+    tuning.frame_turn_seconds = 0;
+    app
 }
 
 async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {

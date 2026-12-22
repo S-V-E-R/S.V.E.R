@@ -15,6 +15,8 @@ pub struct Tuning {
     /// often a live recording's frames are compared.
     pub frame_distance: i32,
     pub frame_every_ms: i64,
+    /// How long one job reads a recording's frames before the other jobs waiting get their turn.
+    pub frame_turn_seconds: u64,
     /// Automatic clip suggestions: a segment this many dB above the median of the stream's last
     /// 90 segments (about 3 minutes), and at least this loud, is a loud moment; at most this many
     /// suggestions an hour, this many seconds apart.
@@ -35,6 +37,7 @@ impl Default for Tuning {
             beats_per_ip_minute: 600,
             frame_distance: 6,
             frame_every_ms: 5000,
+            frame_turn_seconds: 60,
             auto_loud_db: 15.0,
             auto_loud_floor_db: -30.0,
             auto_clips_per_hour: 6,
@@ -143,6 +146,7 @@ impl Config {
             || tuning.beats_per_ip_minute < 1
             || !(0..=16).contains(&tuning.frame_distance)
             || !(1000..=60_000).contains(&tuning.frame_every_ms)
+            || !(1..=300).contains(&tuning.frame_turn_seconds)
             || !(3.0..=40.0).contains(&tuning.auto_loud_db)
             || !(-60.0..=0.0).contains(&tuning.auto_loud_floor_db)
             || !(0..=60).contains(&tuning.auto_clips_per_hour)

@@ -180,12 +180,20 @@ pub async fn decoded(db: &mut PgConnection, source: &str, start_ms: i64) -> Res<
     .await?;
     Ok(())
 }
-/// Skips a live segment that took too long until the next one is due. The recording is read in full
-/// once it ends.
+/// Marks a source as not fully compared: a live segment that took too long (the recording is read
+/// in full once it ends), or a long recording read up to `start_ms` so far.
 pub async fn skipped(db: &mut PgConnection, source: &str, start_ms: i64) -> Res<()> {
     sqlx::query("INSERT INTO frame_sources(source,decoded_ms,slow) VALUES($1,$2,true) ON CONFLICT(source) DO UPDATE SET decoded_ms=greatest(frame_sources.decoded_ms,EXCLUDED.decoded_ms),slow=true")
         .bind(source)
         .bind(start_ms)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+/// Every frame that can be read has been: a [`skipped`] source isn't read again.
+pub async fn finished(db: &mut PgConnection, source: &str) -> Res<()> {
+    sqlx::query("UPDATE frame_sources SET slow=false WHERE source=$1")
+        .bind(source)
         .execute(db)
         .await?;
     Ok(())
