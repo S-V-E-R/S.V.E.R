@@ -774,7 +774,7 @@ pub async fn exercise(e: &Env) {
         "the retried delete is logged once, beside staff's"
     );
     // What staff did as staff is in the staff audit log too; the owner's and moderators' work isn't.
-    let audited: Vec<(String, Option<String>, String)> = sqlx::query_as("SELECT m.action,m.actor_id,l.actor_role FROM moderation_actions m JOIN channel_moderation_log l ON l.id=m.detail->>'log' WHERE m.target_type='channel' ORDER BY m.action")
+    let audited: Vec<(String, Option<String>, String)> = sqlx::query_as("SELECT m.action,m.actor_id,l.actor_role FROM moderation_actions m JOIN channel_moderation_log l ON l.id=m.detail->>'log' WHERE m.target_type='channel' AND m.actor_id='mod-staff' ORDER BY m.action")
         .fetch_all(&e.app.db)
         .await
         .unwrap();

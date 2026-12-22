@@ -1043,12 +1043,23 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
         .0,
         StatusCode::OK
     );
-    e.call(
-        "POST",
-        &format!("/api/videos/{queued}/approval"),
-        json!({"approve":true,"reason":"Suitable clip"}),
+    // Staff reviewing it as staff is also in the channel's own log; the streamer's review isn't.
+    let approval = format!("/api/videos/{queued}/approval");
+    let approve = json!({"approve":true,"reason":"Suitable clip"});
+    let (status, body) = call(e, "POST", &approval, Some(&staff), approve.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    e.call("POST", &approval, approve).await;
+    let logged: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT action,actor_id FROM channel_moderation_log WHERE detail->>'clip'=$1",
     )
-    .await;
+    .bind(queued)
+    .fetch_all(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        logged,
+        [("approve_clip".into(), Some("video-staff".into()))]
+    );
     assert_eq!(
         call(
             e,

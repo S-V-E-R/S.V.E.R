@@ -510,9 +510,10 @@ async fn approve(
     let user = owner(&app, &jar).await?;
     let video = load(&mut *app.db.acquire().await?, &id).await?;
     let channel = video.owner_id.as_deref().ok_or_else(Fail::missing)?;
-    if video.kind != "CLIP" || moderation::role_of(&app, channel, &user).await?.is_none() {
+    let role = moderation::role_of(&app, channel, &user).await?;
+    let Some(role) = role.filter(|_| video.kind == "CLIP") else {
         return Err(Fail::denied("You can't review this clip."));
-    }
+    };
     let reason = crate::text::clean(&input.reason, "reason", false)?;
     if reason.is_empty() || reason.len() > 500 {
         return Err(Fail::bad("Give a review reason of up to 500 characters."));
@@ -528,14 +529,15 @@ async fn approve(
         .bind(input.approve && user.id == channel)
         .execute(&mut *tx)
         .await?;
+    let action = if input.approve {
+        "approve_clip"
+    } else {
+        "reject_clip"
+    };
     crate::safety::audit(
         &mut tx,
         Some(&user.id),
-        if input.approve {
-            "approve_clip"
-        } else {
-            "reject_clip"
-        },
+        action,
         "clip",
         &id,
         &[],
@@ -544,6 +546,21 @@ async fn approve(
         false,
     )
     .await?;
+    // The channel's team sees what platform staff decided there.
+    if role == moderation::Role::Staff {
+        moderation::log(
+            &mut tx,
+            channel,
+            &user.id,
+            role,
+            action,
+            video.clipper_id.as_deref(),
+            None,
+            json!({"clip": id}),
+            &reason,
+        )
+        .await?;
+    }
     if !input.approve {
         request_delete(&mut tx, &id, false).await?;
     }
