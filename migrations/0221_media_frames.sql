@@ -23,3 +23,7 @@ FROM outside_emote_files f,
     unnest(ARRAY[28, 56, 112]) size,
     unnest(CASE WHEN f.still THEN ARRAY[f.ext, 'still.webp'] ELSE ARRAY[f.ext] END) name(ext)
 ON CONFLICT DO NOTHING;
+
+-- A live recording's segment that couldn't be read in time is skipped, and the whole recording is
+-- compared again once it ends.
+ALTER TABLE frame_sources ADD COLUMN slow boolean NOT NULL DEFAULT false;
