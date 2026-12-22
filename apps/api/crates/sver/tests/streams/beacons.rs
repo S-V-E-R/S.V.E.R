@@ -1352,6 +1352,25 @@ async fn beacons_publish_watermark_count_and_remove() {
             .unwrap();
     assert!(ticket["until"].as_i64().unwrap() > chrono::Utc::now().timestamp() + 6 * 24 * 3600);
 
+    // A charity link shows only while its approval stands, under the name staff approved.
+    e.sql("INSERT INTO charity_links(url,charity_name,status) VALUES('https://charity.example/give','Synthetic Relief','approved')")
+        .await;
+    sqlx::query("UPDATE beacons SET charity_name='Typed name',charity_url='https://charity.example/give' WHERE id=$1")
+        .bind(&id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let path = format!("/api/beacons/{id}");
+    let (_, shown) = call(&e, "GET", &path, None, Value::Null).await;
+    assert!(
+        shown.to_string().contains("Synthetic Relief") && !shown.to_string().contains("Typed name"),
+        "{shown}"
+    );
+    e.sql("UPDATE charity_links SET status='rejected' WHERE url='https://charity.example/give'")
+        .await;
+    let (_, shown) = call(&e, "GET", &path, None, Value::Null).await;
+    assert!(!shown.to_string().contains("charity.example"), "{shown}");
+
     // Reports reach the admin queue; the Beacon keeps playing until staff act.
     let (status, _) = call(
         &e,

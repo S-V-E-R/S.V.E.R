@@ -421,8 +421,26 @@ pub async fn present(
         }
         None => vec![],
     };
+    // A charity link shows only while staff approve it, under the name they approved.
+    let links: Vec<String> = beacons
+        .iter()
+        .filter_map(|b| b.charity_url.clone())
+        .collect();
+    let charities: std::collections::HashMap<String, String> = sqlx::query_as(
+        "SELECT url,charity_name FROM charity_links WHERE url=ANY($1) AND status='approved'",
+    )
+    .bind(&links)
+    .fetch_all(&mut *db)
+    .await?
+    .into_iter()
+    .collect();
     let mut out = Vec::new();
-    for beacon in beacons {
+    for mut beacon in beacons {
+        beacon.charity_url = beacon.charity_url.filter(|url| charities.contains_key(url));
+        beacon.charity_name = beacon
+            .charity_url
+            .as_ref()
+            .and_then(|url| charities.get(url).cloned());
         let Some(channel) = channels
             .iter()
             .find(|c| Some(&c.id) == beacon.owner_id.as_ref())

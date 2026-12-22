@@ -78,7 +78,7 @@ Beacons are short vertical videos that lead people to creators and their live st
 - The Beacons feed (`/beacons`) and each Beacon's own page, with preview tags so links show the video on Discord, X and Reddit.
 - The **Beacons shelf** on the home page (9:16 cards) and the channel's **Beacons tab**, replacing the stub from [PROFILES.md](PROFILES.md).
 - Search results, alongside channels and categories.
-- **Charity streams:** a Beacon made from a charity stream ([SUPPORT.md](SUPPORT.md), Shine) carries the Shine label and the charity's donate link. It does not change its place in the feed.
+- **Charity streams:** a Beacon made from a charity stream ([SUPPORT.md](SUPPORT.md), Shine) carries the Shine label and the charity's donate link, only while staff's approval of that link stands. It does not change its place in the feed.
 
 ## Content rules and safety
 
