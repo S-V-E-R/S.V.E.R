@@ -552,6 +552,12 @@ async fn upgrade(
         &format!("subscriptions/{subscription}"),
     )
     .await?;
+    // A trial's proration charges nothing, so a kept gift month could move up for free.
+    if sub["status"] == "trialing" {
+        return Err(Fail::conflict(
+            "Your current month is already paid for. You can upgrade after your first card charge.",
+        ));
+    }
     let item = &sub["items"]["data"][0];
     let (Some(item_id), Some(product)) = (item["id"].as_str(), item["price"]["product"].as_str())
     else {

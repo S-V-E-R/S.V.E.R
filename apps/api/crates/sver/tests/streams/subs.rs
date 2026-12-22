@@ -401,6 +401,16 @@ pub async fn exercise(e: &Env) {
         kept["mine"]["tier"], 1,
         "a $0 trial for a higher tier doesn't raise the gifted month's tier"
     );
+    let posts = || e.fake.lock().unwrap().keys.len();
+    let before = posts();
+    let (status, refused) = post(e, &keeper, "/subscription/upgrade", json!({"tier": 3})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(posts(), before, "Stripe isn't asked to change the plan");
+    assert_eq!(
+        mine(e, &keeper).await["mine"]["tier"],
+        1,
+        "no upgrade before the first card charge"
+    );
     let mails = || async {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mail_jobs WHERE user_id='sb-gifter'")
             .fetch_one(&e.app.db)
