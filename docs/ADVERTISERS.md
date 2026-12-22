@@ -114,7 +114,7 @@ Each verified impression's price (the campaign's CPM ÷ 1,000) is split when it'
 ## Advertisers
 
 - **Account:** any S.V.E.R account with a verified email and an authenticator, plus business details (company or person name, website, billing country). Advertising is 18+.
-- **Ad review:** staff check every ad before it runs, against the ad rules below. They approve, approve as teen-safe, or reject with a reason; the advertiser can upload a fixed version. Edits to an approved ad go back to review.
+- **Ad review:** staff check every ad before it runs, against the ad rules below. They approve, approve as teen-safe, or reject with a reason; the advertiser can upload a fixed version. Edits to an approved ad go back to review. So does every approved ad when the advertiser changes their business name or website: it stops showing until staff approve it again, and an approval counts only for the name staff saw. An unfinished campaign can switch to another of the advertiser's ads, which shows once it's approved.
 - **Ad rules (Proposed):** gaming, creator tools, hardware, software and creator-friendly brands welcome. Not allowed: gambling and betting (including skin gambling and loot-box sites), crypto and NFTs, adult content, politics, weapons, tobacco and vaping, alcohol for under-21 audiences, misleading claims, other streaming platforms. Landing pages must match the ad.
 - **Click-through:** an ad can link to one https address. Clicks go through `/ad/click/{id}` (counted for the dashboard, no tracking parameters added by S.V.E.R).
 
