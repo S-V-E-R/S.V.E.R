@@ -613,6 +613,10 @@ async fn handle(
             ))
         }
         Some("subscribe") => {
+            // Every name costs a lookup, refused ones too.
+            if asked.len() > MAX_TOPICS {
+                return Err(format!("Up to {MAX_TOPICS} topics per call."));
+            }
             let (mut added, mut refused) = (Vec::new(), Vec::new());
             for topic in asked {
                 if topics.len() + chats.len() + 2 >= MAX_TOPICS {
@@ -806,10 +810,6 @@ type Due = (
     String,
     Option<String>,
 );
-/// Sends due webhook deliveries (its own loop, beside board webhooks). Access is checked again at
-/// send time: a revoked or suspended app removes its hooks, and a topic the person may no longer
-/// receive (a moderator removed, a channel gone) is dropped. 50 failures in a row turn the hook
-/// off and tell its owner.
 /// Removes webhooks registered while signed in (no app): they carry the account's private events
 /// with no grant to revoke, so a password reset ends them here. App webhooks end with their grant.
 pub(crate) async fn drop_own_hooks(db: &mut sqlx::PgConnection, user: &str) -> Res<()> {
@@ -819,60 +819,80 @@ pub(crate) async fn drop_own_hooks(db: &mut sqlx::PgConnection, user: &str) -> R
         .await?;
     Ok(())
 }
+/// Sends due webhook deliveries (its own loop, beside board webhooks). Access is checked again at
+/// send time: a revoked or suspended app removes its hooks, and a topic the person may no longer
+/// receive (a moderator removed, a channel gone) is dropped. 50 failures in a row turn the hook
+/// off and tell its owner.
 pub async fn deliver_hooks(app: &App) -> Res<()> {
-    // ponytail: sequential, 20 per pass with a 5 s timeout each; send concurrently if hooks back up.
-    let due: Vec<Due> = sqlx::query_as("SELECT d.id,d.hook_id,d.payload,d.attempts,h.url,h.secret,h.user_id,h.app_id FROM hook_deliveries d
-        JOIN event_hooks h ON h.id=d.hook_id AND h.disabled_at IS NULL WHERE d.delivered_at IS NULL AND d.available_at<=now() ORDER BY d.id LIMIT 20")
+    // Every person's first due row comes before anyone's second, so a backlog can't fill a pass.
+    let due: Vec<Due> = sqlx::query_as("SELECT d.id,d.hook_id,d.payload,d.attempts,h.url,h.secret,h.user_id,h.app_id FROM (SELECT q.id,row_number() OVER (PARTITION BY k.user_id ORDER BY q.id) n FROM hook_deliveries q
+            JOIN event_hooks k ON k.id=q.hook_id AND k.disabled_at IS NULL WHERE q.delivered_at IS NULL AND q.available_at<=now()) r
+        JOIN hook_deliveries d ON d.id=r.id JOIN event_hooks h ON h.id=d.hook_id WHERE r.n<=100 ORDER BY r.n,d.id LIMIT 500")
         .fetch_all(&app.db).await?;
-    for (id, hook, payload, attempts, url, sealed, user, client) in due {
-        let scopes: Option<Vec<String>> = match &client {
-            None => Some(vec!["events:private".into()]),
-            Some(client) => sqlx::query_scalar("SELECT g.scopes FROM oauth_grants g JOIN dev_apps a ON a.id=g.app_id AND a.suspended_at IS NULL WHERE g.app_id=$1 AND g.user_id=$2 AND g.revoked_at IS NULL")
-                .bind(client).bind(&user).fetch_optional(&app.db).await?,
-        };
-        let Some(scopes) = scopes else {
-            sqlx::query("DELETE FROM event_hooks WHERE id=$1")
-                .bind(&hook)
-                .execute(&app.db)
-                .await?;
-            continue;
-        };
-        let topic = payload["topic"].as_str().unwrap_or_default();
-        if !allowed(app, topic, Some(&(user.clone(), scopes))).await? {
-            sqlx::query("DELETE FROM hook_deliveries WHERE id=$1")
-                .bind(id)
-                .execute(&app.db)
-                .await?;
-            continue;
-        }
-        let secret = sec::unseal(app, "event-hook", &sealed)?;
-        let body = serde_json::to_vec(&payload).map_err(|_| Fail::internal())?;
-        match boards::deliver(app, &url, &secret, &body).await {
-            Ok(()) => {
-                sqlx::query("UPDATE hook_deliveries SET delivered_at=now(), attempts=attempts+1, error=NULL WHERE id=$1")
-                    .bind(id).execute(&app.db).await?;
-                sqlx::query("UPDATE event_hooks SET failures=0 WHERE id=$1 AND failures>0")
-                    .bind(&hook)
-                    .execute(&app.db)
-                    .await?;
-            }
-            Err(error) => {
-                sqlx::query("UPDATE hook_deliveries SET attempts=$2, error=$3, available_at=CASE WHEN $2>=$4 THEN 'infinity' ELSE now()+make_interval(secs=>10*power(2,$2-1)) END WHERE id=$1")
-                    .bind(id).bind(attempts + 1).bind(&error).bind(HOOK_ATTEMPTS)
-                    .execute(&app.db).await?;
-                let off: Option<bool> = sqlx::query_scalar("UPDATE event_hooks SET failures=failures+1, disabled_at=CASE WHEN failures+1>=$2 THEN now() END WHERE id=$1 AND disabled_at IS NULL RETURNING disabled_at IS NOT NULL")
-                    .bind(&hook).bind(HOOK_FAILURES).fetch_optional(&app.db).await?;
-                if off == Some(true) {
-                    sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) VALUES(gen_random_uuid()::text,$1,'hook_disabled',$1,'hook_disabled:'||$2,
-                        jsonb_build_object('title','A webhook was turned off','body','It failed 50 times in a row ('||$3||'). Fix the endpoint, then add it again.','url','/settings/developer')) ON CONFLICT DO NOTHING")
-                        .bind(&user).bind(&hook).bind(&error).execute(&app.db).await?;
-                }
-            }
-        }
-    }
+    let due = due.into_iter().map(|row| (row.6.clone(), row)).collect();
+    boards::fan_out(due, |row| deliver_hook(app, row)).await;
     sqlx::query("DELETE FROM hook_deliveries WHERE created_at<now()-interval '7 days'")
         .execute(&app.db)
         .await?;
+    Ok(())
+}
+async fn deliver_hook(
+    app: &App,
+    (id, hook, payload, attempts, url, sealed, user, client): Due,
+) -> Res<()> {
+    // Claimed just before sending, as board webhooks are; a hook turned off mid-pass sends no more.
+    let claimed = sqlx::query("UPDATE hook_deliveries d SET available_at=now()+interval '30 seconds' FROM event_hooks h WHERE d.id=$1 AND h.id=d.hook_id AND h.disabled_at IS NULL AND d.delivered_at IS NULL AND d.available_at<=now()")
+        .bind(id)
+        .execute(&app.db)
+        .await?
+        .rows_affected();
+    if claimed == 0 {
+        return Ok(());
+    }
+    let scopes: Option<Vec<String>> = match &client {
+        None => Some(vec!["events:private".into()]),
+        Some(client) => sqlx::query_scalar("SELECT g.scopes FROM oauth_grants g JOIN dev_apps a ON a.id=g.app_id AND a.suspended_at IS NULL WHERE g.app_id=$1 AND g.user_id=$2 AND g.revoked_at IS NULL")
+            .bind(client).bind(&user).fetch_optional(&app.db).await?,
+    };
+    let Some(scopes) = scopes else {
+        sqlx::query("DELETE FROM event_hooks WHERE id=$1")
+            .bind(&hook)
+            .execute(&app.db)
+            .await?;
+        return Ok(());
+    };
+    let topic = payload["topic"].as_str().unwrap_or_default();
+    if !allowed(app, topic, Some(&(user.clone(), scopes))).await? {
+        sqlx::query("DELETE FROM hook_deliveries WHERE id=$1")
+            .bind(id)
+            .execute(&app.db)
+            .await?;
+        return Ok(());
+    }
+    let secret = sec::unseal(app, "event-hook", &sealed)?;
+    let body = serde_json::to_vec(&payload).map_err(|_| Fail::internal())?;
+    match boards::deliver(app, &url, &secret, &body).await {
+        Ok(()) => {
+            sqlx::query("UPDATE hook_deliveries SET delivered_at=now(), attempts=attempts+1, error=NULL WHERE id=$1")
+                .bind(id).execute(&app.db).await?;
+            sqlx::query("UPDATE event_hooks SET failures=0 WHERE id=$1 AND failures>0")
+                .bind(&hook)
+                .execute(&app.db)
+                .await?;
+        }
+        Err(error) => {
+            sqlx::query("UPDATE hook_deliveries SET attempts=$2, error=$3, available_at=CASE WHEN $2>=$4 THEN 'infinity' ELSE now()+make_interval(secs=>10*power(2,$2-1)) END WHERE id=$1")
+                .bind(id).bind(attempts + 1).bind(&error).bind(HOOK_ATTEMPTS)
+                .execute(&app.db).await?;
+            let off: Option<bool> = sqlx::query_scalar("UPDATE event_hooks SET failures=failures+1, disabled_at=CASE WHEN failures+1>=$2 THEN now() END WHERE id=$1 AND disabled_at IS NULL RETURNING disabled_at IS NOT NULL")
+                .bind(&hook).bind(HOOK_FAILURES).fetch_optional(&app.db).await?;
+            if off == Some(true) {
+                sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) VALUES(gen_random_uuid()::text,$1,'hook_disabled',$1,'hook_disabled:'||$2,
+                    jsonb_build_object('title','A webhook was turned off','body','It failed 50 times in a row ('||$3||'). Fix the endpoint, then add it again.','url','/settings/developer')) ON CONFLICT DO NOTHING")
+                    .bind(&user).bind(&hook).bind(&error).execute(&app.db).await?;
+            }
+        }
+    }
     Ok(())
 }
 

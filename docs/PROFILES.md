@@ -134,7 +134,7 @@ Not done in this module: email or push notifications of any kind, live state, fa
 
 ## Identity fields
 
-All profile text is NFC-normalized and trimmed. Control characters, bidi overrides and zero-width characters are rejected (ZWJ is allowed only inside emoji sequences). Text is plain and rendered escaped; nothing is interpreted as HTML or markdown unless a section below says so. A shared text filter (the existing abuse list plus slur list, **Proposed** home `apps/api/crates/sver/src/security.rs`) rejects with "Remove the blocked word and try again." without naming the word. Owner edits apply immediately; there is no pre-publication review.
+All profile text is NFC-normalized and trimmed. Control characters, bidi overrides and zero-width characters are rejected (ZWJ is allowed inside emoji sequences, and ZWJ and ZWNJ between letters of scripts that spell with them, such as Persian and Sinhala). Text is plain and rendered escaped; nothing is interpreted as HTML or markdown unless a section below says so. A shared text filter (the existing abuse list plus slur list, **Proposed** home `apps/api/crates/sver/src/security.rs`) rejects with "Remove the blocked word and try again." without naming the word; it compares text with lookalike widths folded and invisible characters dropped. Owner edits apply immediately; there is no pre-publication review.
 
 ### Display name
 - **Rules:**

@@ -1845,7 +1845,18 @@ pub async fn exercise(e: &Env) {
         json!({"username":"TeamViewer","kind":"ban"}),
     )
     .await;
+    // Someone who isn't in it can't announce a change by leaving.
+    let changes = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM events WHERE topic LIKE '%:costream'")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    let before = changes().await;
+    ok(e, &fan, "POST", &format!("{path}/leave"), Value::Null).await;
+    assert_eq!(changes().await, before);
     ok(e, b, "POST", &format!("{path}/leave"), Value::Null).await;
+    assert!(changes().await > before);
     let review: String = sqlx::query_scalar("SELECT id FROM channel_moderation_log WHERE channel_id='team-1' AND detail->>'squad'=$1 AND action='ban' AND needs_review")
         .bind(&squad).fetch_one(&e.app.db).await.unwrap();
     assert_eq!(

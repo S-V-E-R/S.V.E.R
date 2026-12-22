@@ -389,18 +389,27 @@ async fn answer(
 async fn leave(State(app): State<App>, jar: CookieJar, Path(id): Path<String>) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     let mut tx = app.db.begin().await?;
+    // Checked before the site-wide lock: someone who isn't in it has nothing to leave, and must not
+    // hold up others or announce a change.
+    load(&mut tx, &id).await?;
+    if !roster(&mut tx, &id).await?.contains(&user.id) {
+        return Ok(Json(json!({"left":true})));
+    }
     lock(&mut tx).await?;
     hold(&mut tx, &id).await?;
     let s = load(&mut tx, &id).await?;
     if s.host_id.as_deref() == Some(&user.id) {
         end(&mut tx, &id).await?;
     } else {
-        sqlx::query("DELETE FROM squad_members WHERE squad_id=$1 AND user_id=$2")
+        let left = sqlx::query("DELETE FROM squad_members WHERE squad_id=$1 AND user_id=$2")
             .bind(&id)
             .bind(&user.id)
             .execute(&mut *tx)
-            .await?;
-        announce(&mut tx, &id, &[&user.id]).await?;
+            .await?
+            .rows_affected();
+        if left > 0 {
+            announce(&mut tx, &id, &[&user.id]).await?;
+        }
     }
     tx.commit().await?;
     app.chat.squad_changed(&id);

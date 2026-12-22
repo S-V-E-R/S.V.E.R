@@ -22,13 +22,14 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Preset on-stream effects (the S.V.E.R library). A control can instead play one of the
@@ -58,6 +59,8 @@ const MAX_CONTROLS: usize = 24;
 const MAX_TEXT: usize = 200;
 /// Webhook attempts before giving up (backoff doubles from 10 seconds).
 const MAX_ATTEMPTS: i32 = 8;
+/// The longest one webhook delivery may take, address lookup included.
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Saved boards per channel (**Proposed**).
 const MAX_LIBRARY: i64 = 20;
 /// What every change of the live board shares: a new version, with game-set state and groups
@@ -1434,13 +1437,9 @@ async fn press(
         return Ok(Json(json!({})));
     }
     let text = if control.kind == "text" {
-        let text = input.text.as_deref().map(str::trim).unwrap_or_default();
-        if !(1..=MAX_TEXT).contains(&text.chars().count()) {
-            return Err(Fail::field("text", "Enter 1–200 characters."));
-        }
-        text::filter(text, "text")?;
-        moderation::check_words(&app, &channel, &user, text).await?;
-        Some(text.to_string())
+        let text = text::viewer_line(input.text.as_deref().unwrap_or_default(), "text", MAX_TEXT)?;
+        moderation::check_words(&app, &channel, &user, &text).await?;
+        Some(text)
     } else {
         None
     };
@@ -2060,6 +2059,11 @@ pub fn public(ip: IpAddr) -> bool {
     }
 }
 pub(crate) async fn deliver(app: &App, url: &str, secret: &str, body: &[u8]) -> Result<(), String> {
+    tokio::time::timeout(DELIVERY_TIMEOUT, post_signed(app, url, secret, body))
+        .await
+        .unwrap_or_else(|_| Err("The webhook didn't respond.".into()))
+}
+async fn post_signed(app: &App, url: &str, secret: &str, body: &[u8]) -> Result<(), String> {
     let parsed = webhook_target(app, url).map_err(String::from)?;
     let host = parsed.host_str().ok_or("No host")?.to_string();
     let port = parsed.port_or_known_default().ok_or("No port")?;
@@ -2075,7 +2079,6 @@ pub(crate) async fn deliver(app: &App, url: &str, secret: &str, body: &[u8]) -> 
         return Err("The webhook's host points to a private address.".into());
     }
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .resolve(&host, addr)
         .user_agent("SVER-Webhooks/1")
@@ -2102,43 +2105,89 @@ pub(crate) async fn deliver(app: &App, url: &str, secret: &str, body: &[u8]) -> 
     }
 }
 
+/// One webhook pass over (owner, delivery) rows: an owner's rows go in order, different owners side
+/// by side, and an owner past the time limit waits for the next pass, so a slow endpoint costs the
+/// others seconds at most. A row that fails here is logged and tried again later.
+pub(crate) async fn fan_out<T, F>(rows: Vec<(String, T)>, send: impl Fn(T) -> F)
+where
+    F: Future<Output = Res<()>>,
+{
+    let mut owners: HashMap<String, Vec<T>> = HashMap::new();
+    for (owner, row) in rows {
+        owners.entry(owner).or_default().push(row);
+    }
+    let started = Instant::now();
+    let send = &send;
+    stream::iter(owners.into_values())
+        .for_each_concurrent(32, |rows| async move {
+            for row in rows {
+                if send(row).await.is_err() {
+                    eprintln!("webhooks_event=deliver outcome=retry");
+                }
+                if started.elapsed() >= DELIVERY_TIMEOUT {
+                    break;
+                }
+            }
+        })
+        .await;
+}
+
+type Due = (i64, String, Value, i32);
 /// Sends due webhook deliveries; called every few seconds from its own loop. A failure retries
 /// with doubling backoff, up to MAX_ATTEMPTS.
 pub async fn deliver_due(app: &App) -> Res<()> {
-    let due: Vec<(i64, String, Value, i32)> = sqlx::query_as("SELECT id,channel_id,payload,attempts FROM outbox WHERE delivered_at IS NULL AND available_at<=now() ORDER BY id LIMIT 20")
+    // Every channel's first due row comes before anyone's second, so a backlog can't fill a pass.
+    let due: Vec<Due> = sqlx::query_as("SELECT o.id,o.channel_id,o.payload,o.attempts FROM (SELECT id,row_number() OVER (PARTITION BY channel_id ORDER BY id) n FROM outbox WHERE delivered_at IS NULL AND available_at<=now()) d
+        JOIN outbox o ON o.id=d.id WHERE d.n<=100 ORDER BY d.n,o.id LIMIT 500")
         .fetch_all(&app.db)
         .await?;
-    for (id, channel, payload, attempts) in due {
-        let target: Option<(Option<String>, Option<String>)> =
-            sqlx::query_as("SELECT webhook_url,webhook_secret FROM boards WHERE channel_id=$1")
-                .bind(&channel)
-                .fetch_optional(&app.db)
-                .await?;
-        let Some((Some(url), Some(sealed))) = target else {
-            // The streamer removed the webhook; nothing to send.
-            sqlx::query("DELETE FROM outbox WHERE id=$1")
-                .bind(id)
-                .execute(&app.db)
-                .await?;
-            continue;
-        };
-        let secret = sec::unseal(app, "board-webhook", &sealed)?;
-        let body = serde_json::to_vec(&payload).map_err(|_| Fail::internal())?;
-        match deliver(app, &url, &secret, &body).await {
-            Ok(()) => {
-                sqlx::query("UPDATE outbox SET delivered_at=now(), attempts=attempts+1, error=NULL WHERE id=$1")
-                    .bind(id).execute(&app.db).await?;
-            }
-            Err(error) => {
-                sqlx::query("UPDATE outbox SET attempts=$2, error=$3, available_at=CASE WHEN $2>=$4 THEN 'infinity' ELSE now()+make_interval(secs=>10*power(2,$2-1)) END WHERE id=$1")
-                    .bind(id).bind(attempts + 1).bind(error).bind(MAX_ATTEMPTS)
-                    .execute(&app.db).await?;
-            }
-        }
-    }
-    sqlx::query("DELETE FROM outbox WHERE created_at<now()-interval '7 days' AND (delivered_at IS NOT NULL OR available_at='infinity')")
+    let due = due.into_iter().map(|row| (row.1.clone(), row)).collect();
+    fan_out(due, |row| deliver_one(app, row)).await;
+    sqlx::query("DELETE FROM outbox WHERE created_at<now()-interval '7 days'")
         .execute(&app.db)
         .await?;
+    Ok(())
+}
+async fn deliver_one(app: &App, (id, channel, payload, attempts): Due) -> Res<()> {
+    // Claimed just before sending, so another pass can't send it too; after a crash it's due again.
+    let claimed = sqlx::query("UPDATE outbox SET available_at=now()+interval '30 seconds' WHERE id=$1 AND delivered_at IS NULL AND available_at<=now()")
+        .bind(id)
+        .execute(&app.db)
+        .await?
+        .rows_affected();
+    if claimed == 0 {
+        return Ok(());
+    }
+    let target: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT webhook_url,webhook_secret FROM boards WHERE channel_id=$1")
+            .bind(&channel)
+            .fetch_optional(&app.db)
+            .await?;
+    let Some((Some(url), Some(sealed))) = target else {
+        // The streamer removed the webhook; nothing to send.
+        sqlx::query("DELETE FROM outbox WHERE id=$1")
+            .bind(id)
+            .execute(&app.db)
+            .await?;
+        return Ok(());
+    };
+    let secret = sec::unseal(app, "board-webhook", &sealed)?;
+    let body = serde_json::to_vec(&payload).map_err(|_| Fail::internal())?;
+    match deliver(app, &url, &secret, &body).await {
+        Ok(()) => {
+            sqlx::query(
+                "UPDATE outbox SET delivered_at=now(), attempts=attempts+1, error=NULL WHERE id=$1",
+            )
+            .bind(id)
+            .execute(&app.db)
+            .await?;
+        }
+        Err(error) => {
+            sqlx::query("UPDATE outbox SET attempts=$2, error=$3, available_at=CASE WHEN $2>=$4 THEN 'infinity' ELSE now()+make_interval(secs=>10*power(2,$2-1)) END WHERE id=$1")
+                .bind(id).bind(attempts + 1).bind(error).bind(MAX_ATTEMPTS)
+                .execute(&app.db).await?;
+        }
+    }
     Ok(())
 }
 

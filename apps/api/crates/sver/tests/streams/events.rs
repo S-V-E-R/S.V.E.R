@@ -71,6 +71,19 @@ pub async fn exercise(e: &Env) {
         json!(["channel:streamer:follows:detail"])
     );
 
+    // A call names at most 200 topics, whether or not they exist.
+    let many: Vec<String> = (0..201).map(|n| format!("chat:nobody{n}")).collect();
+    public
+        .send(send(
+            json!({"type":"method","id":9,"method":"subscribe","params":{"topics":many}}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_json(&mut public).await["error"],
+        "Up to 200 topics per call."
+    );
+
     // A follow: the count is public, the follower's name only on the private topic.
     let fan = person(e, "ev-fan", "EvFan", true).await;
     e.watched_all().await;
@@ -470,7 +483,12 @@ pub async fn exercise(e: &Env) {
     let fan2 = person(e, "ev-fan2", "EvFanTwo", true).await;
     e.watched_all().await;
     call(e, "PUT", "/api/follows/Streamer", Some(&fan2), Value::Null).await;
-    sver::events::deliver_hooks(&e.app).await.unwrap();
+    // Two passes at once still send each delivery once.
+    let (one, two) = tokio::join!(
+        sver::events::deliver_hooks(&e.app),
+        sver::events::deliver_hooks(&e.app)
+    );
+    one.and(two).unwrap();
     {
         let fake = e.fake.lock().unwrap();
         let now = chrono::Utc::now().timestamp();
