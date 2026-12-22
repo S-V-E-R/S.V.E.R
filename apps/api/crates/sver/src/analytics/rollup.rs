@@ -39,7 +39,7 @@ macro_rules! raw_days {
             FROM b,broadcasts br,generate_series((greatest(br.started_at,b.lo) AT TIME ZONE 'UTC')::date::timestamp,
                 ((least(coalesce(br.ended_at,now()),b.hi)-interval '1 microsecond') AT TIME ZONE 'UTC')::date::timestamp,interval '1 day') d
             WHERE br.started_at<b.hi AND coalesce(br.ended_at,now())>b.lo AND ($1::text IS NULL OR br.owner_id=$1) GROUP BY 1,2),
-        m AS (SELECT br.owner_id AS channel_id,date_trunc('minute',s.taken_at) AS minute,max(s.counted+s.trusted) AS n
+        m AS (SELECT br.owner_id AS channel_id,date_trunc('minute',s.taken_at) AS minute,max(s.counted) AS n
             FROM b,integrity_snapshots s JOIN broadcasts br ON br.id=s.broadcast_id
             WHERE s.taken_at>=b.lo AND s.taken_at<b.hi AND ($1::text IS NULL OR br.owner_id=$1) GROUP BY 1,2),
         p AS (SELECT channel_id,(minute AT TIME ZONE 'UTC')::date AS day,max(n)::int AS peak,avg(n)::float8 AS avg FROM m GROUP BY 1,2),

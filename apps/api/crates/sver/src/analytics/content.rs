@@ -61,7 +61,7 @@ pub(super) async fn content(
     let broadcasts: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',b.id,'started_at',b.started_at,
           'category',(SELECT name FROM broadcast_categories c WHERE c.broadcast_id=b.id ORDER BY c.started_at LIMIT 1),
           'watch_hours',round((v.s/3600)::numeric,1),'viewers',v.n,
-          'peak_viewers',coalesce((SELECT max(counted+trusted) FROM integrity_snapshots s WHERE s.broadcast_id=b.id),0))
+          'peak_viewers',coalesce((SELECT max(counted) FROM integrity_snapshots s WHERE s.broadcast_id=b.id),0))
         FROM (SELECT broadcast_id,sum(seconds) AS s,count(DISTINCT viewer_key) AS n FROM watch_visits WHERE channel_id=$1 AND counted AND started_at>=$2 GROUP BY 1 ORDER BY 2 DESC LIMIT 10) v
         JOIN broadcasts b ON b.id=v.broadcast_id ORDER BY v.s DESC")
         .bind(&user.id).bind(raw_from).fetch_all(&mut *db).await?;
@@ -86,7 +86,7 @@ pub(super) async fn categories(
         x AS (SELECT s.name,sum(extract(epoch FROM s.e-s.s))::float8/3600 AS hours,sum(m.n)::float8 AS seen,sum(m.c)::float8 AS snaps,
               sum(v.n)::float8 AS arrivals,sum(v.sec)::float8 AS seconds,sum(f.n)::bigint AS follows
             FROM s
-            CROSS JOIN LATERAL (SELECT sum(counted+trusted) AS n,count(*) AS c FROM integrity_snapshots WHERE broadcast_id=s.broadcast_id AND taken_at>=s.s AND taken_at<s.e) m
+            CROSS JOIN LATERAL (SELECT sum(counted) AS n,count(*) AS c FROM integrity_snapshots WHERE broadcast_id=s.broadcast_id AND taken_at>=s.s AND taken_at<s.e) m
             CROSS JOIN LATERAL (SELECT count(*) AS n,sum(seconds) AS sec FROM watch_visits WHERE broadcast_id=s.broadcast_id AND counted AND started_at>=s.s AND started_at<s.e) v
             CROSS JOIN LATERAL (SELECT count(*) AS n FROM follow_gains WHERE channel_id=$1 AND at>=s.s AND at<s.e) f
             GROUP BY s.name)
