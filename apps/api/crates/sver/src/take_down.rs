@@ -622,6 +622,17 @@ async fn decide(
             .bind(id)
             .fetch_all(&mut *tx)
             .await?;
+    // Dismissing puts the content back, so it's not a decision to make about your own. Copies of a
+    // named image count: they come back with it.
+    let self_review = if input.action == "dismiss" {
+        let owners: Vec<String> = sqlx::query_scalar("SELECT owner_id FROM take_down_targets WHERE request_id=$1 UNION SELECT m.owner_id FROM media_objects m JOIN take_down_media t ON (m.key=t.root OR starts_with(m.key,t.root||'/')) WHERE t.request_id=$1 AND m.owner_id IS NOT NULL")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+        safety::self_review(&mut tx, &owners, &actor).await?
+    } else {
+        false
+    };
     if input.action == "remove"
         && roots.is_empty()
         && targets.iter().all(|(kind, _, _)| kind == "profile")
@@ -775,7 +786,7 @@ async fn decide(
         &[],
         &reason,
         json!({"targets": targets.iter().map(|t| json!({"kind": t.0, "id": t.1})).collect::<Vec<_>>(), "media": roots.len(), "minor": minor}),
-        false,
+        self_review,
     )
     .await?;
     if input.action != "dismiss" {

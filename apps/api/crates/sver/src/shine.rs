@@ -289,6 +289,15 @@ async fn review_link(
     let Some(charity) = charity else {
         return Err(Fail::missing());
     };
+    let self_review = if to == "approved" {
+        let owners: Vec<String> = sqlx::query_scalar("SELECT requested_by FROM charity_links WHERE url=$1 AND requested_by IS NOT NULL UNION SELECT owner_id FROM stream_settings WHERE charity_url=$1")
+            .bind(&input.url)
+            .fetch_all(&mut *tx)
+            .await?;
+        safety::self_review(&mut tx, &owners, &staff).await?
+    } else {
+        false
+    };
     if to == "rejected" {
         // A rejected link stops working, including on a stream that's live with it now.
         sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM charity_streams cs WHERE cs.donate_url=$1 AND cs.status='none' AND EXISTS(SELECT 1 FROM broadcasts b WHERE b.id=cs.broadcast_id AND {LIVE})")))
@@ -303,7 +312,7 @@ async fn review_link(
         &[],
         note,
         json!({"charity": charity}),
-        false,
+        self_review,
     )
     .await?;
     let (title, body) = if to == "approved" {
@@ -358,6 +367,8 @@ async fn review(
     let Some((owner, charity, raised)) = row else {
         return Err(Fail::stale());
     };
+    let self_review = to == "verified"
+        && safety::self_review(&mut tx, std::slice::from_ref(&owner), &staff).await?;
     safety::audit(
         &mut tx,
         Some(&staff.id),
@@ -367,7 +378,7 @@ async fn review(
         &[],
         note,
         json!({"owner": owner, "charity": charity, "raised_cents": raised}),
-        false,
+        self_review,
     )
     .await?;
     // The streamer hears the decision; the staff note is in Creator Studio → Shine.

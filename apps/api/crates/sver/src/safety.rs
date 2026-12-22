@@ -1505,6 +1505,30 @@ fn not_self(user_id: &str, actor: &User) -> Res<()> {
     }
     Ok(())
 }
+/// For a decision that favors the people in `owners`. When the staff member is one of them, another
+/// admin with 2FA decides if one can act; otherwise the decision goes ahead, and the returned true
+/// marks its audit row as a self-review. Admins who are owners too don't count as another one, so
+/// a legal deadline always has someone who can meet it.
+pub(crate) async fn self_review(
+    db: &mut PgConnection,
+    owners: &[String],
+    actor: &User,
+) -> Res<bool> {
+    if !owners.contains(&actor.id) {
+        return Ok(false);
+    }
+    let other: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM staff_roles r JOIN users u ON u.id=r.user_id WHERE r.role='admin' AND u.mfa_enabled AND u.deleted_at IS NULL AND u.id<>ALL($1) AND NOT EXISTS(SELECT 1 FROM account_bans b WHERE b.user_id=u.id AND b.status='ACTIVE' AND (b.until IS NULL OR b.until>now())))")
+        .bind(owners)
+        .fetch_one(db)
+        .await?;
+    if other {
+        log("self_action", "denied");
+        return Err(Fail::denied(
+            "This decision is about your own account or content. Another admin must make it.",
+        ));
+    }
+    Ok(true)
+}
 pub(crate) async fn admin_target(db: &mut PgConnection, name: &str) -> Res<String> {
     sqlx::query_scalar("SELECT id FROM users WHERE lower(username)=lower($1)")
         .bind(name)

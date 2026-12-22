@@ -17,6 +17,7 @@ These carry over from [PROFILES.md](PROFILES.md), "Staff roles and the review qu
   - DMs are readable only through a report naming that conversation ([COMMUNITY.md](COMMUNITY.md)).
 - **Tuning values stay out of the web.** Thresholds, weights and caps live in the private tuning config on the server and change through a deploy, not from a page, so a stolen staff session can't quietly change how the platform works.
 - **Nobody acts on their own account**, and moderators and support staff can't act on another staff account. Only an admin can act on staff, and only an admin can act on another admin.
+- **Decisions in your own favor:** dismissing a Take It Down request about your own content, releasing a username to yourself, approving a charity link you use, verifying your own Good Works amount and returning your own hidden Beacon each need another admin with 2FA. When no other admin can act, you may decide it yourself and the audit row is flagged `self_review`, so a legal deadline is never missed. Removing or hiding your own content is always allowed.
 - **The last admin can't be removed:** the role command refuses to revoke the last remaining admin.
 - **Self-review:** when the only staff member available made the original decision, they may decide its appeal with a required note, flagged `self_review` (already in Profiles).
 

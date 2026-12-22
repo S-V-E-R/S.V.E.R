@@ -134,9 +134,13 @@ async fn decide(
         .bind(&id).fetch_optional(&mut *tx).await?;
     let (handle, holder, requester) =
         claim.ok_or_else(|| Fail::conflict("Only a claim past its 30 days can be decided."))?;
+    let mut self_review = false;
     let status = match input.action.as_str() {
         "reject" => "REJECTED",
         "release" => {
+            self_review =
+                crate::safety::self_review(&mut tx, std::slice::from_ref(&requester), &actor)
+                    .await?;
             // Re-check under the lock: still the holder's name and still inactive.
             let holder = holder.ok_or_else(Fail::missing)?;
             let still: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT u.username FROM users u WHERE u.id=$1 AND lower(u.username)=lower($2) AND {INACTIVE} FOR UPDATE")))
@@ -204,7 +208,7 @@ async fn decide(
         &[],
         &reason,
         json!({"handle": handle}),
-        false,
+        self_review,
     )
     .await?;
     tx.commit().await?;

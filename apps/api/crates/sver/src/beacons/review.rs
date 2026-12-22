@@ -120,6 +120,9 @@ async fn staff_hide(
     if matches!(beacon.status.as_str(), "DELETING" | "DELETED") {
         return Err(Fail::missing());
     }
+    // Hiding your own Beacon is fine; returning it is another admin's call when there is one.
+    let owners: Vec<String> = beacon.owner_id.into_iter().collect();
+    let self_review = !input.hidden && crate::safety::self_review(&mut tx, &owners, &actor).await?;
     sqlx::query("UPDATE beacons SET hidden=$2,revision=revision+1 WHERE id=$1")
         .bind(&id)
         .bind(input.hidden)
@@ -138,7 +141,7 @@ async fn staff_hide(
         &[],
         &reason,
         json!({}),
-        false,
+        self_review,
     )
     .await?;
     tx.commit().await?;
