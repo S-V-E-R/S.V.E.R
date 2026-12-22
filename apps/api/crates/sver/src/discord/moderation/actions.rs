@@ -65,23 +65,31 @@ pub(super) async fn member(app: &App, h: &Home, user: &str) -> Result<Option<Val
     }
 }
 /// The restricted role: members keep seeing channels but can't take part until staff review.
-/// Never staff or protected members (nor anyone, while Discord can't say who they are).
-pub(super) async fn restrict(app: &App, h: &Home, user: &str) -> bool {
+/// Never staff or protected members (nor anyone, while Discord can't say who they are). Kept as a
+/// row too: Discord forgets a member's roles when they leave, and `joined` puts this one back.
+pub(super) async fn restrict(app: &App, h: &Home, user: &str) -> Res<()> {
     let Some(role) = home::id(&h.s, "restricted") else {
-        return false;
+        return Ok(());
     };
-    if !matches!(untouchable(app, h, user, None).await, Ok(None)) {
-        return false;
+    if untouchable(app, h, user, None).await?.is_some() {
+        return Ok(());
     }
+    sqlx::query("INSERT INTO discord_members(discord_user,restricted_at) VALUES($1,now()) ON CONFLICT(discord_user) DO UPDATE SET restricted_at=now()")
+        .bind(user).execute(&app.db).await?;
     done(
         app,
         Method::PUT,
         &format!("/guilds/{}/members/{user}/roles/{role}", h.guild),
         None,
     )
-    .await
+    .await;
+    Ok(())
 }
-async fn unrestrict(app: &App, h: &Home, user: &str) {
+async fn unrestrict(app: &App, h: &Home, user: &str) -> Res<()> {
+    sqlx::query("UPDATE discord_members SET restricted_at=NULL WHERE discord_user=$1")
+        .bind(user)
+        .execute(&app.db)
+        .await?;
     if let Some(role) = home::id(&h.s, "restricted") {
         done(
             app,
@@ -91,6 +99,7 @@ async fn unrestrict(app: &App, h: &Home, user: &str) {
         )
         .await;
     }
+    Ok(())
 }
 /// A timeout for `minutes` (at most 28 days), or None to end one.
 async fn timeout(app: &App, h: &Home, user: &str, minutes: Option<i64>) -> bool {
@@ -407,7 +416,7 @@ pub(super) async fn escalate(app: &App, h: &Home, user: &str, strikes: i64) -> R
     let Some(id) = id else {
         return Ok(());
     };
-    restrict(app, h, user).await;
+    restrict(app, h, user).await?;
     let message = log(app, h, json!({
         "embeds": [embed("Escalation: approval needed", 0x9B_59B6, format!(
             "**Member:** <@{user}>\n**Strikes:** {strikes}\n**Recommended:** {action}\n**Length:** {}\n\nThe member is restricted until a moderator approves or dismisses this.",
@@ -448,7 +457,7 @@ async fn approve(app: &App, h: &Home, i: &Interaction, id: i64, length: Option<i
     .await?
     {
         Ok(_) => {
-            unrestrict(app, h, &user).await;
+            unrestrict(app, h, &user).await?;
             Ok(update(
                 json!({"content": format!("**{action}** approved by <@{}> for <@{user}>.", i.user), "components": []}),
             ))
@@ -562,8 +571,26 @@ async fn unlock(app: &App, id: i64, by: Option<&str>) -> Res<Option<usize>> {
     Ok(Some(previous.len()))
 }
 
-/// A member joined: logged; held when a raid lockdown is on, when the joins make a raid, or when
-/// the account is too new (restricted, with approve/kick/ban for staff). True when held.
+/// Restricts a member who just joined and asks staff: approve, kick or ban.
+async fn hold(app: &App, h: &Home, user: &str, title: &str, why: &str) -> Res<()> {
+    restrict(app, h, user).await?;
+    log(
+        app,
+        h,
+        json!({
+        "embeds": [embed(title, 0xFF_A500, format!(
+            "<@{user}> {why}.\n**Action:** restricted until a moderator decides."))],
+        "components": [row(vec![
+            button("Approve", 3, format!("mod:new:approve:{user}")),
+            button("Kick", 2, format!("mod:new:kick:{user}")),
+            button("Ban", 4, format!("mod:new:ban:{user}")),
+        ])]}),
+    )
+    .await;
+    Ok(())
+}
+/// A member joined: logged; held when they left while restricted, when a raid lockdown is on, when
+/// the joins make a raid, or when the account is too new. True when held.
 pub(super) async fn joined(app: &App, h: &Home, d: &Value) -> Res<bool> {
     let Some(user) = d["user"]["id"].as_str() else {
         return Ok(false);
@@ -587,6 +614,12 @@ pub(super) async fn joined(app: &App, h: &Home, d: &Value) -> Res<bool> {
         ),
     )
     .await;
+    let restricted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM discord_members WHERE discord_user=$1 AND restricted_at IS NOT NULL)")
+        .bind(user).fetch_one(&app.db).await?;
+    if restricted {
+        let why = "left while restricted and came back";
+        hold(app, h, user, "Restricted member back", why).await?;
+    }
     let raid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM discord_lockdowns WHERE raid_joins IS NOT NULL AND unlocked_at IS NULL)")
         .fetch_one(&app.db).await?;
     if raid {
@@ -640,19 +673,15 @@ pub(super) async fn joined(app: &App, h: &Home, d: &Value) -> Res<bool> {
             return Ok(true);
         }
     }
+    if restricted {
+        return Ok(true);
+    }
     if let (Some(days), Some(made)) = (home::number(&h.s, "new_account_days"), made)
         && Utc::now() - made < Duration::days(days)
     {
-        restrict(app, h, user).await;
         dm(app, user, json!({"content": "Welcome to the S.V.E.R server! Your account is new, so a moderator will review your access shortly."})).await;
-        log(app, h, json!({
-            "embeds": [embed("New account held", 0xFF_A500, format!(
-                "<@{user}> joined with an account created {}.\n**Action:** restricted until a moderator decides.", ago(made)))],
-            "components": [row(vec![
-                button("Approve", 3, format!("mod:new:approve:{user}")),
-                button("Kick", 2, format!("mod:new:kick:{user}")),
-                button("Ban", 4, format!("mod:new:ban:{user}")),
-            ])]})).await;
+        let why = format!("joined with an account created {}", ago(made));
+        hold(app, h, user, "New account held", &why).await?;
         return Ok(true);
     }
     Ok(false)
@@ -843,7 +872,7 @@ pub(super) async fn component(
                 .bind(number).bind(by).fetch_optional(&app.db).await?;
             match user {
                 Some(user) => {
-                    unrestrict(app, h, &user).await;
+                    unrestrict(app, h, &user).await?;
                     update(
                         json!({"content": format!("Escalation for <@{user}> dismissed by <@{by}>."), "embeds": [], "components": []}),
                     )
@@ -915,7 +944,7 @@ pub(super) async fn component(
                 Ok(None) => return Ok(private("They're no longer in the server.")),
                 Err(()) => return Ok(private("Discord didn't answer. Try again in a minute.")),
             };
-            unrestrict(app, h, target).await;
+            unrestrict(app, h, target).await?;
             // Held members skipped the welcome; it starts now.
             if super::super::community::welcome(app, &joined["user"])
                 .await
