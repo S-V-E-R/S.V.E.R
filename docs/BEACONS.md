@@ -88,7 +88,7 @@ Beacons are short vertical videos that lead people to creators and their live st
 - **Take It Down:** a valid request removes the Beacon, everything it was made from and every copy within 48 hours, and purges the CDN.
 - **Copyright:** claims go through the copyright process in [VODS_CLIPS.md](VODS_CLIPS.md), and repeat infringers lose posting.
 - **18+ streams:** a Beacon from an 18+ stream keeps the 18+ gate and only appears in feeds for viewers who have passed it.
-- **Deleting:** the creator can delete any of their Beacons, and deleting removes every rendition, the thumbnail and the clean copy, and purges the CDN.
+- **Deleting:** the creator can delete any of their Beacons, and deleting removes every rendition, the thumbnail and the clean copy, and purges the CDN. A Beacon named in an open Take It Down request can't be deleted until staff decide it. If its clip or the creator's account is deleted meanwhile, the Beacon stays hidden and goes when the request is decided.
 
 ## Not in this module
 

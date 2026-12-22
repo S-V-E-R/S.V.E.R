@@ -819,6 +819,9 @@ async fn restore_request(app: &App, id: i64) -> Res<()> {
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or(received);
         safety::take_down::restore(&mut tx, &kind, &target, &saved["previous"], held_at).await?;
+        if kind == "beacon" {
+            crate::beacons::delete_left_over(&mut tx, &target).await?;
+        }
     }
     sqlx::query("UPDATE take_down_requests SET resolved_at=now() WHERE id=$1")
         .bind(id)
