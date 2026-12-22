@@ -1341,11 +1341,9 @@ async fn exercise(app: App, mock: Mock) {
         // A valid browser/state cannot turn a rejected provider code into either a session or MFA challenge.
         let mut invalid = Browser::new(router.clone(), 30 + index as u8);
         let url = start_oauth(&mut invalid, p, "login", "", "").await;
-        assert!(
-            finish_oauth(&mut invalid, p, &url, "invalid-authorization-code").await["location"]
-                .to_str()
-                .unwrap()
-                .contains("Provider+authorization+failed")
+        assert_eq!(
+            finish_oauth(&mut invalid, p, &url, "invalid-authorization-code").await["location"],
+            "http://localhost:3000/login?error=failed"
         );
         assert_eq!(
             invalid.call("GET", "/api/auth/me", Value::Null).await.0,
