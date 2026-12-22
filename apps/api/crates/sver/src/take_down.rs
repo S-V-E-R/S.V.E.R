@@ -505,7 +505,7 @@ async fn detail(
     jar: CookieJar,
     Path(number): Path<String>,
 ) -> Res<Json<Value>> {
-    safety::staff(&app, &jar).await?;
+    let actor = safety::staff(&app, &jar).await?;
     let (id, sealed, minor, preservation): (i64, String, bool, String) = sqlx::query_as(
         "SELECT id,details,minor,preservation_reference FROM take_down_requests WHERE number=$1",
     )
@@ -513,6 +513,18 @@ async fn detail(
     .fetch_optional(&app.db)
     .await?
     .ok_or_else(Fail::missing)?;
+    safety::audit(
+        &mut *app.db.acquire().await?,
+        Some(&actor.id),
+        "take_down_opened",
+        "take_down_request",
+        &number,
+        &[],
+        "Opened the request",
+        json!({}),
+        false,
+    )
+    .await?;
     let details: Value = serde_json::from_str(&sec::unseal(&app, "take-down-request", &sealed)?)
         .map_err(|_| Fail::internal())?;
     let mut events: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('at',at,'action',action,'actor',actor_id,'detail',detail) FROM take_down_events WHERE request_id=$1 ORDER BY id DESC LIMIT 200")
