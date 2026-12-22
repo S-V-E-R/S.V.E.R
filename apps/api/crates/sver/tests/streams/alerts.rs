@@ -31,6 +31,10 @@ async fn end(e: &Env, id: &'static str) {
         .await
         .unwrap();
 }
+async fn staff_titles(e: &Env) -> Vec<String> {
+    sqlx::query_scalar("SELECT payload->>'title' FROM staff_push_jobs WHERE subscription_id='al-staff-sub' ORDER BY created_at")
+        .fetch_all(&e.app.db).await.unwrap()
+}
 async fn fan_out(e: &Env) {
     sver::alerts::fan_out(&e.app).await.unwrap();
 }
@@ -294,6 +298,12 @@ pub async fn exercise(e: &Env) {
     .await;
     assert_eq!(phone["expo_devices"], 1);
 
+    // Staff hear about every go-live by staff push and email; a channel's first stream says so.
+    person(e, "al-staff", "AlertStaff", true).await;
+    e.sql("INSERT INTO staff_roles(user_id,role) VALUES('al-staff','admin')")
+        .await;
+    e.sql("INSERT INTO staff_push_subscriptions(id,user_id,subscription) VALUES('al-staff-sub','al-staff','sealed')").await;
+
     // STARTING sends nothing; reaching LIVE fans out once.
     go_live(e, "al-1", "STARTING", "1 hour").await;
     fan_out(e).await;
@@ -353,6 +363,12 @@ pub async fn exercise(e: &Env) {
         "email is on for a follower who never changed settings"
     );
     assert_eq!(count(e, "SELECT count(*) FROM mail_jobs WHERE user_id IN ('al-b','al-d','al-e','al-f','al-g','al-owner')").await, 0);
+    assert_eq!(staff_titles(e).await, vec!["First stream: AlertOwner"]);
+    assert_eq!(
+        count(e, "SELECT count(*) FROM mail_jobs WHERE user_id='al-staff' AND expires_at>now()+interval '20 hours'").await,
+        1,
+        "a first-stream email to staff keeps for a day"
+    );
     // A reconnect keeps the same broadcast, so nothing more is sent.
     e.sql("UPDATE broadcasts SET state='RECONNECTING',reconnect_deadline=now()+interval '60 seconds' WHERE id='al-1'").await;
     e.sql("UPDATE broadcasts SET state='LIVE',reconnect_deadline=NULL WHERE id='al-1'")
@@ -392,6 +408,17 @@ pub async fn exercise(e: &Env) {
         .await,
         1
     );
+    assert_eq!(
+        staff_titles(e).await,
+        vec!["First stream: AlertOwner", "AlertOwner is live"],
+        "staff hear about throttled go-lives too, and only once per broadcast"
+    );
+    assert_eq!(
+        count(e, "SELECT count(*) FROM mail_jobs WHERE user_id='al-staff'").await,
+        2
+    );
+    e.sql("DELETE FROM staff_roles WHERE user_id='al-staff'")
+        .await;
     end(e, "al-2").await;
     e.sql(
         "UPDATE broadcasts SET started_at=started_at-interval '7 hours' WHERE owner_id='al-owner'",

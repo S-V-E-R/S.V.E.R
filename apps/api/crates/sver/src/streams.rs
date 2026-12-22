@@ -204,6 +204,8 @@ fn playback_id(uri: &str) -> Option<String> {
             parts[0].to_string()
         }
     };
+    // A 480p rendition (low_quality.rs) plays under its broadcast's rules.
+    let id = crate::low_quality::base(&id).unwrap_or(&id).to_string();
     (id.len() == 32
         && id
             .bytes()
@@ -518,6 +520,7 @@ pub async fn save(
     settings(&mut tx, &user).await?;
     let body = apply(&mut tx, &user.id, None, &input).await?;
     tx.commit().await?;
+    stream_info_changed(&app, &user.id);
     Ok(Json(body))
 }
 #[derive(Deserialize)]
@@ -548,6 +551,12 @@ async fn save_captions(
     Ok(Json(
         json!({"size": input.size, "x": input.x, "y": input.y}),
     ))
+}
+/// Tells the channel's open watch pages (over chat) to reload the title and category now instead
+/// of at their next poll. Sent after commit, so the reload reads the saved row.
+fn stream_info_changed(app: &App, channel: &str) {
+    app.chat
+        .publish(channel, None, 0, json!({"type":"stream_info"}));
 }
 /// Saves the stream's details for the owner or, with `editor`, one of their channel editors (who
 /// can't turn the Mature label off). Same revision check either way; the edit records who made it.
@@ -701,6 +710,7 @@ async fn editor_save(
     )
     .await?;
     tx.commit().await?;
+    stream_info_changed(&app, &channel);
     Ok(Json(body))
 }
 async fn editors_json(db: &mut PgConnection, channel: &str) -> Result<Value> {
@@ -1025,6 +1035,16 @@ pub async fn hook(
         || input.param.len() > 1024
     {
         return Err(Error::denied("Invalid media callback."));
+    }
+    // A 480p rendition (low_quality.rs) is the API's own encode: accepted only with the key the
+    // running encode was given, and it never starts or ends a broadcast.
+    if crate::low_quality::base(&input.stream).is_some() {
+        return if action == "unpublish" || crate::low_quality::accepts(&input.stream, &input.param)
+        {
+            Ok(Json(json!({"code":0})))
+        } else {
+            Err(Error::denied("Invalid publishing credential."))
+        };
     }
     if action == "publish" {
         let instance = srs_get(&app, "/api/v1/versions").await?;
@@ -1503,5 +1523,24 @@ mod tests {
             clean_tags(&list(&["r3tard"])).is_err(),
             "digit substitutions"
         );
+    }
+    #[test]
+    fn renditions_play_under_their_broadcast() {
+        let id = "0123456789abcdef0123456789abcdef";
+        for uri in [
+            format!("/rebuild/{id}.m3u8"),
+            format!("/rebuild/{id}_480.m3u8"),
+            format!("/rebuild/{id}_480-1765500000000-42.ts"),
+            format!("/rebuild/whep/?app=rebuild&stream={id}_480"),
+        ] {
+            assert_eq!(playback_id(&uri).as_deref(), Some(id), "{uri}");
+        }
+        for uri in [
+            format!("/rebuild/{id}_720.m3u8"),
+            format!("/rebuild/{id}_480_480.m3u8"),
+            "/rebuild/_480.m3u8".to_string(),
+        ] {
+            assert_eq!(playback_id(&uri), None, "{uri}");
+        }
     }
 }

@@ -7,13 +7,15 @@ use super::*;
 pub struct Fake {
     password: String,
     down: bool,
+    /// Extra bytes in the DID document and in a new session's answer.
+    padding: (usize, usize),
     sessions: usize,
     posts: Vec<Value>,
 }
 type Shared = Arc<Mutex<Fake>>;
 
 fn fake(state: Shared, address: SocketAddr) -> Router {
-    let (a, b) = (state.clone(), state);
+    let (a, b, c) = (state.clone(), state.clone(), state);
     Router::new()
         .route(
             "/xrpc/com.atproto.identity.resolveHandle",
@@ -28,7 +30,8 @@ fn fake(state: Shared, address: SocketAddr) -> Router {
         .route(
             "/did:plc:streamer",
             get(move || async move {
-                Json(json!({"id": "did:plc:streamer", "service": [
+                let padding = "x".repeat(c.lock().unwrap().padding.0);
+                Json(json!({"id": "did:plc:streamer", "padding": padding, "service": [
                     {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": format!("http://{address}/")}
                 ]}))
             }),
@@ -39,7 +42,7 @@ fn fake(state: Shared, address: SocketAddr) -> Router {
                 let mut s = a.lock().unwrap();
                 s.sessions += 1;
                 if body["identifier"] == "did:plc:streamer" && body["password"] == s.password.as_str() {
-                    (StatusCode::OK, Json(json!({"did": "did:plc:streamer", "handle": "streamer.test", "accessJwt": "access-1", "refreshJwt": "refresh-1"})))
+                    (StatusCode::OK, Json(json!({"did": "did:plc:streamer", "handle": "streamer.test", "accessJwt": "access-1", "refreshJwt": "refresh-1", "padding": "x".repeat(s.padding.1)})))
                 } else {
                     (StatusCode::UNAUTHORIZED, Json(json!({"error": "AuthenticationRequired"})))
                 }
@@ -114,6 +117,23 @@ pub async fn exercise(e: &Env) {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(answer["field"], field, "{body} {answer}");
     }
+    // The account picks the server that answers, so an oversized answer links nothing.
+    for padding in [(100_000, 0), (0, 100_000)] {
+        state.lock().unwrap().padding = padding;
+        let (status, answer) = e
+            .request(
+                "PUT",
+                "/api/me/bluesky",
+                json!({"handle": "streamer.test", "app_password": "abcd-efgh-ijkl-mnop"}),
+                true,
+                true,
+                false,
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{padding:?} {answer}");
+    }
+    state.lock().unwrap().padding = (0, 0);
+    e.sql("DELETE FROM rate_limits").await;
     // Linked, sealed, and off until the streamer turns it on.
     let linked = e
         .call(

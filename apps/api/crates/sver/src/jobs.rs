@@ -94,6 +94,9 @@ pub async fn tick(app: &App) -> Result<()> {
     if crate::adnet::tick(app).await.is_err() {
         eprintln!("adnet_event=maintenance outcome=retry");
     }
+    if crate::app_store::tick(app).await.is_err() {
+        eprintln!("store_event=maintenance outcome=retry");
+    }
     if crate::adserve::tick(app).await.is_err() {
         eprintln!("adserve_event=maintenance outcome=retry");
     }
@@ -121,6 +124,9 @@ pub async fn tick(app: &App) -> Result<()> {
         .execute(&app.db)
         .await;
     let _ = sqlx::query("DELETE FROM oauth_codes WHERE expires_at<now()")
+        .execute(&app.db)
+        .await;
+    let _ = sqlx::query("DELETE FROM oauth_app_codes WHERE expires_at<now()")
         .execute(&app.db)
         .await;
     if crate::events::prune(app).await.is_err() {

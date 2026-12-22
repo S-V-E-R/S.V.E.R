@@ -61,6 +61,10 @@ pub async fn hook(
     if input.vhost != streaming.vhost {
         return Err(Fail::denied("Invalid segment callback."));
     }
+    // A 480p rendition (low_quality.rs) is never recorded: the source stream is.
+    if crate::low_quality::base(&input.stream).is_some() {
+        return Ok(Json(json!({"code":0})));
+    }
     let path = segment_path(&input, &streaming.app)?;
     let context = crate::streams::recording_context(
         &mut *app.db.acquire().await?,

@@ -341,17 +341,20 @@ async fn subscribe(
     match input.pay.as_str() {
         "valor" => {
             let id = request_id(&input.id)?;
+            let reference = format!("valor-sub:{id}");
             if spend(
                 &mut tx,
                 &user.id,
                 &pool,
                 price(tier),
                 "valor_sub",
-                &format!("valor-sub:{id}"),
+                &reference,
             )
             .await?
             {
                 grant(&mut tx, &channel, &user.id, tier, false).await?;
+                let watched = crate::factions::watching(&mut tx, &pool, &user.id).await?;
+                crate::factions::support(&app, &mut tx, &watched, &user.id, &reference).await?;
             }
             tx.commit().await?;
             Ok(Json(json!({"subscribed": true})))
@@ -403,6 +406,8 @@ async fn subscribe(
                 .await?;
             }
             support::card_gate(&mut tx, &user.id, cents, input.guardian_consent).await?;
+            // Faction influence counts a viewer watching as Checkout opens (docs/FACTIONS.md).
+            let watched = crate::factions::watching(&mut tx, &pool, &user.id).await?;
             let origin = &app.config.origin;
             // Keep a gifted subscription (docs/CHANNEL_ADDITIONS.md): a gifted or Valor month that
             // is still running becomes a free trial, so the first card charge is when it ends.
@@ -452,6 +457,12 @@ async fn subscribe(
             if pool.len() > 1 {
                 form.push(("subscription_data[metadata][sver_pool]", pool.join(",")));
             }
+            if !watched.is_empty() {
+                form.push((
+                    "subscription_data[metadata][sver_watched]",
+                    watched.join(","),
+                ));
+            }
             let url = start_checkout(
                 &app,
                 &mut tx,
@@ -470,10 +481,24 @@ async fn subscribe(
 }
 
 /// The viewer's auto-renewing Stripe subscription in a channel.
-async fn renewing(app: &App, channel: &str, user: &str) -> Res<(String, i16)> {
+async fn renewing(db: impl sqlx::PgExecutor<'_>, channel: &str, user: &str) -> Res<(String, i16)> {
     sqlx::query_as("SELECT stripe_subscription,tier FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND stripe_subscription IS NOT NULL AND paid_through>now()")
-        .bind(channel).bind(user).fetch_optional(&app.db).await?
+        .bind(channel).bind(user).fetch_optional(db).await?
         .ok_or_else(|| Fail::conflict("You don't have an auto-renewing subscription here."))
+}
+
+/// Counts an upgrade once toward the under-18 cap (`support::month_cents`).
+async fn upgraded(
+    db: &mut PgConnection,
+    subscription: &str,
+    user: &str,
+    tier: i16,
+    cents: i64,
+) -> Res<()> {
+    sqlx::query("INSERT INTO checkout_sessions(id,user_id,kind,amount_cents,detail,status) VALUES($1,$2,'sub',$3,$4,'paid') ON CONFLICT(id) DO NOTHING")
+        .bind(format!("sub-upgrade:{subscription}:{tier}")).bind(user).bind(cents as i32).bind(json!({"tier": tier, "upgrade": true}))
+        .execute(db).await?;
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -490,13 +515,31 @@ async fn upgrade(
 ) -> Res<Json<Value>> {
     let (user, channel, _) = payer(&app, &jar, &name).await?;
     let tier = tier(input.tier)?;
-    let (subscription, current) = renewing(&app, &channel, &user.id).await?;
+    // Each try holds a database connection while Stripe answers.
+    sec::reserve(&app, vec![format!("sub-upgrade:{}", user.id)], 10, 3600).await?;
+    let mut tx = app.db.begin().await?;
+    ledger::lock(&mut tx, &format!("checkout:{}", user.id)).await?;
+    let (subscription, current) = renewing(&mut *tx, &channel, &user.id).await?;
     if tier <= current {
         return Err(Fail::field(
             "tier",
             "Choose a higher tier. To move down, cancel and subscribe again when this month ends.",
         ));
     }
+    // The new tier is set first, so a renewal still due this month counts at its new price toward
+    // the under-18 cap. A refusal, or a charge Stripe declines, rolls all of this back.
+    sqlx::query(
+        "UPDATE channel_subs SET tier=$3,updated_at=now() WHERE channel_id=$1 AND user_id=$2",
+    )
+    .bind(&channel)
+    .bind(&user.id)
+    .bind(tier)
+    .execute(&mut *tx)
+    .await?;
+    // The prorated charge is at most the difference for a full month.
+    let cents = price(tier) - price(current);
+    support::card_gate(&mut tx, &user.id, cents, false).await?;
+    upgraded(&mut tx, &subscription, &user.id, tier, cents).await?;
     let sub = stripe::get(
         &app.http,
         &app.config.stripe,
@@ -526,14 +569,7 @@ async fn upgrade(
         Some(&format!("sver-upgrade-{subscription}-{tier}")),
     )
     .await?;
-    sqlx::query(
-        "UPDATE channel_subs SET tier=$3,updated_at=now() WHERE channel_id=$1 AND user_id=$2",
-    )
-    .bind(&channel)
-    .bind(&user.id)
-    .bind(tier)
-    .execute(&app.db)
-    .await?;
+    tx.commit().await?;
     Ok(Json(json!({"tier": tier})))
 }
 
@@ -553,7 +589,7 @@ async fn cancel(
             .fetch_optional(&app.db)
             .await?
             .ok_or_else(Fail::channel_missing)?;
-    let (subscription, _) = renewing(&app, &channel, &user.id).await?;
+    let (subscription, _) = renewing(&app.db, &channel, &user.id).await?;
     stripe::post(
         &app.http,
         &app.config.stripe,
@@ -653,19 +689,22 @@ async fn gift(
     match input.pay.as_str() {
         "valor" => {
             let id = request_id(&input.id)?;
+            let reference = format!("valor-gift:{id}");
             if spend(
                 &mut tx,
                 &user.id,
                 &pool,
                 count * price(tier),
                 "valor_gift",
-                &format!("valor-gift:{id}"),
+                &reference,
             )
             .await?
             {
                 for recipient in &recipients {
                     grant(&mut tx, &channel, recipient, tier, true).await?;
                 }
+                let watched = crate::factions::watching(&mut tx, &pool, &user.id).await?;
+                crate::factions::support(&app, &mut tx, &watched, &user.id, &reference).await?;
             }
             tx.commit().await?;
             Ok(Json(json!({"gifted": count})))
@@ -674,6 +713,8 @@ async fn gift(
             let cents = count * price(tier);
             support::card_gate(&mut tx, &user.id, cents, input.guardian_consent).await?;
             let shares = card_shares(&mut tx, &pool, cents).await?;
+            // Faction influence counts a viewer watching as Checkout opens (docs/FACTIONS.md).
+            let watched = crate::factions::watching(&mut tx, &pool, &user.id).await?;
             let origin = &app.config.origin;
             let what = if count == 1 {
                 "1 gift subscription".to_string()
@@ -700,7 +741,7 @@ async fn gift(
                     ("success_url", format!("{origin}/{username}?gifted=1")),
                     ("cancel_url", format!("{origin}/{username}")),
                 ],
-                json!({"channel": channel, "tier": tier, "recipients": recipients,
+                json!({"channel": channel, "tier": tier, "recipients": recipients, "watched": watched,
                     "shares": shares_json(&shares), "share_tenths": shares.iter().map(|s| s.1).sum::<i64>()}),
             )
             .await?;
@@ -782,6 +823,13 @@ pub(crate) async fn invoice_paid(app: &App, tx: &mut PgConnection, invoice: &Val
     if inserted == 0 {
         return Ok(());
     }
+    // An upgrade whose answer from Stripe never arrived still counts toward the under-18 cap.
+    if reason == "subscription_update"
+        && cents > 0
+        && let Some(subscription) = details["subscription"].as_str()
+    {
+        upgraded(tx, subscription, user, tier, cents).await?;
+    }
     // A $0 invoice (a kept gifted month's trial) adds no month: the gift already counted it.
     let month =
         i32::from(matches!(reason, "subscription_create" | "subscription_cycle") && cents > 0);
@@ -815,6 +863,20 @@ pub(crate) async fn invoice_paid(app: &App, tx: &mut PgConnection, invoice: &Val
             |amount| amount,
         )
         .await?;
+        // Faction influence counts a subscriber watching as they paid: a new subscription when its
+        // Checkout opened, a renewal or upgrade when Stripe charges (docs/FACTIONS.md "Influence").
+        let watched = if reason == "subscription_create" {
+            meta["sver_watched"]
+                .as_str()
+                .unwrap_or_default()
+                .split(',')
+                .filter(|b| !b.is_empty())
+                .map(str::to_owned)
+                .collect()
+        } else {
+            crate::factions::watching(tx, &pooled, user).await?
+        };
+        crate::factions::support(app, tx, &watched, user, &format!("invoice:{id}")).await?;
     }
     Ok(())
 }

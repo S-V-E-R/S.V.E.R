@@ -66,10 +66,23 @@ pub async fn exercise(e: &Env) {
     live(e, "mg-b-out", "mg-out", "art", 20).await;
     live(e, "mg-b-case", "mg-case", "valorant", 20).await;
     live(e, "mg-b-new", "mg-new", "art", 0).await;
-    // Ineligible: opted out, an open integrity case, or live for less than 60 seconds.
+    // Ineligible: opted out, payouts held by staff, or live for less than 60 seconds.
     e.sql("INSERT INTO magnet_settings(user_id,opt_out) VALUES('mg-out',true)")
         .await;
     e.sql("INSERT INTO integrity_cases(id,broadcast_id,owner_id,evidence) VALUES('mg-ic','mg-b-case','mg-case','{}')").await;
+    // Anyone can send bots at a channel, so a case staff haven't acted on changes nothing.
+    let t = &e.app.config.magnet;
+    let eligible = async || {
+        let mut db = e.app.db.acquire().await.unwrap();
+        sver::magnet::candidates(&mut db, "fps_battle_royale", t)
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(eligible().await, 1, "an open case alone never counts");
+    e.sql("UPDATE integrity_cases SET hold_payouts=true WHERE id='mg-ic'")
+        .await;
+    assert_eq!(eligible().await, 0);
     // A big audience on one stream must not matter.
     for n in 0..30 {
         sqlx::query("INSERT INTO playback_leases(broadcast_id,viewer_key,expires_at,level) VALUES('mg-b-big',$1,now()+interval '30 seconds','counted')")

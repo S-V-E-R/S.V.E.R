@@ -561,7 +561,7 @@ async fn socket(
         return Err(Fail::denied("Invalid request origin."));
     }
     let me = profiles::signed_in(&app, &jar).await?;
-    let ip = crate::chat::network(sec::client_ip(&app, peer, &headers));
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     sec::reserve(&app, vec![format!("dm-connect:{ip}")], 30, 60).await?;
     let slot = app.dms.open(ip)?;
     Ok(upgrade

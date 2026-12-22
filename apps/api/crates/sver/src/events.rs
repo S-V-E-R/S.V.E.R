@@ -297,9 +297,24 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let mut open = CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(n) = open.get_mut(&self.0) {
-            *n = n.saturating_sub(1);
+            *n -= 1;
+            if *n == 0 {
+                open.remove(&self.0);
+            }
         }
     }
+}
+fn slot(key: String) -> Res<Slot> {
+    let mut open = CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let n = open.entry(key.clone()).or_default();
+    if *n >= MAX_CONNECTIONS {
+        return Err(Fail::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Up to 10 connections per app and person (per address without a token).",
+        ));
+    }
+    *n += 1;
+    Ok(Slot(key))
 }
 
 #[derive(Deserialize)]
@@ -320,30 +335,21 @@ async fn socket(
     let user =
         crate::devapps::identify(&app, &input.client_id, input.access_token.as_deref()).await?;
     // Per app and person; without a token, per app and address (the client ID is public, so one
-    // visitor mustn't be able to hold every anonymous slot of an app).
-    let key = match &user {
-        Some((id, _)) => format!("{}:{id}", input.client_id),
-        None => format!(
-            "{}:-:{}",
-            input.client_id,
-            crate::security::client_ip(&app, peer, &headers)
-        ),
-    };
-    {
-        let mut open = CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
-        let n = open.entry(key.clone()).or_default();
-        if *n >= MAX_CONNECTIONS {
-            return Err(Fail::new(
-                axum::http::StatusCode::TOO_MANY_REQUESTS,
-                "Up to 10 connections per app and person (per address without a token).",
-            ));
+    // visitor mustn't be able to hold every anonymous slot of an app). Client IDs are free, so an
+    // address also has the chat sockets' limits across every app; people behind one app's server
+    // share its address, so sockets with a token don't.
+    let slots = match &user {
+        Some((id, _)) => (slot(format!("{}:{id}", input.client_id))?, None),
+        None => {
+            let ip = sec::network(sec::client_ip(&app, peer, &headers));
+            sec::reserve(&app, vec![format!("events-connect:{ip}")], 30, 60).await?;
+            let address = app.chat.open(ip)?;
+            (slot(format!("{}:-:{ip}", input.client_id))?, Some(address))
         }
-        *n += 1;
-    }
-    let slot = Slot(key);
+    };
     Ok(upgrade
         .max_message_size(16 * 1024)
-        .on_upgrade(move |ws| session(app, input.client_id, user, slot, ws)))
+        .on_upgrade(move |ws| session(app, input.client_id, user, slots, ws)))
 }
 /// Whether a subscribed topic needs the person's token (a private channel topic).
 fn private(topic: &str) -> bool {
@@ -357,7 +363,13 @@ async fn reply(ws: &mut WebSocket, value: Value) -> bool {
         .await
         .is_ok()
 }
-async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mut ws: WebSocket) {
+async fn session(
+    app: App,
+    client: String,
+    user: Option<Person>,
+    _slots: (Slot, Option<crate::chat::SocketSlot>),
+    mut ws: WebSocket,
+) {
     // Chat topics come and go, so this socket reads every event and keeps its own.
     let mut events = app.chat.subscribe();
     // The person's own DM room, only while they follow their whispers topic.
@@ -374,6 +386,9 @@ async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mu
     // the hub (or batch the chat recheck by channel) if many sockets connect.
     let mut poll = tokio::time::interval(std::time::Duration::from_secs(5));
     poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    // As in chat: a connection that died without closing gives its slots back.
+    let mut alive = std::time::Instant::now();
+    let mut ping = crate::chat::pings();
     // At most 10 method calls a second, as on the integration gateway.
     let (mut window, mut calls) = (std::time::Instant::now(), 0u32);
     loop {
@@ -417,6 +432,9 @@ async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mu
                     own.notifications = Some((user.clone(), topic.clone(), at));
                     if !reply(&mut ws, json!({"type": "event", "topic": topic, "data": data, "at": at})).await { return; }
                 }
+            }
+            _ = ping.tick() => {
+                if alive.elapsed() > crate::chat::SILENT || ws.send(Message::Ping(Default::default())).await.is_err() { return; }
             }
             incoming = events.recv() => match incoming {
                 Ok(e) if e.channel == HUB => {
@@ -466,6 +484,7 @@ async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mu
             },
             incoming = ws.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => {
+                    alive = std::time::Instant::now();
                     if window.elapsed() >= std::time::Duration::from_secs(1) {
                         (window, calls) = (std::time::Instant::now(), 0);
                     }
@@ -496,7 +515,7 @@ async fn session(app: App, client: String, user: Option<Person>, _slot: Slot, mu
                     }
                 }
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
-                _ => {}
+                Some(Ok(_)) => alive = std::time::Instant::now(),
             },
         }
     }
@@ -862,4 +881,18 @@ pub fn routes() -> Router<App> {
         .route("/api/events", get(socket))
         .route("/api/hooks", get(list_hooks).post(create_hook))
         .route("/api/hooks/{id}", delete(delete_hook))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_closed_connection_frees_its_slot_and_its_entry() {
+        let key = || "sv_test:-:192.0.2.1".to_string();
+        let held: Vec<_> = (0..super::MAX_CONNECTIONS)
+            .map(|_| super::slot(key()).ok().unwrap())
+            .collect();
+        assert!(super::slot(key()).is_err());
+        drop(held);
+        assert!(!super::CONNECTIONS.lock().unwrap().contains_key(&key()));
+    }
 }

@@ -85,7 +85,7 @@ The page only reads. Every action happens on its own page.
 
 **Integrity**
 
-- **Viewbot cases** (`/admin/integrity`): flagged broadcasts with their count history and signals, and actions that can be appealed ([LIVE_STREAMS.md](LIVE_STREAMS.md)). A streamer with an open case isn't promoted to a higher tier ([SUPPORT.md](SUPPORT.md)). Staff can hold a streamer's payouts on an open or actioned case and lift the hold later, each with a note and audited; while held, payday and Early Pay skip them.
+- **Viewbot cases** (`/admin/integrity`): flagged broadcasts with their count history and signals, and actions that can be appealed ([LIVE_STREAMS.md](LIVE_STREAMS.md)). A streamer with an open case isn't promoted to a higher tier ([SUPPORT.md](SUPPORT.md)). Staff can hold a streamer's payouts on an open or actioned case and lift the hold later, each with a note and audited; while held, payday and Early Pay skip them, and MAGNet doesn't feature them ([MAGNET.md](MAGNET.md)).
 
 **Content**
 
@@ -118,7 +118,7 @@ The page only reads. Every action happens on its own page.
 **Operations**
 
 - **Emergency switches** (`/admin/switches`): instant on and off for the risky features, to use during an incident.
-  - The switches: sign-ups, going live, restreaming, Linked chat (per platform), clipping, Beacon uploads, DMs, purchases and payouts.
+  - The switches: sign-ups, going live, the 480p option, restreaming, Linked chat (per platform), clipping, Beacon uploads, DMs, purchases and payouts.
   - Turning one off shows a short message where the feature would be. It doesn't break pages.
   - Every flip is audited, and it can't reach any setting other than on and off.
   - *As built (October 10, 2026; `switches.rs`, migration 0077):* `/admin/switches` holds the switches and the banner. Sign-ups (every new account, email or OAuth), going live (the publish hook; running broadcasts continue), restreaming (relays stop within a pass), Linked chat per platform (outside messages dropped, replies refused), clipping (viewer clips), Beacon uploads, DMs (sending), purchases (Valor packs, subscriptions, upgrades, gifts) and payouts (Early Pay refused; payday waits until they're back on). A refusal reads "Paused right now: {feature}. Please try again soon." `GET /api/site` lists paused features and the banner for every page.

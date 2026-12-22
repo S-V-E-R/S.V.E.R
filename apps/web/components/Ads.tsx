@@ -76,6 +76,7 @@ export function AdFrame({ ad, className = "", muted = true, onEnd }: { ad: Serve
       {ad.kind === "video" && <button type="button" className="small quiet ad-pause" onClick={playPause}>{paused ? "Play" : "Pause"}<span className="sr-only"> ad</span></button>}
     </span>
     {ad.kind === "video"
+      // eslint-disable-next-line jsx-a11y/media-has-caption -- video ads have no caption files yet
       ? <video ref={media} src={ad.src} poster={ad.poster} autoPlay playsInline muted={muted} onEnded={onEnd} onPlay={() => setPaused(false)} onPause={() => setPaused(true)} aria-label={ad.title} />
       : <img src={ad.src} alt={ad.title} />}
     <a className="button small ad-link" href={ad.click} target="_blank" rel="sponsored noopener">{ad.title}</a>

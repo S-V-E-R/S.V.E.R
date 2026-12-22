@@ -163,6 +163,44 @@ pub async fn enqueue(db: &mut PgConnection, user: &str) -> Res<Vec<String>> {
     Ok(sqlx::query_scalar("INSERT INTO staff_push_jobs(id,subscription_id) SELECT $1||id,id FROM staff_push_subscriptions WHERE user_id=$2 RETURNING id")
         .bind(new_id()).bind(user).fetch_all(db).await?)
 }
+/// Staff hear about every go-live, by staff push on each browser they enabled and by email, and a
+/// channel's first stream says so. Called once per broadcast, when it first reaches LIVE.
+pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner: &str) -> Res<()> {
+    // sent/throttled: an earlier broadcast that reached LIVE.
+    let channel: Option<(String, String, bool)> = sqlx::query_as("SELECT c.username,c.display_name,NOT EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=c.id AND p.id<>$1 AND p.alert_state IN ('sent','throttled')) FROM channel_users c WHERE c.id=$2")
+        .bind(broadcast).bind(owner).fetch_optional(&mut *db).await?;
+    let Some((username, display_name, first)) = channel else {
+        return Ok(());
+    };
+    let (title, body) = if first {
+        (
+            format!("First stream: {display_name}"),
+            format!("{display_name} (@{username}) just went live on S.V.E.R for the first time."),
+        )
+    } else {
+        (
+            format!("{display_name} is live"),
+            format!("{display_name} (@{username}) just went live on S.V.E.R."),
+        )
+    };
+    let url = format!("/{username}/live");
+    let payload = json!({"title": title, "body": body, "url": url});
+    let staff: Vec<(String, String)> = sqlx::query_as("SELECT s.user_id,u.email FROM staff_roles s JOIN users u ON u.id=s.user_id WHERE s.role='admin' AND u.deleted_at IS NULL AND s.user_id<>$1")
+        .bind(owner).fetch_all(&mut *db).await?;
+    for (user, email) in staff {
+        sqlx::query("INSERT INTO staff_push_jobs(id,subscription_id,payload) SELECT $1||id,id,$3 FROM staff_push_subscriptions WHERE user_id=$2")
+            .bind(new_id()).bind(&user).bind(&payload).execute(&mut *db).await?;
+        let text = format!(
+            "{body}\n\nWatch: {}{url}\n\nYou get this email because you're S.V.E.R staff.",
+            app.config.origin
+        );
+        let mail = json!({"to": [email], "subject": title, "text": text});
+        // A first stream is worth reading later; any other go-live is stale after two hours.
+        sqlx::query("INSERT INTO mail_jobs(id,user_id,payload,expires_at) VALUES($1,$2,$3,now()+CASE WHEN $4 THEN interval '1 day' ELSE interval '2 hours' END)")
+            .bind(new_id()).bind(&user).bind(sec::seal(app, "mail", &mail.to_string())?).bind(first).execute(&mut *db).await?;
+    }
+    Ok(())
+}
 pub async fn tick(app: &App) -> Res<()> {
     let mut tx = app.db.begin().await?;
     let expired: Vec<String> = sqlx::query_scalar("DELETE FROM staff_push_jobs j WHERE j.delivered_at IS NULL AND (j.created_at<=now()-interval '2 days' OR NOT EXISTS(SELECT 1 FROM staff_push_subscriptions s JOIN staff_roles r ON r.user_id=s.user_id AND r.role='admin' JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL WHERE s.id=j.subscription_id)) RETURNING j.id")
@@ -176,15 +214,17 @@ pub async fn tick(app: &App) -> Res<()> {
     };
     for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let row:Option<(String,String,String,i32)> = sqlx::query_as("SELECT j.id,s.id,s.subscription,j.attempts FROM staff_push_jobs j JOIN staff_push_subscriptions s ON s.id=j.subscription_id JOIN staff_roles r ON r.user_id=s.user_id AND r.role='admin' WHERE j.delivered_at IS NULL AND j.available_at<=now() AND j.created_at>now()-interval '2 days' ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")
+        let row:Option<(String,String,String,i32,Option<Value>)> = sqlx::query_as("SELECT j.id,s.id,s.subscription,j.attempts,j.payload FROM staff_push_jobs j JOIN staff_push_subscriptions s ON s.id=j.subscription_id JOIN staff_roles r ON r.user_id=s.user_id AND r.role='admin' WHERE j.delivered_at IS NULL AND j.available_at<=now() AND j.created_at>now()-interval '2 days' ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")
             .fetch_optional(&mut *tx).await?;
-        let Some((id, subscription, encrypted, attempts)) = row else {
+        let Some((id, subscription, encrypted, attempts, stored)) = row else {
             break;
         };
         let input: Subscription =
             serde_json::from_str(&sec::unseal(app, "staff-push", &encrypted)?)
                 .map_err(|_| Fail::internal())?;
-        let payload = json!({"id":id,"tag":format!("sver-staff-{id}"),"title":"S.V.E.R staff alert","body":"Check urgent removal requests in the staff console.","url":"/admin/take-it-down"});
+        let mut payload = stored.unwrap_or_else(|| json!({"title":"S.V.E.R staff alert","body":"Check urgent removal requests in the staff console.","url":"/admin/take-it-down"}));
+        payload["id"] = json!(id);
+        payload["tag"] = json!(format!("sver-staff-{id}"));
         match send(app, &key, &input, &id, &payload).await? {
             Sent::Accepted => {
                 crate::take_down::notice_result(&mut tx, &id, "accepted", true).await?;

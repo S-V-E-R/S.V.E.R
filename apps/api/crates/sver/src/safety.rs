@@ -72,6 +72,7 @@ const TARGETS: &[&str] = &[
     "wall_tile",
     "outside_message",
     "light",
+    "store_product",
 ];
 pub const STANDING_MAIL: &str =
     "There's an update to your account standing. See sver.tv/settings/standing.";
@@ -210,6 +211,7 @@ async fn target(
         "beacon" => crate::beacons::review::target(db, id).await?,
         "wall_tile" => crate::seats::report_target(db, id).await?,
         "light" => crate::lights::report_target(db, id, reporter).await?,
+        "store_product" => crate::store::report_target(db, id, reporter).await?,
         "beacon_comment" => crate::beacons::comment_target(db, id, reporter).await?,
         "guild" | "guild_emblem" => crate::guilds::target(db,id,reporter,kind=="guild_emblem").await?,
         "faction_post" => crate::factions::target(db,id,reporter).await?,
@@ -985,6 +987,9 @@ async fn remove_content(db: &mut PgConnection, kind: &str, id: &str) -> Res<Valu
     if kind == "light" {
         return crate::lights::remove(db, id).await;
     }
+    if kind == "store_product" {
+        return crate::store::remove_listing(db, id).await;
+    }
     if kind == "dm_message" {
         let visible = crate::dms::remove(db, id).await?;
         let previous = if visible { "VISIBLE" } else { "REMOVED" };
@@ -1080,6 +1085,7 @@ async fn owner_of(db: &mut PgConnection, kind: &str, id: &str) -> Res<String> {
                 .await?
         }
         "light" => crate::lights::owner(db, id).await?,
+        "store_product" => crate::store::owner(db, id).await?,
         "dm_message" => {
             sqlx::query_scalar("SELECT sender_id FROM dm_messages WHERE id=$1")
                 .bind(id)
@@ -1157,6 +1163,7 @@ async fn current_content(
         "guild" | "guild_emblem" => crate::guilds::snapshot(db, id).await?,
         "emote" => crate::emotes::current(db, id).await?,
         "light" => crate::lights::current(db, id).await?,
+        "store_product" => crate::store::current(db, id).await?,
         // Never decrypted here: staff open the sealed excerpt through /api/admin/dm-reports.
         "dm_message" => sqlx::query_scalar("SELECT jsonb_build_object('sealed',true,'deleted',deleted_at IS NOT NULL) FROM dm_messages WHERE id=$1").bind(id).fetch_optional(&mut *db).await?.unwrap_or(Value::Null),
         "profile" => match profile_snapshot(db, id, field).await {
@@ -1771,6 +1778,10 @@ pub async fn decide(
                 }
                 "light" => {
                     crate::lights::restore(&mut tx, item_id, previous).await?;
+                    continue;
+                }
+                "store_product" => {
+                    crate::store::restore(&mut tx, item_id, previous).await?;
                     continue;
                 }
                 "wall_post" => "wall_posts",

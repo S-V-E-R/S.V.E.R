@@ -21,6 +21,7 @@ export function BeaconEvidence({ id }: { id: string }) {
   }
   return <div>
     {!data ? <button type="button" className="small quiet" onClick={() => void open()}>Review Beacon evidence</button> : <>
+      {/* eslint-disable-next-line jsx-a11y/media-has-caption -- Beacons have no caption files yet */}
       {data.playback ? <video src={data.playback} poster={data.thumbnail ?? undefined} controls playsInline style={{ maxHeight: 480, aspectRatio: "9 / 16", background: "#000" }} aria-label={`Beacon: ${data.beacon.title}`} /> : <p className="muted">No playable copy ({data.beacon.status.toLowerCase()}).</p>}
       <p>{data.beacon.hidden ? "Hidden from feeds." : "Still playing: an open report doesn't hide a Beacon."} <button type="button" className="small quiet" onClick={() => void hide(!data.beacon.hidden)}>{data.beacon.hidden ? "Return to feeds" : "Hide from feeds"}</button></p>
     </>}

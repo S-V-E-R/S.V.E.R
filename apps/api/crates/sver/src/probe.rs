@@ -161,6 +161,10 @@ pub async fn tick(app: &App) -> Res<()> {
         if captioned {
             measured["captions"] = json!(true);
         }
+        // Sticky too: one failed fetch (null) must not flip viewers back to WebRTC (playback::live).
+        if reordered == Some(true) {
+            measured["b_frames_seen"] = json!(true);
+        }
         sqlx::query("UPDATE broadcasts SET health=health||$2 WHERE id=$1 AND state='LIVE'")
             .bind(&id)
             .bind(measured)

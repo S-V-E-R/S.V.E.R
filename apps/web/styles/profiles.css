@@ -58,7 +58,7 @@
 a.council-tile:hover strong{color:#fff}
 .council-live{position:absolute;top:8px;right:8px}
 .crown{position:absolute;top:6px;left:8px;color:var(--accent);font-size:18px;line-height:1}
-.chip{position:relative;display:inline-flex;align-items:center;gap:12px}
+.user-chip,.chip{position:relative;display:inline-flex;align-items:center;gap:12px}
 .chip-button{background:none;border:0;box-shadow:none;color:var(--ink);padding:0;min-height:0;gap:12px;font-family:var(--font-body);font-weight:400;font-size:inherit;letter-spacing:normal;text-align:left}
 .chip-button:hover:not(:disabled){background:none;color:var(--accent-light);filter:none}
 .user-card{position:absolute;top:calc(100% + 8px);left:0;z-index:30;width:300px;display:flex;flex-direction:column;gap:12px;padding:16px}
@@ -315,7 +315,7 @@ progress::-webkit-progress-bar{background:var(--bg)}progress::-webkit-progress-v
 .tl-band{fill:var(--tint);stroke:var(--line);stroke-width:.5}.tl-tick{stroke:var(--ink-dim);stroke-dasharray:2 2}
 .tl-moment circle{fill:var(--bg);stroke:var(--accent-light);stroke-width:1.5}.tl-moment text{fill:var(--accent-light);font-size:9px;font-weight:700}
 .tl-swatch-line{height:2px}.tl-swatch-dim{background:var(--ink-dim);height:2px}.tl-swatch-arrival{opacity:.5}.tl-swatch-band{background:var(--tint);border:1px solid var(--line)}.tl-swatch-tick{width:1px;background:var(--ink-dim)}
-.timeline-list{list-style:none;padding:0;margin:var(--space-3) 0 0;display:grid;gap:var(--space-1)}.timeline-list li:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.timeline-list{list-style:none;padding:0;margin:var(--space-3) 0 0;display:grid;gap:var(--space-1)}
 .share-bars{list-style:none;padding:0;margin:0;display:grid;gap:var(--space-2)}.share-bars li{display:grid;grid-template-columns:minmax(120px,30%) 1fr 56px;align-items:center;gap:var(--space-3)}
 .share-bars li>:last-child{text-align:right;font-variant-numeric:tabular-nums}.share-track{height:8px;background:var(--line)}.share-track span{display:block;height:100%;background:var(--accent)}
 .heatmap{display:grid;grid-template-columns:auto repeat(24,minmax(0,1fr));gap:2px;font-size:11px;color:var(--ink-muted);margin:0 0 var(--space-2)}.heatmap-hour{white-space:nowrap;overflow:visible}.heatmap-day{padding-right:var(--space-2)}
@@ -339,7 +339,7 @@ progress::-webkit-progress-bar{background:var(--bg)}progress::-webkit-progress-v
 .chat-gif{display:block;padding:0;margin:4px 0;border:0;background:none;cursor:pointer;max-width:min(220px,100%)}.chat-gif img{display:block;width:100%;height:auto;border-radius:4px}
 .gif-picker{grid-column:1/-1;border:1px solid var(--line);padding:8px;display:grid;gap:8px}.gif-picker-head{display:flex;gap:8px}.gif-picker-head input{flex:1;min-width:0}
 .gif-grid{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:4px;max-height:240px;overflow-y:auto}.gif-grid button{display:block;padding:0;border:0;background:none;width:100%;cursor:pointer}.gif-grid img{display:block;width:100%;height:80px;object-fit:cover}.gif-credit{margin:0;text-align:right}
-.card-faction{display:flex;align-items:center;gap:8px;margin-top:2px;font-family:var(--font-label);letter-spacing:.1em;text-transform:uppercase;font-size:12px;color:var(--accent-light)}.card-level{font-size:12px}.card-actions{flex-wrap:wrap}.chat-name{display:inline;padding:0;min-height:0}.chat-messages .chip{display:inline;gap:0}
+.card-faction{display:flex;align-items:center;gap:8px;margin-top:2px;font-family:var(--font-label);letter-spacing:.1em;text-transform:uppercase;font-size:12px;color:var(--accent-light)}.card-level{font-size:12px}.card-actions{flex-wrap:wrap}.chat-name{display:inline;padding:0;min-height:0}.chat-messages .user-chip{display:inline;gap:0}
 /* Info bar under the player: uptime, Settings (stats for nerds, playback problem report). */
 .live-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
 .player-menu{margin-left:auto}

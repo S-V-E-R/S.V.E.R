@@ -1198,6 +1198,116 @@ async fn exercise(app: App, mock: Mock) {
         "http://localhost:3000/mfa"
     );
 
+    // App sign-in (docs/MOBILE.md): the callback runs in the phone's browser, without the app's
+    // cookies, and hands sver://auth a one-time code that only the app holding the verifier can use.
+    let verifier = "app-verifier-kept-on-the-phone";
+    let challenge = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        <sha2::Sha256 as sha2::Digest>::digest(verifier),
+    );
+    let mut phone = Browser::new(router.clone(), 70);
+    let mut phone_browser = Browser::new(router.clone(), 71);
+    assert_eq!(
+        phone
+            .call(
+                "POST",
+                "/api/auth/oauth/google/start",
+                json!({"intent":"app","challenge":"short"})
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let app_code = async |phone: &mut Browser, phone_browser: &mut Browser, subject: &str| {
+        let v = phone
+            .ok(
+                "POST",
+                "/api/auth/oauth/google/start",
+                json!({"intent":"app","challenge":challenge}),
+            )
+            .await;
+        let url = url::Url::parse(v["url"].as_str().unwrap()).unwrap();
+        assert!(
+            url.query_pairs()
+                .any(|(k, v)| k == "prompt" && v == "select_account"),
+            "the provider always asks: {url}"
+        );
+        finish_oauth(phone_browser, "google", &url, subject).await["location"]
+            .to_str()
+            .unwrap()
+            .to_owned()
+    };
+    let location = app_code(&mut phone, &mut phone_browser, "google-first").await;
+    let code = location
+        .strip_prefix("sver://auth?code=")
+        .unwrap()
+        .to_owned();
+    // A wrong verifier burns the code.
+    assert_eq!(
+        phone_browser
+            .call(
+                "POST",
+                "/api/auth/app-exchange",
+                json!({"code":code,"verifier":"not-the-verifier"})
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        phone
+            .call(
+                "POST",
+                "/api/auth/app-exchange",
+                json!({"code":code,"verifier":verifier})
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let location = app_code(&mut phone, &mut phone_browser, "google-first").await;
+    let code = location
+        .strip_prefix("sver://auth?code=")
+        .unwrap()
+        .to_owned();
+    // This account has 2FA, so the app gets the same code prompt as a password login.
+    let body = phone
+        .ok(
+            "POST",
+            "/api/auth/app-exchange",
+            json!({"code":code,"verifier":verifier}),
+        )
+        .await;
+    assert_eq!(body["requires_mfa"], true);
+    assert_eq!(
+        phone.call("GET", "/api/auth/me", Value::Null).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        phone
+            .call(
+                "POST",
+                "/api/auth/app-exchange",
+                json!({"code":code,"verifier":verifier})
+            )
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    // A provider login with no account behind it goes back to the app with the reason.
+    identity(
+        &mock,
+        "app-stranger",
+        "app-stranger-subject",
+        "app-stranger@example.invalid",
+        true,
+    );
+    assert!(
+        app_code(&mut phone, &mut phone_browser, "app-stranger")
+            .await
+            .starts_with("sver://auth?error=")
+    );
+
     // Email collision must not link or create another account.
     identity(
         &mock,
@@ -1685,9 +1795,11 @@ async fn exercise(app: App, mock: Mock) {
         .await
         .unwrap();
 
-    // Five failed attempts, fixed cooldown that blocked retries cannot extend.
+    // Five failed attempts, fixed cooldown that blocked retries cannot extend. Another address in
+    // the same IPv6 /64 is the same attacker.
     let mut attacker = Browser::new(router.clone(), 41);
-    for _ in 0..5 {
+    for i in 0..5 {
+        attacker.ip = format!("[2001:db8:1:2::{i}]:12000").parse().unwrap();
         assert_eq!(
             attacker
                 .call(
@@ -1709,11 +1821,12 @@ async fn exercise(app: App, mock: Mock) {
         .await;
     assert_eq!(blocked.0, StatusCode::TOO_MANY_REQUESTS);
     assert!(blocked.2.contains_key("retry-after"));
-    let expiration: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT expires_at FROM rate_limits WHERE key='login:ip:192.0.2.41'")
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
+    let expiration: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT expires_at FROM rate_limits WHERE key='login:ip:2001:db8:1:2::'",
+    )
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
     let _ = attacker
         .call(
             "POST",
@@ -1721,11 +1834,12 @@ async fn exercise(app: App, mock: Mock) {
             json!({"email":"legacy@example.invalid","password":"wrong"}),
         )
         .await;
-    let unchanged: chrono::DateTime<chrono::Utc> =
-        sqlx::query_scalar("SELECT expires_at FROM rate_limits WHERE key='login:ip:192.0.2.41'")
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
+    let unchanged: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT expires_at FROM rate_limits WHERE key='login:ip:2001:db8:1:2::'",
+    )
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
     assert_eq!(expiration, unchanged);
     sqlx::query("UPDATE rate_limits SET expires_at=now()-interval '1 second'")
         .execute(&app.db)

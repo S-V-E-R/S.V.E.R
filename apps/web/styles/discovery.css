@@ -46,6 +46,26 @@
 /* Wider screens: the player's shell dissolves into the stage so the war note can sit under the
    streamer bar, keeping the channel's name and Follow next to the video. */
 @media(min-width:960px){.watch-stage{display:flex;flex-direction:column}.watch-stage>.watch-player:has(>.live-shell),.watch-stage>.watch-player>.live-shell,.watch-stage>.watch-player>.live-shell>.live-details{display:contents}.watch-stage .war-activity{order:1}}
+/* Theater and Hide chat (WatchView): a row under the stream's details on wide screens; phones have the
+   Play / Chat switch and the video's own full screen (WatchView leaves theater below 960 px). */
+.watch-view{display:none}
+@media(min-width:960px){
+.watch-view{display:flex;justify-content:flex-end;gap:8px;padding-top:8px}
+.channel.watch[data-chat=hidden]{grid-template-columns:minmax(0,1fr);grid-template-areas:"player" "streamer" "interact" "next"}
+.channel.watch[data-chat=hidden]>.chat{display:none}
+/* Chat's column no longer limits the width, so keep the whole picture on screen. */
+.channel.watch[data-chat=hidden]:not(:fullscreen) .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:calc(100dvh - 160px)}
+.channel.watch:fullscreen{max-width:none;padding:0;gap:0;grid-template-rows:100dvh;grid-template-areas:"player chat";overflow:hidden;background:#000}
+.channel.watch[data-chat=hidden]:fullscreen{grid-template-areas:"player"}
+.channel.watch:fullscreen .watch-main{display:block;grid-area:player;min-width:0;height:100dvh}
+.channel.watch:fullscreen .watch-main>:not(.watch-stage),.channel.watch:fullscreen .streamer-bar,.channel.watch:fullscreen .live-details>:not(.turnstile){display:none}
+/* Anything taller than the screen (a co-stream, the security check) scrolls instead of being clipped. */
+.channel.watch:fullscreen .watch-stage{height:100%;overflow-y:auto;justify-content:safe center}
+/* One stream fills the screen above the View row; co-stream tiles and an ad break keep their own sizes. */
+.channel.watch:fullscreen .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:calc(100dvh - 52px)}
+.channel.watch:fullscreen .watch-view{padding:4px 8px 4px}
+.channel.watch:fullscreen>.chat{position:static;height:100dvh;max-height:none;border-radius:0}
+}
 .watch-interact{grid-area:interact;min-width:0;display:flex;flex-direction:column;gap:16px}
 .watch-interact:has(> *){padding-top:24px}
 .streamer-tags{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 0}

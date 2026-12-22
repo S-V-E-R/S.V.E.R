@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    net::{IpAddr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -37,7 +37,7 @@ const MAX_SOCKETS: usize = 10_000;
 /// because a campus or carrier shares one address among many viewers.
 const MAX_PER_ADDRESS: usize = 100;
 /// A socket that hasn't answered a ping (browsers do so on their own) for this long is closed.
-const SILENT: Duration = Duration::from_secs(75);
+pub(crate) const SILENT: Duration = Duration::from_secs(75);
 /// Events a room holds for a reader that hasn't caught up; one further behind resyncs. Only the
 /// room's own traffic counts.
 const ROOM: usize = 512;
@@ -157,13 +157,6 @@ impl Default for Hub {
             pin_reads: Arc::default(),
             deleted: Arc::new(Mutex::new((Instant::now(), HashMap::new()))),
         }
-    }
-}
-/// The address limits count by: an IPv6 /64 is one subscriber, so it counts as one address.
-pub(crate) fn network(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (!0u128 << 64))),
-        v4 => v4,
     }
 }
 pub struct Event {
@@ -395,7 +388,7 @@ impl Hub {
     }
 }
 /// A ping every 30 seconds, the first one 30 seconds after connect.
-fn pings() -> tokio::time::Interval {
+pub(crate) fn pings() -> tokio::time::Interval {
     let every = Duration::from_secs(30);
     tokio::time::interval_at(tokio::time::Instant::now() + every, every)
 }
@@ -1239,6 +1232,13 @@ pub(crate) async fn send_from(
             if !posted {
                 return Err(Fail::conflict("Send that again as a new message."));
             }
+            // The sender counts toward each paid channel's faction they're watching, once a day;
+            // a Skill never does (docs/FACTIONS.md "Influence", docs/CROWDSYNC.md "Skills").
+            if skill.is_none() {
+                let watched = crate::factions::watching(&mut tx, &earners, &user.id).await?;
+                let settled = format!("tribute:{}", input.id);
+                crate::factions::support(app, &mut tx, &watched, &user.id, &settled).await?;
+            }
             crate::events::emit(
                 &mut tx,
                 channel,
@@ -1672,7 +1672,7 @@ pub async fn socket(
     if headers.get("origin").and_then(|v| v.to_str().ok()) != Some(app.config.origin.as_str()) {
         return Err(Fail::denied("Invalid request origin."));
     }
-    let ip = network(sec::client_ip(&app, peer, &headers));
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     sec::reserve(&app, vec![format!("chat-connect:{ip}")], 30, 60).await?;
     // A shared chat's members (host first), or the one channel.
     let members = if let Some(id) = &join.squad {
@@ -2318,7 +2318,7 @@ async fn hype_socket(
     if headers.get("origin").and_then(|v| v.to_str().ok()) != Some(app.config.origin.as_str()) {
         return Err(Fail::denied("Invalid request origin."));
     }
-    let ip = network(sec::client_ip(&app, peer, &headers));
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     sec::reserve(&app, vec![format!("chat-connect:{ip}")], 30, 60).await?;
     hype_lane(&app, &lane).await?;
     let slot = app.chat.open(ip)?;
@@ -2454,11 +2454,13 @@ pub fn routes() -> Router<App> {
 
 #[cfg(test)]
 mod tests {
+    use crate::security as sec;
+
     #[test]
     fn one_network_cannot_take_every_chat_socket() {
         let hub = super::Hub::default();
-        let a = super::network("2001:db8:1:2::1".parse().unwrap());
-        let b = super::network("2001:db8:1:2:ffff::9".parse().unwrap());
+        let a = sec::network("2001:db8:1:2::1".parse().unwrap());
+        let b = sec::network("2001:db8:1:2:ffff::9".parse().unwrap());
         assert_eq!(a, b);
         let held: Vec<_> = (0..super::MAX_PER_ADDRESS)
             .map(|_| hub.open(a).ok().unwrap())
