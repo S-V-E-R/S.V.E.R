@@ -2,7 +2,7 @@
 //! push, phone push through Expo, and opt-in email. The jobs pass fans out each broadcast once,
 //! when it first reaches LIVE. Phone push uses the same switches as browser push.
 use crate::{
-    App,
+    App, auth,
     profiles::{self, Fail, Res, signed_in},
     security as sec,
     staff_push::{self, Sent, Subscription},
@@ -220,7 +220,7 @@ pub async fn fan_out(app: &App) -> Res<()> {
         };
         // Live events: handled once per broadcast here, whether or not alerts are throttled.
         crate::events::emit(&mut tx, &owner, "live", json!({"live": true})).await?;
-        // Staff hear about every go-live, throttled or not.
+        // Throttled or not, staff hear about lone, first and returning go-lives.
         staff_push::went_live(app, &mut tx, &broadcast, &owner).await?;
         // At most one alert per channel every 6 hours; restricted channels send nothing.
         let channel: Option<(String, String)> = sqlx::query_as("SELECT c.username,c.display_name FROM channel_users c, broadcasts b WHERE c.id=$2 AND c.eligible AND b.id=$1 AND NOT EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=b.owner_id AND p.alert_state='sent' AND p.started_at>b.started_at-interval '6 hours')")
@@ -490,13 +490,12 @@ async fn subscribe(
     jar: CookieJar,
     Json(input): Json<Subscription>,
 ) -> Res<Json<Value>> {
-    let user = signed_in(&app, &jar).await?;
+    let (mut tx, user, session) = auth::session(&app, &jar, false).await?;
     staff_push::validate(&input)?;
     if app.config.staff_push.private_key.is_empty() {
         return Err(Fail::unavailable("Push alerts are not available yet."));
     }
     let id = sec::digest(&input.endpoint);
-    let mut tx = app.db.begin().await?;
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM push_subscriptions WHERE user_id=$1 AND id<>$2")
             .bind(&user.id)
@@ -513,14 +512,41 @@ async fn subscribe(
         "push",
         &serde_json::to_string(&input).map_err(|_| Fail::internal())?,
     )?;
-    sqlx::query("INSERT INTO push_subscriptions(id,user_id,subscription) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,subscription=EXCLUDED.subscription")
-        .bind(&id).bind(&user.id).bind(sealed).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO push_subscriptions(id,user_id,subscription,session_id) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,subscription=EXCLUDED.subscription,session_id=EXCLUDED.session_id")
+        .bind(&id).bind(&user.id).bind(sealed).bind(&session.id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }
 #[derive(Deserialize)]
 struct Endpoint {
     endpoint: String,
+}
+/// PATCH /api/me/push: ties the alerts this browser already has to its current sign-in, so ending the
+/// sign-in ends them. It never turns alerts on; `saved` says whether go-live alerts are on here.
+async fn link_push(
+    State(app): State<App>,
+    jar: CookieJar,
+    Json(input): Json<Endpoint>,
+) -> Res<Json<Value>> {
+    let (mut tx, user, session) = auth::session(&app, &jar, false).await?;
+    let mut saved = false;
+    for (table, community) in [
+        ("push_subscriptions", true),
+        ("staff_push_subscriptions", false),
+    ] {
+        // Table names come from the list above.
+        let linked = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET session_id=$3 WHERE id=$1 AND user_id=$2"
+        )))
+        .bind(sec::digest(&input.endpoint))
+        .bind(&user.id)
+        .bind(&session.id)
+        .execute(&mut *tx)
+        .await?;
+        saved |= community && linked.rows_affected() > 0;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"saved":saved})))
 }
 /// DELETE /api/me/push: forgets this browser's subscription.
 async fn unsubscribe_push(
@@ -609,13 +635,12 @@ async fn register_expo(
     jar: CookieJar,
     Json(input): Json<ExpoToken>,
 ) -> Res<Json<Value>> {
-    let user = signed_in(&app, &jar).await?;
+    let (mut tx, user, session) = auth::session(&app, &jar, false).await?;
     if !valid_expo_token(&input.token) {
         return Err(Fail::bad("That push token is not valid."));
     }
     let id = sec::digest(&input.token);
     let sealed = sec::seal(&app, "expo-push", &input.token)?;
-    let mut tx = app.db.begin().await?;
     // A phone that signs into a different account must not deliver the previous queue.
     sqlx::query("DELETE FROM expo_push_jobs WHERE device_id=$1 AND EXISTS(SELECT 1 FROM expo_devices WHERE id=$1 AND user_id<>$2)")
         .bind(&id).bind(&user.id).execute(&mut *tx).await?;
@@ -630,8 +655,8 @@ async fn register_expo(
             "Push alerts are on for ten phones already. Turn one off first.",
         ));
     }
-    sqlx::query("INSERT INTO expo_devices(id,user_id,token) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,token=EXCLUDED.token")
-        .bind(&id).bind(&user.id).bind(sealed).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO expo_devices(id,user_id,token,session_id) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,token=EXCLUDED.token,session_id=EXCLUDED.session_id")
+        .bind(&id).bind(&user.id).bind(sealed).bind(&session.id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"saved": true})))
 }
@@ -853,7 +878,10 @@ pub fn routes() -> Router<App> {
             "/api/me/notifications/settings",
             get(get_settings).put(put_settings),
         )
-        .route("/api/me/push", post(subscribe).delete(unsubscribe_push))
+        .route(
+            "/api/me/push",
+            post(subscribe).patch(link_push).delete(unsubscribe_push),
+        )
         .route("/api/me/push/expo", post(register_expo).delete(forget_expo))
         .route("/api/channels/{username}/follow", patch(follow_alerts))
         .route("/api/notifications/unsubscribe", post(unsubscribe_email))

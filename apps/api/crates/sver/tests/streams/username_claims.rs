@@ -18,10 +18,14 @@ pub async fn exercise(e: &Env) {
         .await;
     e.sql("INSERT INTO staff_roles(user_id,role) VALUES('uc-staff','admin')")
         .await;
-    // Two inactive holders: old accounts with no session for a year.
-    e.sql("UPDATE users SET created_at=now()-interval '2 years' WHERE id IN ('uc-old','uc-back')")
+    // Two inactive holders, and an old account that was here lately but has signed out.
+    e.sql("UPDATE users SET created_at=now()-interval '2 years' WHERE id IN ('uc-old','uc-back','uc-active')")
         .await;
-    e.sql("DELETE FROM sessions WHERE user_id IN ('uc-old','uc-back')")
+    e.sql(
+        "UPDATE users SET last_seen_at=now()-interval '13 months' WHERE id IN ('uc-old','uc-back')",
+    )
+    .await;
+    e.sql("DELETE FROM sessions WHERE user_id IN ('uc-old','uc-back','uc-active')")
         .await;
     let claim = |token: &str, name: &str| {
         let (token, name) = (token.to_string(), name.to_string());
@@ -39,12 +43,10 @@ pub async fn exercise(e: &Env) {
     assert_eq!(
         claim(&new, "ActiveName").await.0,
         StatusCode::CONFLICT,
-        "active accounts keep their names"
+        "an account used in the last 12 months keeps its name, signed in or not"
     );
     person(e, "uc-internal", "InternalName", true).await;
-    e.sql("UPDATE users SET created_at=now()-interval '2 years' WHERE id='uc-internal'")
-        .await;
-    e.sql("DELETE FROM sessions WHERE user_id='uc-internal'")
+    e.sql("UPDATE users SET created_at=now()-interval '2 years',last_seen_at=now()-interval '13 months' WHERE id='uc-internal'")
         .await;
     e.sql("INSERT INTO profiles(user_id,display_name,internal) VALUES('uc-internal','InternalName',true) ON CONFLICT (user_id) DO UPDATE SET internal=true")
         .await;
@@ -86,9 +88,16 @@ pub async fn exercise(e: &Env) {
         }
     };
     assert_eq!(decide(id.clone(), "release").await, StatusCode::CONFLICT);
-    person(e, "uc-back-session", "Unused", true).await;
+    // They sign in and out again before the next pass.
+    let back = person(e, "uc-back-session", "Unused", true).await;
     e.sql("UPDATE sessions SET user_id='uc-back' WHERE user_id='uc-back-session'")
         .await;
+    for (method, path) in [("GET", "/api/auth/me"), ("POST", "/api/auth/logout")] {
+        assert_eq!(
+            call(e, method, path, Some(&back), json!({})).await.0,
+            StatusCode::OK
+        );
+    }
     e.sql("UPDATE username_claims SET created_at=now()-interval '31 days'")
         .await;
     sver::username_claims::tick(&e.app).await.unwrap();
@@ -136,9 +145,7 @@ pub async fn exercise(e: &Env) {
 
     // Staff release a name to themselves only when no other admin can act, marked as a self-review.
     person(e, "uc-fourth", "FourthName", true).await;
-    e.sql("UPDATE users SET created_at=now()-interval '2 years' WHERE id='uc-fourth'")
-        .await;
-    e.sql("DELETE FROM sessions WHERE user_id='uc-fourth'")
+    e.sql("UPDATE users SET created_at=now()-interval '2 years',last_seen_at=now()-interval '13 months' WHERE id='uc-fourth'")
         .await;
     let (asked, own) = claim(&staff, "FourthName").await;
     assert_eq!(asked, StatusCode::OK, "{own}");
@@ -176,9 +183,8 @@ pub async fn exercise(e: &Env) {
 
     // A requester who renamed since asking can't be given the name (one rename per 60 days).
     person(e, "uc-third", "ThirdName", true).await;
-    e.sql("UPDATE users SET created_at=now()-interval '2 years' WHERE id='uc-third'")
+    e.sql("UPDATE users SET created_at=now()-interval '2 years',last_seen_at=now()-interval '13 months' WHERE id='uc-third'")
         .await;
-    e.sql("DELETE FROM sessions WHERE user_id='uc-third'").await;
     let (asked, third) = claim(&other, "ThirdName").await;
     assert_eq!(asked, StatusCode::OK, "{third}");
     let third = third["id"].as_str().unwrap().to_string();

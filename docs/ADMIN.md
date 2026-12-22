@@ -16,6 +16,7 @@ These carry over from [PROFILES.md](PROFILES.md), "Staff roles and the review qu
   - Raw IP addresses aren't stored anywhere, so they never show.
   - DMs are readable only through a report naming that conversation ([COMMUNITY.md](COMMUNITY.md)).
 - **Tuning values stay out of the web.** Thresholds, weights and caps live in the private tuning config on the server and change through a deploy, not from a page, so a stolen staff session can't quietly change how the platform works.
+- **Script policy** (December 21, 2026; `apps/web/proxy.ts`): `/admin` pages run only scripts that carry the response's one-time nonce and what those load, so an injected script or inline handler is blocked. Every other page sends the same policy as `Content-Security-Policy-Report-Only`: browsers log what it would block in their console and block nothing. The policy belongs to the page that was loaded, so opening `/admin` from a link on another page keeps that page's report-only policy until a reload. Before enforcing it everywhere: check that nothing Cloudflare adds to pages is blocked, and run live playback, Turnstile and sign-up under it.
 - **Nobody acts on their own account**, and moderators and support staff can't act on another staff account. Only an admin can act on staff, and only an admin can act on another admin.
 - **Decisions in your own favor:** dismissing a Take It Down request about your own content, rejecting a copyright notice about it, accepting your own counter-notice or restoring your content after one, releasing a username to yourself, approving a charity link you use, verifying your own Good Works amount and returning your own hidden Beacon each need another admin with 2FA. When no other admin can act, you may decide it yourself and the audit row is flagged `self_review`, so a legal deadline is never missed. Removing or hiding your own content is always allowed.
 - **The last admin can't be removed:** the role command refuses to revoke the last remaining admin.
@@ -86,7 +87,7 @@ The page only reads. Every action happens on its own page.
 
 **Integrity**
 
-- **Viewbot cases** (`/admin/integrity`): flagged broadcasts with their count history and signals, and actions that can be appealed ([LIVE_STREAMS.md](LIVE_STREAMS.md)). A streamer with an open case isn't promoted to a higher tier ([SUPPORT.md](SUPPORT.md)). Staff can hold a streamer's payouts on an open or actioned case and lift the hold later, each with a note and audited; while held, payday and Early Pay skip them, and MAGNet doesn't feature them ([MAGNET.md](MAGNET.md)).
+- **Viewbot cases** (`/admin/integrity`): flagged broadcasts with their count history and signals, and actions that can be appealed ([LIVE_STREAMS.md](LIVE_STREAMS.md)). Staff can pause a streamer's tier promotion on an open or actioned case and lift the pause later, each with a note and audited; an open case alone doesn't hold promotion ([SUPPORT.md](SUPPORT.md)). Staff can hold a streamer's payouts on an open or actioned case and lift the hold later, each with a note and audited; while held, payday and Early Pay skip them, and MAGNet doesn't feature them ([MAGNET.md](MAGNET.md)).
 
 **Content**
 

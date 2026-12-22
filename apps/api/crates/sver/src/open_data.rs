@@ -1,7 +1,7 @@
 //! Open data (docs/CHANNEL_ADDITIONS.md "Open data"): weekly and monthly platform figures, written
 //! once a day to `public_stats` and served with the privacy rules applied: no per-person or
 //! per-channel numbers, weekly counts under 10 shown as "fewer than 10", and a month with fewer
-//! than 10 paid creators folded into the next.
+//! than 10 paid creators folded into the next, until 10 different people were paid.
 use crate::{
     App,
     profiles::{Fail, Res},
@@ -163,7 +163,7 @@ pub async fn compute(app: &App) -> Res<()> {
           ('creators_cents',(money.creators+back.creators)/10),
           ('platform_cents',(money.gross+back.card-money.creators-back.creators)/10),
           ('payouts_cents',(SELECT coalesce(sum(amount_cents),0) FROM payout_runs WHERE status='paid' AND completed_at>=m AND completed_at<m+interval '1 month')::float8),
-          ('creators_paid',(SELECT count(DISTINCT user_id) FROM payout_runs WHERE status='paid' AND completed_at>=m AND completed_at<m+interval '1 month')::float8),
+
           ('supporters_cents',(SELECT coalesce(sum((detail->>'cents')::bigint),0) FROM ledger_transactions WHERE kind='platform_sub' AND created_at>=m AND created_at<m+interval '1 month')::float8+back.supporters/10),
           ('ads_cents',(SELECT coalesce(sum((detail->>'value')::bigint),0)/10 FROM ledger_transactions WHERE kind='ad_impression' AND created_at>=m AND created_at<m+interval '1 month')::float8),
           ('wall_cents',(SELECT coalesce(sum((detail->>'cents')::bigint),0) FROM ledger_transactions WHERE kind='wall_purchase' AND created_at>=m AND created_at<m+interval '1 month')::float8+back.wall/10)
@@ -233,18 +233,23 @@ async fn figures(app: &App) -> Res<(Vec<Value>, Vec<Value>)> {
         }
         weekly.push(row);
     }
+    // Who was paid in each month, among the payouts the figures already include.
+    let payees: Vec<(String, String)> = sqlx::query_as("SELECT DISTINCT to_char(completed_at,'YYYY-MM'),user_id FROM payout_runs WHERE status='paid' AND completed_at<=(SELECT max(computed_at) FROM public_stats)")
+        .fetch_all(&app.db)
+        .await?;
     let mut monthly = Vec::new();
     let mut carried = [0.0f64; MONTHLY.len()];
-    let mut paid = 0.0;
+    let mut paid = std::collections::HashSet::new();
     let mut since: Option<&String> = None;
     for period in periods.iter().filter(|p| !p.contains('W')) {
         for (i, (metric, _)) in MONTHLY.iter().enumerate() {
             carried[i] += get(period, metric).unwrap_or(0.0);
         }
-        paid += get(period, "creators_paid").unwrap_or(0.0);
+        paid.extend(payees.iter().filter(|p| p.0 == **period).map(|p| &p.1));
         since.get_or_insert(period);
-        // Fewer than 10 creators paid: fold this month into the next, so no one's pay shows.
-        if paid >= 10.0 {
+        // Fewer than 10 different creators paid: fold this month into the next, so no one's pay
+        // shows. The same few people paid every month never add up to 10.
+        if paid.len() >= 10 {
             let mut row =
                 json!({"period": period, "from": since, "complete": **period != this_month});
             for (i, (metric, _)) in MONTHLY.iter().enumerate() {
@@ -252,7 +257,7 @@ async fn figures(app: &App) -> Res<(Vec<Value>, Vec<Value>)> {
             }
             monthly.push(row);
             carried = [0.0; MONTHLY.len()];
-            paid = 0.0;
+            paid.clear();
             since = None;
         }
     }

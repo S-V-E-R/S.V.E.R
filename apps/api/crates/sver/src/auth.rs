@@ -126,12 +126,12 @@ pub async fn session<'a>(
     {
         return Err(Error::denied("This account is pending deletion."));
     }
-    sqlx::query(
-        "UPDATE sessions SET last_seen_at=now(),expires_at=now()+interval '30 days' WHERE id=$1",
-    )
-    .bind(&session.id)
-    .execute(&mut *tx)
-    .await?;
+    // Session rows don't outlive a sign-out or 30 quiet days, so the account keeps its own last visit.
+    sqlx::query("WITH seen AS (UPDATE users SET last_seen_at=now() WHERE id=$2 AND last_seen_at<now()-interval '1 day') UPDATE sessions SET last_seen_at=now(),expires_at=now()+interval '30 days' WHERE id=$1")
+        .bind(&session.id)
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
     Ok((tx, user, session))
 }
 pub fn renew(app: &App, jar: CookieJar) -> CookieJar {
@@ -155,9 +155,43 @@ pub async fn new_session(
     let token = sec::token();
     sqlx::query("INSERT INTO sessions(id,token_hash,user_id,auth_version,user_agent,mfa_verified) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(uuid::Uuid::new_v4().to_string()).bind(sec::digest(&token)).bind(&user.id).bind(user.auth_version).bind(user_agent(headers)).bind(mfa).execute(&mut *db).await?;
+    sqlx::query("UPDATE users SET last_seen_at=now() WHERE id=$1")
+        .bind(&user.id)
+        .execute(&mut *db)
+        .await?;
     // Preserve the legacy ten-device ceiling, evicting the oldest sessions.
-    sqlx::query("DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id DESC OFFSET 10)").bind(&user.id).execute(&mut *db).await?;
+    let evicted: Vec<String> = sqlx::query_scalar("DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE user_id=$1 ORDER BY created_at DESC,id DESC OFFSET 10) RETURNING id").bind(&user.id).fetch_all(&mut *db).await?;
+    for session in evicted {
+        end_pushes(&mut *db, &user.id, Some(&session)).await?;
+    }
     Ok(jar.add(cookie(app, app.config.cookie_name(), &token, 30 * 86400)))
+}
+/// Stops push to devices that lost their sign-in: the devices `session` turned on, or with None every
+/// device of this account without a live session (one never tied to a session counts as without).
+/// Call it after deleting the sessions. Queued jobs go with their device.
+pub async fn end_pushes(db: &mut PgConnection, user_id: &str, session: Option<&str>) -> Result<()> {
+    const ENDED: &str = "d.user_id=$1 AND CASE WHEN $2::text IS NULL THEN NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=d.session_id) ELSE d.session_id=$2 END";
+    // A removal alert that can no longer arrive is logged as failed on its request.
+    let undelivered: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT j.id FROM staff_push_jobs j JOIN staff_push_subscriptions d ON d.id=j.subscription_id WHERE j.delivered_at IS NULL AND {ENDED}")))
+        .bind(user_id).bind(session).fetch_all(&mut *db).await?;
+    for job in undelivered {
+        crate::take_down::notice_result(&mut *db, &job, "failed", false).await?;
+    }
+    for table in [
+        "push_subscriptions",
+        "expo_devices",
+        "staff_push_subscriptions",
+    ] {
+        // Table names come from the list above, the condition from ENDED.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DELETE FROM {table} d WHERE {ENDED}"
+        )))
+        .bind(user_id)
+        .bind(session)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(())
 }
 pub async fn invalidate(
     db: &mut PgConnection,
@@ -173,6 +207,7 @@ pub async fn invalidate(
         .bind(keep_session)
         .execute(&mut *db)
         .await?;
+    end_pushes(&mut *db, user_id, None).await?;
     sqlx::query("UPDATE sessions SET auth_version=(SELECT auth_version FROM users WHERE id=$1) WHERE user_id=$1").bind(user_id).execute(&mut *db).await?;
     sqlx::query("DELETE FROM challenges WHERE user_id=$1")
         .bind(user_id)
@@ -527,11 +562,12 @@ pub async fn me(State(app): State<App>, jar: CookieJar) -> Result<(CookieJar, Js
 }
 pub async fn logout(State(app): State<App>, jar: CookieJar) -> Result<(CookieJar, Json<Value>)> {
     match session(&app, &jar, true).await {
-        Ok((mut tx, _, session)) => {
+        Ok((mut tx, user, session)) => {
             sqlx::query("DELETE FROM sessions WHERE id=$1")
-                .bind(session.id)
+                .bind(&session.id)
                 .execute(&mut *tx)
                 .await?;
+            end_pushes(&mut tx, &user.id, Some(&session.id)).await?;
             tx.commit().await?;
         }
         Err(e)
@@ -577,9 +613,10 @@ pub async fn revoke_session(
     let (mut tx, user, current) = session(&app, &jar, false).await?;
     sqlx::query("DELETE FROM sessions WHERE id=$1 AND user_id=$2")
         .bind(&id)
-        .bind(user.id)
+        .bind(&user.id)
         .execute(&mut *tx)
         .await?;
+    end_pushes(&mut tx, &user.id, None).await?;
     tx.commit().await?;
     Ok((
         if id == current.id {
@@ -590,15 +627,32 @@ pub async fn revoke_session(
         Json(json!({"revoked":true})),
     ))
 }
+/// Ends what reaches the account or its channel without a session, and which whoever held the account
+/// may have kept: connected apps, Studio integrations, overlay links and the owner's webhooks.
+async fn end_access(db: &mut PgConnection, user: &str) -> Result<()> {
+    crate::devapps::revoke_all(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::gateway::revoke_all(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::overlays::unlink(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::boards::unlink_overlay(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())?;
+    crate::events::drop_own_hooks(&mut *db, user)
+        .await
+        .map_err(|_| Error::internal())
+}
 pub async fn revoke_all(
     State(app): State<App>,
     jar: CookieJar,
 ) -> Result<(CookieJar, Json<Value>)> {
     let (mut tx, user, _) = session(&app, &jar, false).await?;
     invalidate(&mut tx, &user.id, None).await?;
-    crate::devapps::revoke_all(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
+    end_access(&mut tx, &user.id).await?;
     tx.commit().await?;
     Ok((
         clear_cookie(&app, jar, app.config.cookie_name()),
@@ -760,24 +814,7 @@ pub async fn reset(
     let hash = sec::new_password(&app, input.password).await?;
     let (mut tx, user) = consume(&app, &input.token, "reset").await?;
     crate::streams::revoke(&mut tx, &user.id).await?;
-    // A reset ends third-party app access along with every session.
-    crate::devapps::revoke_all(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
-    // So do the channel's own bearer links: Studio integrations and the overlay links, which
-    // whoever held the account before the reset may have kept.
-    crate::gateway::revoke_all(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
-    crate::overlays::unlink(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
-    crate::boards::unlink_overlay(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
-    crate::events::drop_own_hooks(&mut tx, &user.id)
-        .await
-        .map_err(|_| Error::internal())?;
+    end_access(&mut tx, &user.id).await?;
     // A reset link proves who owns the address. A provider added while the address was unverified
     // may belong to whoever signed up with it, even after the owner clicked the verify link: those
     // providers go (and every provider on an account still unverified).
@@ -945,11 +982,6 @@ pub async fn delete_account(
             .fetch_one(&mut *tx)
             .await?;
     invalidate(&mut tx, &user.id, None).await?;
-    // Phones can't unregister once their session is gone; they register again when signed in.
-    sqlx::query("DELETE FROM expo_devices WHERE user_id=$1")
-        .bind(&user.id)
-        .execute(&mut *tx)
-        .await?;
     // Queued after `invalidate`, and as mail it never clears, so the address always hears of a
     // deletion while it can still be undone.
     let subject = "Your S.V.E.R account is scheduled for deletion";

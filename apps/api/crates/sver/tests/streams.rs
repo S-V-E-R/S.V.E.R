@@ -296,7 +296,13 @@ async fn stripe(
             json!({"data": [{"payment": {"payment_intent": format!("pi_{invoice}")}}]})
         }
         p if p.starts_with("/v1/subscriptions/") => {
-            json!({"items": {"data": [{"id": "si_test", "price": {"product": "prod_test"}}]}})
+            // sub_sb_keep is still in its trial (tests/streams/subs.rs).
+            let status = if p.ends_with("/sub_sb_keep") {
+                "trialing"
+            } else {
+                "active"
+            };
+            json!({"status": status, "items": {"data": [{"id": "si_test", "price": {"product": "prod_test"}}]}})
         }
         p if p.starts_with("/v1/checkout/sessions/") => m.session.clone(),
         _ => m.account.clone(),

@@ -30,6 +30,20 @@ function compile(file, dependencies = {}) {
   }, compiled, compiled.exports);
   return compiled.exports;
 }
+// The script policy (docs/ADMIN.md): a fresh nonce per request, enforced on staff pages, reported elsewhere.
+async function checkScriptPolicy() {
+  const { NextRequest } = webRequire("next/server");
+  const { proxy } = compile("apps/web/proxy.ts");
+  const headers = async route => (await proxy(new NextRequest(`http://localhost${route}`))).headers;
+  const [admin, again, about, embed] = await Promise.all(["/admin", "/admin/money", "/about", "/embed/x"].map(headers));
+  const nonce = policy => policy.match(/script-src 'nonce-([\w-]{36})' 'strict-dynamic'/)[1];
+  assert.notEqual(nonce(admin.get("content-security-policy")), nonce(again.get("content-security-policy")));
+  assert.match(admin.get("content-security-policy"), /^object-src 'none'; base-uri 'self'; frame-ancestors 'none'; /, "it replaces the site policy, so it repeats it");
+  for (const page of [about, embed]) {
+    assert.ok(nonce(page.get("content-security-policy-report-only")));
+    assert.equal(page.get("content-security-policy"), null);
+  }
+}
 const icons = compile("apps/web/components/shell/Icons.tsx");
 const chrome = compile("apps/web/components/shell/Chrome.tsx", { "./Icons": icons });
 const { SideNav } = compile("apps/web/components/shell/SideNav.tsx", { "./Icons": icons });
@@ -87,7 +101,8 @@ async function render(route, signedIn = false) {
     await act(async () => toggle().click());
     await render("/following", true);
     assert.equal(toggle().getAttribute("aria-expanded"), "false");
-    console.log("Shell checks passed: public/auth/application layouts, shared footer, active links, drawer focus/Escape and navigation closure.");
+    await checkScriptPolicy();
+    console.log("Shell checks passed: script policy, public/auth/application layouts, shared footer, active links, drawer focus/Escape and navigation closure.");
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

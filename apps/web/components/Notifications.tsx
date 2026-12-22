@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCallback, useState } from "react";
 import { send, useLoad } from "../lib/client-api";
 import { collapseLive } from "../lib/notifications";
+import { linkPush } from "../lib/push";
 import type { Sizes } from "../lib/types";
 import { Avatar } from "./Avatar";
 import { Section } from "./Form";
@@ -54,11 +55,6 @@ async function subscribe(publicKey: string) {
   const saved = await send("POST", "/api/me/push", subscription.toJSON());
   if (!saved.ok) throw new Error(saved.error);
 }
-async function currentEndpoint() {
-  if (!("serviceWorker" in navigator)) return null;
-  const registration = await navigator.serviceWorker.getRegistration("/");
-  return (await registration?.pushManager.getSubscription())?.endpoint ?? null;
-}
 
 /** Settings → Notifications: the three delivery methods and push on this browser. */
 export function NotificationSettings() {
@@ -69,7 +65,7 @@ export function NotificationSettings() {
   const load = useCallback(async () => {
     const result = await send<Settings>("GET", "/api/me/notifications/settings");
     if (result.ok) setSettings(result.data); else setMessage(result.error);
-    setHere(await currentEndpoint().catch(() => null));
+    setHere(await linkPush());
   }, []);
   useLoad(load);
   async function save(change: Partial<Settings>) {
@@ -110,7 +106,7 @@ export function NotificationSettings() {
     <Section title="Guilds & co-streams" intro="Choose how each team event reaches you. You can also mute a guild from its page.">
       {settings.community.map(t => <fieldset key={t.kind}><legend>{names[t.kind]}</legend>{(["site", "push"] as const).map(channel => <label key={channel} className="checkbox"><input type="checkbox" disabled={busy} checked={t[channel]} onChange={e => save({ community: settings.community.map(c => c.kind === t.kind ? { ...c, [channel]: e.target.checked } : c) })} />{channel === "site" ? "In-site" : "Push"}</label>)}</fieldset>)}
     </Section>
-    <Section title="This browser" intro={`Push alerts are on for ${settings.push_devices} browser${settings.push_devices === 1 ? "" : "s"} on your account.`}>
+    <Section title="This browser" intro={`Push alerts are on for ${settings.push_devices} browser${settings.push_devices === 1 ? "" : "s"} on your account. Signing out of a browser turns them off there.`}>
       <button type="button" className="small" disabled={busy || (!here && !settings.push && !settings.community.some(t => t.push))} onClick={togglePush}>{here ? "Turn off push on this browser" : "Turn on push on this browser"}</button>
     </Section>
     {message && <p role="status" className="form-message">{message}</p>}
