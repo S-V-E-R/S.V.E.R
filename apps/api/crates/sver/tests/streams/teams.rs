@@ -1855,6 +1855,37 @@ pub async fn exercise(e: &Env) {
     let before = changes().await;
     ok(e, &fan, "POST", &format!("{path}/leave"), Value::Null).await;
     assert_eq!(changes().await, before);
+    // Nor can any request from outside a co-stream wait on, or hold, the lock its members' changes take.
+    let mut busy = e.app.db.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('squad-membership',0))")
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    for (method, url, body, expected) in [
+        ("POST", format!("{path}/leave"), Value::Null, StatusCode::OK),
+        (
+            "POST",
+            format!("{path}/answer"),
+            json!({"accept":true}),
+            StatusCode::CONFLICT,
+        ),
+        (
+            "DELETE",
+            format!("{path}/invites/TeamPerson1"),
+            Value::Null,
+            StatusCode::FORBIDDEN,
+        ),
+        ("GET", "/api/me/squads".into(), Value::Null, StatusCode::OK),
+    ] {
+        let reply = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            call(e, method, &url, Some(&fan), body),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("{method} {url} waited"));
+        assert_eq!(reply.0, expected, "{method} {url}");
+    }
+    busy.rollback().await.unwrap();
     ok(e, b, "POST", &format!("{path}/leave"), Value::Null).await;
     assert!(changes().await > before);
     let review: String = sqlx::query_scalar("SELECT id FROM channel_moderation_log WHERE channel_id='team-1' AND detail->>'squad'=$1 AND action='ban' AND needs_review")
