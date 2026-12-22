@@ -660,16 +660,18 @@ pub async fn exercise(e: &Env) {
     )
     .await;
     assert_eq!(s["held"], true);
-    // Still held once the case is closed as actioned: payday skips them.
+    // Still held once the case is closed as actioned: payday skips them. A decision that doesn't
+    // mention the hold leaves it alone.
     let (status, decided) = call(
         e,
         "POST",
         "/api/admin/integrity/rt-held-case/decision",
         Some(&admin),
-        json!({"outcome": "action", "note": "Paid bot traffic", "hold_payouts": true}),
+        json!({"outcome": "action", "note": "Paid bot traffic"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{decided}");
+    assert_eq!(decided["payouts_held"], true, "{decided}");
     let second = Utc.with_ymd_and_hms(2026, 10, 23, 16, 0, 0).unwrap();
     sver::payouts::payday(&e.app, second).await.unwrap();
     assert_eq!(early().await.0, StatusCode::FORBIDDEN);

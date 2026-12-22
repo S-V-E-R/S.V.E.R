@@ -510,10 +510,9 @@ pub async fn admin_cases(State(app): State<App>, jar: CookieJar) -> Res<Json<Val
 pub struct Decision {
     outcome: String,
     note: Option<String>,
-    #[serde(default)]
-    hold_payouts: bool,
-    #[serde(default)]
-    pause_tier: bool,
+    /// Whichever is left out stays as it is.
+    hold_payouts: Option<bool>,
+    pause_tier: Option<bool>,
 }
 /// POST /api/admin/integrity/{id}/decision: staff only. Dismissing records nothing against the
 /// streamer and clears any payout hold; "action" keeps or lifts the payout hold and sets the tier
@@ -527,7 +526,7 @@ pub async fn decide(
     let actor = safety::staff_write(&app, &jar).await?;
     let note = safety::note(input.note.as_deref(), "note", true)?;
     let (status, hold, pause) = match input.outcome.as_str() {
-        "dismiss" => ("DISMISSED", false, false),
+        "dismiss" => ("DISMISSED", Some(false), Some(false)),
         "action" => ("ACTIONED", input.hold_payouts, input.pause_tier),
         _ => return Err(Fail::field("outcome", "Choose dismiss or action.")),
     };
@@ -536,9 +535,9 @@ pub async fn decide(
     if open != "OPEN" {
         return Err(Fail::conflict("This case has already been decided."));
     }
-    sqlx::query("UPDATE integrity_cases SET status=$2,hold_payouts=$3,pause_tier=$4,note=$5,decided_by=$6,decided_at=now() WHERE id=$1")
+    let (hold, pause): (bool, bool) = sqlx::query_as("UPDATE integrity_cases SET status=$2,hold_payouts=coalesce($3,hold_payouts),pause_tier=coalesce($4,pause_tier),note=$5,decided_by=$6,decided_at=now() WHERE id=$1 RETURNING hold_payouts,pause_tier")
         .bind(&id).bind(status).bind(hold).bind(pause).bind(&note).bind(&actor.id)
-        .execute(&mut *tx).await?;
+        .fetch_one(&mut *tx).await?;
     safety::audit(
         &mut tx,
         Some(&actor.id),

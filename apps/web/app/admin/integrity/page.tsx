@@ -18,10 +18,12 @@ export default function Integrity() {
   const [state, setState] = useState<SaveState>({});
   const load = useCallback(async () => { const r = await send<{ cases: Case[] }>("GET", "/api/admin/integrity"); if (r.ok) setCases(r.data.cases); }, []);
   useLoad(load);
-  async function decide(event: FormEvent<HTMLFormElement>, id: string) {
+  async function decide(event: FormEvent<HTMLFormElement>, c: Case) {
     event.preventDefault();
     const f = new FormData(event.currentTarget);
-    const r = await send("POST", `/api/admin/integrity/${id}/decision`, { outcome: f.get("outcome"), note: f.get("note"), hold_payouts: f.get("hold") === "on", pause_tier: f.get("pause") === "on" });
+    // Only a box changed here is sent, so an old page can't undo what someone else set since.
+    const changed = (box: string, was: boolean) => (f.get(box) === "on") === was ? undefined : !was;
+    const r = await send("POST", `/api/admin/integrity/${c.id}/decision`, { outcome: f.get("outcome"), note: f.get("note"), hold_payouts: changed("hold", c.hold_payouts), pause_tier: changed("pause", c.pause_tier) });
     setState(r.ok ? { saved: "Decision saved." } : r);
     load();
   }
@@ -48,7 +50,7 @@ export default function Integrity() {
       <p className="row wrap"><Link href={`/admin/users/${c.username}`}>Open @{c.username}&apos;s standing</Link>
         {c.status !== "DISMISSED" && <button type="button" className="small" onClick={() => hold(c)}>{c.hold_payouts ? "Lift payout hold" : "Hold payouts"}</button>}
         {c.status !== "DISMISSED" && <button type="button" className="small" onClick={() => pause(c)}>{c.pause_tier ? "Resume tier promotion" : "Pause tier promotion"}</button>}</p>
-      {c.status === "OPEN" ? <form onSubmit={e => decide(e, c.id)}>
+      {c.status === "OPEN" ? <form onSubmit={e => decide(e, c)}>
         <fieldset className="row"><legend className="sr-only">Outcome</legend><label className="row"><input type="radio" name="outcome" value="dismiss" required /> Dismiss</label><label className="row"><input type="radio" name="outcome" value="action" /> Take action</label></fieldset>
         <label className="row"><input type="checkbox" name="hold" defaultChecked={c.hold_payouts} /> Hold payouts</label>
         <label className="row"><input type="checkbox" name="pause" defaultChecked={c.pause_tier} /> Pause tier promotion</label>
