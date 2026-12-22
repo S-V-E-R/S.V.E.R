@@ -38,9 +38,8 @@ export default function CreatorTiersPage() {
     <section>
       <h2>Payouts</h2>
       <ul>
-        <li>Payday is every other Friday at noon Eastern. Your available balance is sent by standard transfer and usually arrives in about 2 business days. There&apos;s no minimum.</li>
-        <li>Earnings from card payments, including Valor its buyer bought and ad campaigns paid for that recently, settle for 5 days before they can be paid out. Studio shows how much is settling; whatever is still settling on payday is paid on the next one.</li>
-        <li>Early Pay: between paydays you can withdraw up to 75% of the settled earnings you&apos;ve made since the last payday, once a day. A standard Early Pay is free. An instant one arrives in minutes on an eligible debit card for Stripe&apos;s 1% fee, shown before you confirm.</li>
+        <li>Payday is every other Friday at noon Eastern. Your whole available balance is sent by standard transfer and usually arrives in about 2 business days. There&apos;s no minimum.</li>
+        <li>Early Pay: between paydays you can withdraw up to 75% of what you&apos;ve earned since the last payday, once a day. A standard Early Pay is free. An instant one arrives in minutes on an eligible debit card for Stripe&apos;s 1% fee, shown before you confirm.</li>
         <li>The 25% that waits for payday covers refunds and disputes that arrive in the meantime. Whatever is left is paid on payday.</li>
         <li>S.V.E.R pays Stripe&apos;s payout and account fees.</li>
         <li>Streamers aged 13 to 17 are paid through an account owned by a parent or guardian.</li>
