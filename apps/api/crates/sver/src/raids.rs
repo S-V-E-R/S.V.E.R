@@ -94,6 +94,17 @@ async fn start(
     if recent {
         return Err(Fail::conflict("You can raid once every 10 minutes."));
     }
+    // Every start alerts its target, so cancelled ones are limited too. Counted per raider, so a
+    // restarted stream doesn't reset it.
+    let limited: bool = sqlx::query_scalar("SELECT count(*)>=3 FROM raids WHERE raider_id=$1 AND created_at>now()-interval '10 minutes'")
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if limited {
+        return Err(Fail::conflict(
+            "You've started 3 raids in 10 minutes. Try again in a few minutes.",
+        ));
+    }
     let id = profiles::new_id();
     sqlx::query("INSERT INTO raids(id,raider_id,broadcast_id,target_id,target_broadcast_id,execute_at) VALUES($1,$2,$3,$4,$5,now()+make_interval(secs=>$6))")
         .bind(&id).bind(&user.id).bind(&broadcast).bind(&target_id).bind(&target_broadcast).bind(COUNTDOWN_SECONDS)
