@@ -6,6 +6,8 @@ on:
   pull_request_target:
     types: [opened, closed, synchronize]
 
+# With read-only `actions`, signing doesn't re-run the pull request's failed check: once a contributor
+# has signed, a maintainer re-runs it (Actions, the failed CLA run, Re-run failed jobs).
 permissions:
   actions: read
   contents: write
