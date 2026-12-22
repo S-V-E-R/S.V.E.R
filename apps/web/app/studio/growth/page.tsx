@@ -27,7 +27,7 @@ export default async function StudioGrowth() {
   const locked = growth.achievements.filter(a => !a.earned_at);
   return <><h1>Growth</h1>
     <Section title={`Creator tier · ${tier.name}`} intro={`You keep ${tier.split}% of subscriptions and gift subs. Tiers are checked every Monday against the last 90 days and never go down; viewer numbers count Trusted viewers only.`}>
-      {tier.held && <p className="form-message">Promotion is paused while a staff review of your streams is open.</p>}
+      {tier.held && <p className="form-message">Staff have paused promotion after reviewing your streams.</p>}
       {next ? <table className="table"><thead><tr><th>Last 90 days</th><th>You</th><th>{next.name} ({next.split}%)</th></tr></thead>
         <tbody>{TIER_METRICS.map(([key, label]) => <tr key={key}><td>{label}</td><td>{tier.metrics[key].toLocaleString()}</td><td>{tier.metrics[key] >= next.requirements[key] && <StatusMark ok />}{next.requirements[key].toLocaleString()}</td></tr>)}</tbody></table>
         : <p>You&apos;re at the top tier.</p>}

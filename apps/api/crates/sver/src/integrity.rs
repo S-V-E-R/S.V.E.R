@@ -516,8 +516,8 @@ pub struct Decision {
     pause_tier: bool,
 }
 /// POST /api/admin/integrity/{id}/decision: staff only. Dismissing records nothing against the
-/// streamer and clears any payout hold; "action" keeps or lifts the payout hold and records the
-/// tier pause. Strikes go through the user's standing page so they keep the normal appeal path.
+/// streamer and clears any payout hold; "action" keeps or lifts the payout hold and sets the tier
+/// pause. Strikes go through the user's standing page so they keep the normal appeal path.
 pub async fn decide(
     State(app): State<App>,
     jar: CookieJar,
@@ -625,10 +625,13 @@ async fn payouts_held(tx: &mut PgConnection, owner: &str) -> Res<bool> {
 #[derive(Deserialize)]
 pub struct Hold {
     hold: bool,
+    /// Left out: the tier pause stays as it is.
+    pause_tier: Option<bool>,
     note: Option<String>,
 }
 /// POST /api/admin/integrity/{id}/hold: staff only. Holds or lifts the streamer's payouts on an
 /// open or actioned case; payday, Early Pay and resumed payouts skip them while any case holds.
+/// The same goes for tier promotion with `pause_tier`.
 pub async fn hold(
     State(app): State<App>,
     jar: CookieJar,
@@ -638,25 +641,48 @@ pub async fn hold(
     let actor = safety::staff_write(&app, &jar).await?;
     let note = safety::note(input.note.as_deref(), "note", true)?;
     let mut tx = app.db.begin().await?;
-    let (owner, status, _, self_review) = lock_case(&mut tx, &id, &actor.id).await?;
+    let (owner, status, was_held, self_review) = lock_case(&mut tx, &id, &actor.id).await?;
     if status == "DISMISSED" {
         return Err(Fail::conflict("This case was dismissed."));
     }
-    sqlx::query("UPDATE integrity_cases SET hold_payouts=$2 WHERE id=$1")
-        .bind(&id)
-        .bind(input.hold)
-        .execute(&mut *tx)
-        .await?;
-    audit_hold(
-        &mut tx,
-        &actor.id,
-        &owner,
-        &id,
-        input.hold,
-        &note,
-        self_review,
+    sqlx::query(
+        "UPDATE integrity_cases SET hold_payouts=$2,pause_tier=coalesce($3,pause_tier) WHERE id=$1",
     )
+    .bind(&id)
+    .bind(input.hold)
+    .bind(input.pause_tier)
+    .execute(&mut *tx)
     .await?;
+    if let Some(pause) = input.pause_tier {
+        safety::audit(
+            &mut tx,
+            Some(&actor.id),
+            if pause {
+                "integrity_tier_paused"
+            } else {
+                "integrity_tier_resumed"
+            },
+            "user",
+            &owner,
+            &[],
+            &note,
+            json!({"case_id": id}),
+            self_review,
+        )
+        .await?;
+    }
+    if input.hold != was_held || input.pause_tier.is_none() {
+        audit_hold(
+            &mut tx,
+            &actor.id,
+            &owner,
+            &id,
+            input.hold,
+            &note,
+            self_review,
+        )
+        .await?;
+    }
     let held = payouts_held(&mut tx, &owner).await?;
     tx.commit().await?;
     Ok(Json(

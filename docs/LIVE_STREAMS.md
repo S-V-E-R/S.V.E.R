@@ -378,7 +378,7 @@ Snapshots of all three are stored every minute per live broadcast.
 - A sudden jump in sessions that is not explained by a raid, MAGNet handoff or go-live alert puts the new arrivals in a 5-minute provisional window measured from when they were flagged. They count only after it ends and only if they pass.
 - Automatic actions are limited to not counting sessions. Optional chat protection during a spike (followers-only for 10 minutes) is offered to the streamer and moderators as a one-click prompt; it is never turned on silently and it always expires.
 - A broadcast whose excluded share stays high across several windows opens a case in the staff integrity queue in `/admin`. Staff see aggregate evidence (counts, networks by type, timing patterns), never raw IPs.
-- Only staff can act on a case: dismiss, hold payouts for review (which also keeps the channel out of MAGNet), pause tier promotion, or issue a strike under the Profiles rules. Every action is audited and can be appealed like other strikes. A streamer can never clear their own case.
+- Only staff can act on a case: dismiss, hold payouts for review (which also keeps the channel out of MAGNet), pause tier promotion (until staff lift it), or issue a strike under the Profiles rules. Every action is audited and can be appealed like other strikes. A streamer can never clear their own case.
 
 ### What streamers see
 

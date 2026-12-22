@@ -105,12 +105,32 @@ pub async fn exercise(e: &Env) {
     assert_eq!(check(e).await, 0, "149 followers is one short");
     e.sql("INSERT INTO follows(follower_id,following_id) VALUES('rt-f150','rt-owner')")
         .await;
-    // An open integrity case holds promotion until it's closed.
+    // Staff can pause promotion on an integrity case, and lift the pause after deciding it. The
+    // open case left afterwards holds nothing back: anyone can send bots at a channel.
+    let decider = staff(e, "rt-decider", "RtDecider").await;
+    let pause = |on: bool| {
+        call(
+            e,
+            "POST",
+            "/api/admin/integrity/rt-case/hold",
+            Some(&decider),
+            json!({"hold": false, "pause_tier": on, "note": "Reviewing paid traffic"}),
+        )
+    };
     e.sql("INSERT INTO integrity_cases(id,broadcast_id,owner_id,evidence) VALUES('rt-case','rt-b1','rt-owner','{}')").await;
-    assert_eq!(check(e).await, 0);
+    assert_eq!(pause(true).await.0, StatusCode::OK);
+    assert_eq!(check(e).await, 0, "paused by staff");
+    e.sql("UPDATE integrity_cases SET status='ACTIONED',decided_at=now() WHERE id='rt-case'")
+        .await;
+    assert_eq!(check(e).await, 0, "still paused once actioned");
+    assert_eq!(pause(false).await.0, StatusCode::OK);
+    e.sql("UPDATE integrity_cases SET status='OPEN',decided_at=NULL WHERE id='rt-case'")
+        .await;
+    assert_eq!(check(e).await, 1, "an open case alone never counts");
     e.sql("UPDATE integrity_cases SET status='DISMISSED',decided_at=now() WHERE id='rt-case'")
         .await;
-    assert_eq!(check(e).await, 1);
+    e.sql("DELETE FROM staff_roles WHERE user_id='rt-decider'")
+        .await;
     let (_, tier) = call(e, "GET", "/api/me/tier", Some(&owner), Value::Null).await;
     assert_eq!(tier["name"], "Trailblazer");
     assert_eq!(tier["split"], 70);
