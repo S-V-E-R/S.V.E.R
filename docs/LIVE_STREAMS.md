@@ -266,7 +266,7 @@ Correlate WebRTC leases with actual SRS sessions where possible. CDN playback he
 | Reveal/rotate stream key | Own key, step-up | No | No access to another account's secret |
 | Platform ban, strike, username reset | No | No | Yes, staff step-up |
 
-A moderator cannot sanction the owner, themselves, another appointed moderator or platform staff. The owner can remove a moderator before sanctioning them. Staff-role changes remain operator-CLI only under Module 2; channel roles never grant `/admin` access. Appointed moderators must have verified accounts in good standing; removal/restriction takes effect on the next action, not after a long permission cache expires.
+A moderator cannot sanction the owner, themselves, another appointed moderator or platform staff. The owner can remove a moderator before sanctioning them. Staff-role changes remain operator-CLI only under Module 2; channel roles never grant `/admin` access. What platform staff do as staff in someone else's channel is logged twice: in that channel's log and in the staff audit log (`/admin/audit`), in the same transaction. Appointed moderators must have verified accounts in good standing; removal/restriction takes effect on the next action, not after a long permission cache expires.
 
 - Timeout duration is an integer 60–1,209,600 seconds. A new timeout replaces the old end time and does not clear a ban. Expiry is checked against database time without waiting for a cleanup timer.
 - Bans last until lifted. **Decided:** channel bans prevent chat and signed-in playback; this requires playback-access enforcement and still cannot prevent logged-out public viewing.
