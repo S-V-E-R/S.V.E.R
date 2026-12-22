@@ -149,11 +149,11 @@ A public page at `/open-data`, linked from About and the footer, showing how S.V
 - Wall sales ([WALL.md](WALL.md)), as their own line
 - platform supporter subscriptions ([SUPPORTERS.md](SUPPORTERS.md)), as their own line
 
-**Privacy rules:** no per-person or per-channel numbers. A weekly figure below 10 is shown as "fewer than 10". If fewer than 10 creators were paid in a month, that month's money is combined with the next.
+**Privacy rules:** no per-person or per-channel numbers. A weekly figure below 10 is shown as "fewer than 10". If fewer than 10 creators were paid in a month, that month's money is combined with the next, until 10 different people were paid across the combined months (the same person paid in several months counts once; December 21, 2026).
 
 **How it's built:**
 - A nightly job writes the figures to a `public_stats` table.
-- The page reads only that table and is cached.
+- The page reads only that table, plus who was paid in which month for the rule above, and is cached.
 - Each chart has a CSV download and a one-line note on how it's counted.
 - Charts use the theme tokens.
 

@@ -616,6 +616,41 @@ async fn open_data(e: &Env) {
         json!([]),
         "no month has had 10 paid creators yet"
     );
+    // The same 5 people paid in two months aren't 10 creators; 10 different people are, and those
+    // months then show as one row.
+    let pay = |people: &'static str, months_ago: i32| {
+        sqlx::query("INSERT INTO payout_runs(id,user_id,kind,amount_cents,status,completed_at) SELECT 'od-run-'||$2||'-'||id,id,'payday',100,'paid',date_trunc('month',now())-make_interval(months=>$2)+interval '1 day' FROM users WHERE id ~ $1")
+            .bind(people)
+            .bind(months_ago)
+            .execute(&e.app.db)
+    };
+    let month_name = |ago: i32| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT to_char(date_trunc('month',now())-make_interval(months=>$1),'YYYY-MM')",
+        )
+        .bind(ago)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+    };
+    let last = month_name(2).await;
+    pay("^od-[0-4]$", 3).await.unwrap();
+    pay("^od-[0-4]$", 2).await.unwrap();
+    let (_, data) = get(e, "/api/open-data", None).await;
+    assert!(
+        data["monthly"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["period"].as_str().unwrap() > last.as_str()),
+        "{data}"
+    );
+    pay("^od-[5-9]$", 2).await.unwrap();
+    let (_, data) = get(e, "/api/open-data", None).await;
+    assert_eq!(data["monthly"][0]["period"], last);
+    assert_eq!(data["monthly"][0]["from"], month_name(11).await);
+    e.sql("DELETE FROM payout_runs WHERE id LIKE 'od-run-%'")
+        .await;
     let (status, csv) = get_text(e, "/api/open-data/weekly.csv").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
