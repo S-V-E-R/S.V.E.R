@@ -14,6 +14,7 @@ type Payouts = {
   earnings_tenths: number;
 };
 type Tier = { name: string; split: number; next: { name: string } | null };
+type Account = { has_password: boolean; reauthenticated: boolean };
 type Run = { id: string; kind: "payday" | "early_standard" | "early_instant" | "final"; amount_cents: number; fee_cents: number; status: string; error: string | null; created_at: string };
 type Summary = { available_cents: number; pending_cents: number; next_payday: string; early: { limit_cents: number; used_today: boolean; percent: number; instant_fee_percent: number }; enabled: boolean; held: boolean; history: Run[] };
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -26,18 +27,29 @@ export default function StudioPayouts() {
   const [data, setData] = useState<Payouts | null>(null);
   const [tier, setTier] = useState<Tier | null>(null);
   const [summary, setSummary] = useState<Summary | null>(null);
+  const [account, setAccount] = useState<Account | null>(null);
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const load = useCallback(async () => {
-    const [p, t, s] = await Promise.all([send<Payouts>("GET", "/api/me/payouts"), send<Tier>("GET", "/api/me/tier"), send<Summary>("GET", "/api/me/payouts/summary")]);
+    const [p, t, s, me] = await Promise.all([send<Payouts>("GET", "/api/me/payouts"), send<Tier>("GET", "/api/me/tier"), send<Summary>("GET", "/api/me/payouts/summary"), send<Account>("GET", "/api/auth/me")]);
     if (p.ok) setData(p.data); else setError(p.error);
     if (t.ok) setTier(t.data);
     if (s.ok) setSummary(s.data);
+    if (me.ok) setAccount(me.data);
   }, []);
   useLoad(load);
   async function setup() {
     setBusy(true); setError("");
-    const result = await send<{ url: string }>("POST", "/api/me/payouts/setup");
+    if (password) {
+      const primary = await send("POST", "/api/auth/reauth", { password });
+      setPassword("");
+      if (!primary.ok) { setError(primary.error); setBusy(false); return; }
+      setAccount(previous => previous && { ...previous, reauthenticated: true });
+    }
+    const result = await send<{ url: string }>("POST", "/api/me/payouts/setup", { code });
+    setCode("");
     if (result.ok) window.location.assign(result.data.url);
     else { setError(result.error); setBusy(false); }
   }
@@ -71,7 +83,7 @@ export default function StudioPayouts() {
         {summary.history.length > 0 && <table className="table"><thead><tr><th>Date</th><th>Type</th><th>Amount</th><th>Status</th></tr></thead>
           <tbody>{summary.history.map(run => <tr key={run.id}><td>{new Date(run.created_at).toLocaleDateString()}</td><td>{KIND[run.kind]}</td><td>{money(run.amount_cents)}{run.fee_cents > 0 && <span className="muted"> (fee {money(run.fee_cents)})</span>}</td><td>{run.status}{run.error && <span className="muted"> · {run.error}</span>}</td></tr>)}</tbody></table>}
       </>}
-      <p className="muted">{data.can_earn ? "Your channel can receive tributes and subscriptions." : "Finish payout setup to start earning."}</p>
+      <p className="muted">{data.can_earn ? "Your channel can receive tributes and subscriptions." : ready && a?.details_submitted ? "Your channel can't earn while it's restricted." : "Finish payout setup to start earning."}</p>
     </Section>
     <Section title="Payout setup" intro="Payouts go through Stripe Connect. Stripe collects your identity, bank details and tax form; S.V.E.R never sees them.">
       <ul className="list">
@@ -83,8 +95,13 @@ export default function StudioPayouts() {
       {data.guardian && <p className="form-message">You&apos;re under 18, so a parent or legal guardian must complete Stripe onboarding, accept Stripe&apos;s Connected Account Agreement and receive the payouts.</p>}
       {a && !a.details_submitted && a.requirements.length > 0 && <p className="muted">Stripe still needs {a.requirements.length} item{a.requirements.length === 1 ? "" : "s"}.</p>}
       {a?.details_submitted && !a.payouts_enabled && <p className="muted">Stripe is reviewing your details. Payouts turn on when it&apos;s done.</p>}
+      {data.available && ready && <>
+        <p className="muted">This is where your bank account is set, so it needs a sign-in confirmation from the last five minutes and a fresh authenticator or recovery code.</p>
+        {account?.has_password ? <label className="field"><span>Current password {account.reauthenticated ? "(optional while recently confirmed)" : ""}</span><input type="password" autoComplete="current-password" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></label> : account && <p><Link href="/account">Confirm your linked sign-in method in Account security</Link>, then return here.</p>}
+        <label className="field"><span>Authenticator or recovery code</span><input autoComplete="one-time-code" maxLength={64} value={code} disabled={busy} onChange={event => setCode(event.target.value)} /></label>
+      </>}
       {!data.available ? <p className="muted">Payouts aren&apos;t available yet.</p>
-        : <button type="button" disabled={busy || !ready} onClick={setup}>{a?.details_submitted ? "Open Stripe dashboard" : a ? "Continue setup" : "Set up payouts"}</button>}
+        : <button type="button" disabled={busy || !ready || !code} onClick={setup}>{a?.details_submitted ? "Open Stripe dashboard" : a ? "Continue setup" : "Set up payouts"}</button>}
       {error && <p role="alert" className="form-message error">{error}</p>}
     </Section>
   </>;

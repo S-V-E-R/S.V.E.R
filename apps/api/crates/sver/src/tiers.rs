@@ -1,7 +1,7 @@
 //! Creator tiers (docs/SUPPORT.md "Creator tiers"): Scout, Trailblazer, Pioneer and Pathfinder,
 //! checked weekly (Monday 00:01 Eastern) against the last 90 days. A streamer moves up when they
-//! meet every requirement of a higher tier; tiers never go down, and an open staff integrity case
-//! holds promotion. The tier sets the subscription split; viewer numbers use the Trusted count.
+//! meet every requirement of a higher tier; tiers never go down, and staff can pause promotion on an
+//! integrity case. The tier sets the subscription split; viewer numbers use the Trusted count.
 use crate::{
     App,
     profiles::{self, Res},
@@ -105,17 +105,18 @@ pub async fn metrics(db: &mut PgConnection, owner: &str) -> Res<Metrics> {
         (SELECT count(DISTINCT (started_at AT TIME ZONE 'America/New_York')::date) FROM broadcasts WHERE owner_id=$1 AND started_at>now()-interval '90 days') AS days_active")
         .bind(owner).fetch_one(db).await?)
 }
+/// Only a pause staff set counts. An open case alone never does: anyone can send bots at a channel.
 async fn held(db: &mut PgConnection, owner: &str) -> Res<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM integrity_cases WHERE owner_id=$1 AND status='OPEN')",
+        "SELECT EXISTS(SELECT 1 FROM integrity_cases WHERE owner_id=$1 AND pause_tier)",
     )
     .bind(owner)
     .fetch_one(db)
     .await?)
 }
 
-/// Re-checks one streamer: promotes to the highest earned tier, never down, unless an open
-/// integrity case holds promotion. Returns the tier after the check.
+/// Re-checks one streamer: promotes to the highest earned tier, never down, unless staff paused
+/// promotion on an integrity case. Returns the tier after the check.
 pub async fn check(db: &mut PgConnection, owner: &str) -> Res<i16> {
     let current = tier_of(db, owner).await?;
     let target = if held(db, owner).await? {

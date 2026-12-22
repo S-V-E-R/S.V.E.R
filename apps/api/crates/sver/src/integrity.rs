@@ -450,14 +450,14 @@ pub async fn tick(app: &App) -> Res<()> {
         tx.commit().await?;
     }
     // Retention: session rows 30 days after the broadcast ends, snapshots 1 year, closed cases
-    // 1 year after their decision.
+    // 1 year after their decision (one that still holds payouts or pauses tiers stays).
     sqlx::query("DELETE FROM playback_leases l USING broadcasts b WHERE b.id=l.broadcast_id AND b.ended_at<now()-interval '30 days'")
         .execute(&app.db).await?;
     sqlx::query("DELETE FROM integrity_snapshots WHERE taken_at<now()-interval '1 year'")
         .execute(&app.db)
         .await?;
     sqlx::query(
-        "DELETE FROM integrity_cases WHERE status<>'OPEN' AND NOT hold_payouts AND decided_at<now()-interval '1 year'",
+        "DELETE FROM integrity_cases WHERE status<>'OPEN' AND NOT hold_payouts AND NOT pause_tier AND decided_at<now()-interval '1 year'",
     )
     .execute(&app.db)
     .await?;
@@ -510,14 +510,13 @@ pub async fn admin_cases(State(app): State<App>, jar: CookieJar) -> Res<Json<Val
 pub struct Decision {
     outcome: String,
     note: Option<String>,
-    #[serde(default)]
-    hold_payouts: bool,
-    #[serde(default)]
-    pause_tier: bool,
+    /// Whichever is left out stays as it is.
+    hold_payouts: Option<bool>,
+    pause_tier: Option<bool>,
 }
 /// POST /api/admin/integrity/{id}/decision: staff only. Dismissing records nothing against the
-/// streamer and clears any payout hold; "action" keeps or lifts the payout hold and records the
-/// tier pause. Strikes go through the user's standing page so they keep the normal appeal path.
+/// streamer and clears any payout hold; "action" keeps or lifts the payout hold and sets the tier
+/// pause. Strikes go through the user's standing page so they keep the normal appeal path.
 pub async fn decide(
     State(app): State<App>,
     jar: CookieJar,
@@ -527,7 +526,7 @@ pub async fn decide(
     let actor = safety::staff_write(&app, &jar).await?;
     let note = safety::note(input.note.as_deref(), "note", true)?;
     let (status, hold, pause) = match input.outcome.as_str() {
-        "dismiss" => ("DISMISSED", false, false),
+        "dismiss" => ("DISMISSED", Some(false), Some(false)),
         "action" => ("ACTIONED", input.hold_payouts, input.pause_tier),
         _ => return Err(Fail::field("outcome", "Choose dismiss or action.")),
     };
@@ -536,9 +535,9 @@ pub async fn decide(
     if open != "OPEN" {
         return Err(Fail::conflict("This case has already been decided."));
     }
-    sqlx::query("UPDATE integrity_cases SET status=$2,hold_payouts=$3,pause_tier=$4,note=$5,decided_by=$6,decided_at=now() WHERE id=$1")
+    let (hold, pause): (bool, bool) = sqlx::query_as("UPDATE integrity_cases SET status=$2,hold_payouts=coalesce($3,hold_payouts),pause_tier=coalesce($4,pause_tier),note=$5,decided_by=$6,decided_at=now() WHERE id=$1 RETURNING hold_payouts,pause_tier")
         .bind(&id).bind(status).bind(hold).bind(pause).bind(&note).bind(&actor.id)
-        .execute(&mut *tx).await?;
+        .fetch_one(&mut *tx).await?;
     safety::audit(
         &mut tx,
         Some(&actor.id),
@@ -624,11 +623,14 @@ async fn payouts_held(tx: &mut PgConnection, owner: &str) -> Res<bool> {
 
 #[derive(Deserialize)]
 pub struct Hold {
-    hold: bool,
+    /// Whichever is left out stays as it is.
+    hold: Option<bool>,
+    pause_tier: Option<bool>,
     note: Option<String>,
 }
 /// POST /api/admin/integrity/{id}/hold: staff only. Holds or lifts the streamer's payouts on an
 /// open or actioned case; payday, Early Pay and resumed payouts skip them while any case holds.
+/// The same goes for tier promotion with `pause_tier`.
 pub async fn hold(
     State(app): State<App>,
     jar: CookieJar,
@@ -637,30 +639,47 @@ pub async fn hold(
 ) -> Res<Json<Value>> {
     let actor = safety::staff_write(&app, &jar).await?;
     let note = safety::note(input.note.as_deref(), "note", true)?;
+    if input.hold.is_none() && input.pause_tier.is_none() {
+        return Err(Fail::field("hold", "Choose what to change."));
+    }
     let mut tx = app.db.begin().await?;
-    let (owner, status, _, self_review) = lock_case(&mut tx, &id, &actor.id).await?;
+    let (owner, status, was_held, self_review) = lock_case(&mut tx, &id, &actor.id).await?;
     if status == "DISMISSED" {
         return Err(Fail::conflict("This case was dismissed."));
     }
-    sqlx::query("UPDATE integrity_cases SET hold_payouts=$2 WHERE id=$1")
-        .bind(&id)
-        .bind(input.hold)
-        .execute(&mut *tx)
-        .await?;
-    audit_hold(
-        &mut tx,
-        &actor.id,
-        &owner,
-        &id,
-        input.hold,
-        &note,
-        self_review,
+    sqlx::query(
+        "UPDATE integrity_cases SET hold_payouts=coalesce($2,hold_payouts),pause_tier=coalesce($3,pause_tier) WHERE id=$1",
     )
+    .bind(&id)
+    .bind(input.hold)
+    .bind(input.pause_tier)
+    .execute(&mut *tx)
     .await?;
+    if let Some(pause) = input.pause_tier {
+        safety::audit(
+            &mut tx,
+            Some(&actor.id),
+            if pause {
+                "integrity_tier_paused"
+            } else {
+                "integrity_tier_resumed"
+            },
+            "user",
+            &owner,
+            &[],
+            &note,
+            json!({"case_id": id}),
+            self_review,
+        )
+        .await?;
+    }
+    if let Some(hold) = input.hold {
+        audit_hold(&mut tx, &actor.id, &owner, &id, hold, &note, self_review).await?;
+    }
     let held = payouts_held(&mut tx, &owner).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"hold_payouts": input.hold, "payouts_held": held}),
+        json!({"hold_payouts": input.hold.unwrap_or(was_held), "payouts_held": held}),
     ))
 }
 

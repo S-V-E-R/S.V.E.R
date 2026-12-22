@@ -378,7 +378,7 @@ Snapshots of all three are stored every minute per live broadcast.
 - A sudden jump in sessions that is not explained by a raid, MAGNet handoff or go-live alert puts the new arrivals in a 5-minute provisional window measured from when they were flagged. They count only after it ends and only if they pass.
 - Automatic actions are limited to not counting sessions. Optional chat protection during a spike (followers-only for 10 minutes) is offered to the streamer and moderators as a one-click prompt; it is never turned on silently and it always expires.
 - A broadcast whose excluded share stays high across several windows opens a case in the staff integrity queue in `/admin`. Staff see aggregate evidence (counts, networks by type, timing patterns), never raw IPs.
-- Only staff can act on a case: dismiss, hold payouts for review (which also keeps the channel out of MAGNet), pause tier promotion, or issue a strike under the Profiles rules. Every action is audited and can be appealed like other strikes. A streamer can never clear their own case.
+- Only staff can act on a case: dismiss, hold payouts for review (which also keeps the channel out of MAGNet), pause tier promotion (until staff lift it), or issue a strike under the Profiles rules. Every action is audited and can be appealed like other strikes. A streamer can never clear their own case.
 
 ### What streamers see
 
@@ -387,7 +387,7 @@ Creator Studio shows the public count and, after the stream, "n viewers were not
 ### Privacy and retention
 
 - IP addresses are kept only as keyed hashes (network prefix and full address) with a key rotated every 30 days, so they can't be reversed or linked across months.
-- Session-level integrity rows are deleted 30 days after the broadcast ends. Per-broadcast snapshots are kept for 1 year; open staff cases keep their evidence until closed plus 1 year.
+- Session-level integrity rows are deleted 30 days after the broadcast ends. Per-broadcast snapshots are kept for 1 year; open staff cases keep their evidence until closed plus 1 year, or until staff lift a payout hold or tier pause they set.
 - The Privacy Policy describes this counting in plain words.
 
 ### Storage and API outline

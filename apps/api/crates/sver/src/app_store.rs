@@ -570,7 +570,11 @@ async fn refresh(app: &App, store: &str, id: &str, env: Env, voided: Option<i64>
     ledger::lock(&mut tx, &format!("store:{store}:{id}")).await?;
     let found = match store {
         "apple" => apple::transaction(&app.http, c, env, id).await?,
-        _ => google::purchase(&app.http, c, id).await?,
+        // Google's voided list confirms the refund even when the purchase itself can't be read.
+        _ => match google::purchase(&app.http, c, id).await {
+            Ok(None) | Err(_) if voided.is_some() => voided_row(&mut tx, id, env).await?,
+            read => read?,
+        },
     };
     let Some(mut found) = found else {
         eprintln!("store_event=missing store={store} id={id}");
@@ -584,6 +588,27 @@ async fn refresh(app: &App, store: &str, id: &str, env: Env, voided: Option<i64>
     tx.commit().await?;
     consume(app, &found).await;
     Ok(())
+}
+
+/// A Google purchase from its stored row, enough to refund it but never to credit it.
+async fn voided_row(tx: &mut PgConnection, id: &str, env: Env) -> Res<Option<Found>> {
+    let row: Option<(String, i32)> = sqlx::query_as(
+        "SELECT product_id,quantity FROM store_purchases WHERE store='google' AND store_id=$1",
+    )
+    .bind(id)
+    .fetch_optional(tx)
+    .await?;
+    Ok(row.map(|(product, quantity)| Found {
+        store: "google",
+        id: id.into(),
+        product,
+        quantity: quantity.into(),
+        token: None,
+        env,
+        state: State::Void,
+        refunded_milli: None,
+        raw: Value::Null,
+    }))
 }
 
 /// The notification path's last segment must equal `STORE_NOTIFY_SECRET` (compared in constant
