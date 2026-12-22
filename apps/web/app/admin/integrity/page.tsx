@@ -35,7 +35,7 @@ export default function Integrity() {
   async function pause(c: Case) {
     const note = window.prompt(c.pause_tier ? "Why resume tier promotion?" : "Why pause tier promotion?");
     if (!note) return;
-    const r = await send("POST", `/api/admin/integrity/${c.id}/hold`, { hold: c.hold_payouts, pause_tier: !c.pause_tier, note });
+    const r = await send("POST", `/api/admin/integrity/${c.id}/hold`, { pause_tier: !c.pause_tier, note });
     setState(!r.ok ? r : { saved: c.pause_tier ? "Tier promotion resumed on this case." : "Tier promotion paused." });
     load();
   }

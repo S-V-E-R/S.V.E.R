@@ -624,8 +624,8 @@ async fn payouts_held(tx: &mut PgConnection, owner: &str) -> Res<bool> {
 
 #[derive(Deserialize)]
 pub struct Hold {
-    hold: bool,
-    /// Left out: the tier pause stays as it is.
+    /// Whichever is left out stays as it is.
+    hold: Option<bool>,
     pause_tier: Option<bool>,
     note: Option<String>,
 }
@@ -640,13 +640,16 @@ pub async fn hold(
 ) -> Res<Json<Value>> {
     let actor = safety::staff_write(&app, &jar).await?;
     let note = safety::note(input.note.as_deref(), "note", true)?;
+    if input.hold.is_none() && input.pause_tier.is_none() {
+        return Err(Fail::field("hold", "Choose what to change."));
+    }
     let mut tx = app.db.begin().await?;
     let (owner, status, was_held, self_review) = lock_case(&mut tx, &id, &actor.id).await?;
     if status == "DISMISSED" {
         return Err(Fail::conflict("This case was dismissed."));
     }
     sqlx::query(
-        "UPDATE integrity_cases SET hold_payouts=$2,pause_tier=coalesce($3,pause_tier) WHERE id=$1",
+        "UPDATE integrity_cases SET hold_payouts=coalesce($2,hold_payouts),pause_tier=coalesce($3,pause_tier) WHERE id=$1",
     )
     .bind(&id)
     .bind(input.hold)
@@ -671,22 +674,13 @@ pub async fn hold(
         )
         .await?;
     }
-    if input.hold != was_held || input.pause_tier.is_none() {
-        audit_hold(
-            &mut tx,
-            &actor.id,
-            &owner,
-            &id,
-            input.hold,
-            &note,
-            self_review,
-        )
-        .await?;
+    if let Some(hold) = input.hold {
+        audit_hold(&mut tx, &actor.id, &owner, &id, hold, &note, self_review).await?;
     }
     let held = payouts_held(&mut tx, &owner).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"hold_payouts": input.hold, "payouts_held": held}),
+        json!({"hold_payouts": input.hold.unwrap_or(was_held), "payouts_held": held}),
     ))
 }
 

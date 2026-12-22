@@ -114,11 +114,16 @@ pub async fn exercise(e: &Env) {
             "POST",
             "/api/admin/integrity/rt-case/hold",
             Some(&decider),
-            json!({"hold": false, "pause_tier": on, "note": "Reviewing paid traffic"}),
+            json!({"pause_tier": on, "note": "Reviewing paid traffic"}),
         )
     };
-    e.sql("INSERT INTO integrity_cases(id,broadcast_id,owner_id,evidence) VALUES('rt-case','rt-b1','rt-owner','{}')").await;
-    assert_eq!(pause(true).await.0, StatusCode::OK);
+    e.sql("INSERT INTO integrity_cases(id,broadcast_id,owner_id,evidence,hold_payouts) VALUES('rt-case','rt-b1','rt-owner','{}',true)").await;
+    // Another staff member's payout hold stays: only what was asked for changes.
+    let (status, paused) = pause(true).await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    assert_eq!(paused["payouts_held"], true, "the payout hold stays");
+    e.sql("UPDATE integrity_cases SET hold_payouts=false WHERE id='rt-case'")
+        .await;
     assert_eq!(check(e).await, 0, "paused by staff");
     e.sql("UPDATE integrity_cases SET status='ACTIONED',decided_at=now() WHERE id='rt-case'")
         .await;
