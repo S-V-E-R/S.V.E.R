@@ -29,8 +29,7 @@ export async function proxy(request: NextRequest) {
     if (moved) return moved;
   }
   // Share cards are cached per address, a 404 included, so an address that can't have one stops here.
-  // ponytail: 9,999 tile numbers for 1,000 cells (unpaid holds use numbers up); raise it if they run out.
-  if (segments[0] === "wall" && segments.length > 2 && !/^[1-9]\d{0,3}$/.test(segments[1])) return noCard();
+  if (segments[0] === "wall" && segments.length > 2 && !(await liveTile(segments[1]))) return noCard();
   if (segments.length === 0 || STATIC.has(segments[0])) {
     // Signed-in pages read this to bring a signed-out visitor back here after login (loginPath in app/session.ts).
     // Always set here, so a value sent by the client never reaches a page.
@@ -52,6 +51,18 @@ export async function proxy(request: NextRequest) {
     return to(request, `/${first}${TABS[tab] ?? ""}`, 308, search);
   }
   return (await rehome(request, "", first, rest)) ?? NextResponse.next();
+}
+
+/** Whether this is the plain number of a tile on the Wall now. */
+async function liveTile(n: string) {
+  if (!/^[1-9]\d{0,8}$/.test(n)) return false;
+  try {
+    const response = await fetch(`${api()}/api/wall`, { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    const wall: { tiles: { n: number; state: string }[] } | null = response.ok ? await response.json() : null;
+    return wall?.tiles.some(t => t.n === Number(n) && t.state === "live") ?? false;
+  } catch {
+    return false;
+  }
 }
 
 /** Sends {prefix}/{name}/{rest} to the channel's current name: 302 during a rename hold, 308 to its casing. */

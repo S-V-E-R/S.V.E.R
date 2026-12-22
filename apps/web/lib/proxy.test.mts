@@ -9,12 +9,13 @@ const { proxy } = await import("../proxy.ts");
 
 test("an address with no share card never reaches the card's cache", async t => {
   t.mock.method(globalThis, "fetch", async (url: string) =>
-    url.endsWith("/api/channels/Ada/resolve") ? Response.json({ username: "Ada" }) : new Response(null, { status: 404 }));
+    url.endsWith("/api/wall") ? Response.json({ tiles: [{ n: 7, state: "live" }, { n: 8, state: "held" }, { n: 12345, state: "live" }] })
+      : url.endsWith("/api/channels/Ada/resolve") ? Response.json({ username: "Ada" }) : new Response(null, { status: 404 }));
   const status = async (path: string) => (await proxy(new NextRequest(`https://sver.test${path}`))).status;
-  for (const path of ["/wall/7", "/wall/7/opengraph-image", "/wall/9999/opengraph-image", "/Ada/opengraph-image", "/nobody", "/not-a-name"]) {
+  for (const path of ["/wall/7", "/wall/7/opengraph-image", "/wall/12345/opengraph-image", "/Ada/opengraph-image", "/nobody", "/not-a-name"]) {
     assert.equal(await status(path), 200, path);
   }
-  for (const path of ["/wall/0/opengraph-image", "/wall/07/opengraph-image", "/wall/%37/opengraph-image", "/wall/10000/opengraph-image", "/wall/x/opengraph-image", "/nobody/opengraph-image", "/not-a-name/opengraph-image"]) {
+  for (const path of ["/wall/0/opengraph-image", "/wall/07/opengraph-image", "/wall/%37/opengraph-image", "/wall/8/opengraph-image", "/wall/9/opengraph-image", "/wall/x/opengraph-image", "/nobody/opengraph-image", "/not-a-name/opengraph-image"]) {
     assert.equal(await status(path), 404, path);
   }
 });
