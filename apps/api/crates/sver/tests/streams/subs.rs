@@ -698,13 +698,16 @@ pub async fn exercise(e: &Env) {
     assert_eq!((calls(), upgrades().await), (before, (1, 0)), "not charged");
     e.sql("UPDATE checkout_sessions SET amount_cents=3501 WHERE id='cs_sb_teen'")
         .await;
-    // A declined charge changes nothing.
+    // A declined charge changes nothing, and trying again gets a fresh idempotency key.
+    let key = || e.fake.lock().unwrap().keys.last().unwrap().clone();
     e.fake.lock().unwrap().decline = Some("/v1/subscriptions/sub_sb_teen".into());
     assert_ne!(upgrade().await.0, StatusCode::OK);
     assert_eq!(upgrades().await, (1, 0));
+    let declined = key();
     e.fake.lock().unwrap().decline = None;
     let (status, upgraded) = upgrade().await;
     assert_eq!(status, StatusCode::OK, "{upgraded}");
+    assert_ne!(key(), declined, "a new key for the retry");
     assert_eq!(upgrades().await, (2, 1));
     // Its invoice counts nothing twice, and counts it alone if Stripe's answer never arrived.
     let paid = |id: &str| {

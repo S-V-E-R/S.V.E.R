@@ -526,6 +526,12 @@ async fn upgrade(
             "Choose a higher tier. To move down, cancel and subscribe again when this month ends.",
         ));
     }
+    // The row's last change, in Stripe's idempotency key: a try after a decline gets a new one.
+    let version: String = sqlx::query_scalar("SELECT (extract(epoch FROM updated_at)*1000000)::bigint::text FROM channel_subs WHERE channel_id=$1 AND user_id=$2")
+        .bind(&channel)
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
     // The new tier is set first, so a renewal still due this month counts at its new price toward
     // the under-18 cap. A refusal, or a charge Stripe declines, rolls all of this back.
     sqlx::query(
@@ -551,7 +557,7 @@ async fn upgrade(
     else {
         return Err(Fail::unavailable("Stripe sent an unexpected response."));
     };
-    stripe::post(
+    let changed = stripe::post(
         &app.http,
         &app.config.stripe,
         &format!("subscriptions/{subscription}"),
@@ -566,9 +572,19 @@ async fn upgrade(
             ("payment_behavior", "error_if_incomplete".into()),
             ("metadata[sver_tier]", tier.to_string()),
         ],
-        Some(&format!("sver-upgrade-{subscription}-{tier}")),
+        Some(&format!("sver-upgrade-{subscription}-{tier}-{version}")),
     )
-    .await?;
+    .await;
+    if let Err(failed) = changed {
+        // Stripe keeps a declined call's answer under its key, so the next try needs a new one.
+        drop(tx);
+        sqlx::query("UPDATE channel_subs SET updated_at=clock_timestamp() WHERE channel_id=$1 AND user_id=$2")
+            .bind(&channel)
+            .bind(&user.id)
+            .execute(&app.db)
+            .await?;
+        return Err(failed);
+    }
     tx.commit().await?;
     Ok(Json(json!({"tier": tier})))
 }
