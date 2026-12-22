@@ -81,37 +81,57 @@ async fn available(db: &mut PgConnection, user: &str) -> Res<i64> {
         .bind(earnings(user)).bind(user).fetch_one(db).await?;
     Ok((balance.div_euclid(10) - pending).max(0))
 }
-/// Earnings (tenths of a cent) still settling at `at`, or now: from card payments, ads, and Valor
-/// spent by someone who bought some in those days. They stay in the balance and are paid later.
+/// The creator's last payday: when its run paid them (its scheduled time if nothing was sent, the
+/// epoch before the first) and the earnings, in tenths of a cent, it left unpaid. Paydays before
+/// settling began (December 21, 2026) paid everything, so what was left is counted, not assumed.
+async fn left_by_payday(db: &mut PgConnection, user: &str) -> Res<(DateTime<Utc>, i64)> {
+    Ok(sqlx::query_as("WITH p AS (SELECT coalesce(max(created_at),$2) AS at FROM payout_runs WHERE user_id=$1 AND kind='payday' AND status<>'failed' AND created_at>=$2)
+        SELECT at,greatest(0,(SELECT coalesce(sum(e.amount),0) FROM ledger_entries e JOIN ledger_transactions t ON t.id=e.transaction_id WHERE e.account=$3 AND e.unit='usd' AND t.kind<>'payout' AND t.created_at<=at)
+            -(SELECT coalesce(sum(amount_cents+fee_cents),0)*10 FROM payout_runs WHERE user_id=$1 AND status<>'failed' AND created_at<=at))::bigint FROM p")
+        .bind(user).bind(last_payday(Utc::now()).unwrap_or_default()).bind(earnings(user)).fetch_one(db).await?)
+}
+/// Earnings (tenths of a cent) still settling: (what the last payday left settling, all now).
+/// They come from card payments, ads, and Valor spent by someone who bought some in those days.
+/// They stay in the balance and are paid later.
 // ponytail: a refund of a payment that is still settling isn't netted here, so a payout can run
 // short by that amount until the payment is `SETTLE_DAYS` old.
-async fn settling(db: &mut PgConnection, user: &str, at: Option<DateTime<Utc>>) -> Res<i64> {
-    Ok(sqlx::query_scalar("SELECT coalesce(sum(e.amount),0)::bigint FROM ledger_entries e JOIN ledger_transactions t ON t.id=e.transaction_id
-        WHERE e.account=$1 AND e.unit='usd' AND e.amount>0 AND t.created_at>coalesce($2,now())-make_interval(days=>$3) AND ($2::timestamptz IS NULL OR t.created_at<=$2)
-        AND (t.kind IN ('sub_payment','gift_purchase','ad_impression') OR (t.kind IN ('tribute','valor_sub','valor_gift') AND EXISTS(
-            SELECT 1 FROM ledger_transactions p WHERE p.kind IN ('valor_purchase','store_purchase') AND p.detail->>'user'=t.detail->>'from'
-            AND p.created_at>coalesce($2,now())-make_interval(days=>$3) AND p.created_at<=t.created_at)))")
-        .bind(earnings(user)).bind(at).bind(SETTLE_DAYS).fetch_one(db).await?)
+async fn settling(
+    db: &mut PgConnection,
+    user: &str,
+    (payday, left): (DateTime<Utc>, i64),
+) -> Res<(i64, i64)> {
+    let (then, older, newer): (i64, i64, i64) = sqlx::query_as("WITH buys AS MATERIALIZED (SELECT detail->>'user' AS buyer,created_at FROM ledger_transactions WHERE kind IN ('valor_purchase','store_purchase') AND created_at>$2-make_interval(days=>$3)),
+        earned AS (SELECT e.amount,t.created_at,CASE
+                WHEN t.kind IN ('sub_payment','gift_purchase','ad_impression') THEN t.created_at
+                WHEN t.kind IN ('tribute','valor_sub','valor_gift') THEN (SELECT max(b.created_at) FROM buys b WHERE b.buyer=t.detail->>'from' AND b.created_at<=t.created_at)
+            END AS paid_at FROM ledger_entries e JOIN ledger_transactions t ON t.id=e.transaction_id
+            WHERE e.account=$1 AND e.unit='usd' AND e.amount>0 AND t.created_at>$2-make_interval(days=>$3))
+        SELECT coalesce(sum(amount) FILTER (WHERE created_at<=$2 AND paid_at>$2-make_interval(days=>$3)),0)::bigint,
+            coalesce(sum(amount) FILTER (WHERE created_at<=$2 AND paid_at>now()-make_interval(days=>$3)),0)::bigint,
+            coalesce(sum(amount) FILTER (WHERE created_at>$2 AND paid_at>now()-make_interval(days=>$3)),0)::bigint FROM earned")
+        .bind(earnings(user)).bind(payday).bind(SETTLE_DAYS).fetch_one(db).await?;
+    // Money a payday already sent isn't settling here any more.
+    Ok((then.min(left), older.min(left) + newer))
 }
 /// Whole cents payday can send now: what's available less what's still settling.
 async fn payable(db: &mut PgConnection, user: &str) -> Res<i64> {
     let available = available(db, user).await?;
-    Ok((available - (settling(db, user, None).await? + 9) / 10).max(0))
+    let payday = left_by_payday(db, user).await?;
+    let (_, settling) = settling(db, user, payday).await?;
+    Ok((available - (settling + 9) / 10).max(0))
 }
 /// (Early Pay limit in cents, whether today's Early Pay is used).
 async fn early_limit(db: &mut PgConnection, user: &str) -> Res<(i64, bool)> {
     // Before the first payday, everything earned so far counts. Earned is net of the period's
     // refunds and disputes, so the 25% kept until payday is 25% of what is really owed.
-    let since = last_payday(Utc::now());
-    let earned: i64 = sqlx::query_scalar("SELECT coalesce(sum(e.amount),0)::bigint FROM ledger_entries e JOIN ledger_transactions t ON t.id=e.transaction_id WHERE e.account=$1 AND e.unit='usd' AND t.kind<>'payout' AND ($2::timestamptz IS NULL OR t.created_at>=$2)")
+    let payday = left_by_payday(db, user).await?;
+    let since = payday.0;
+    let earned: i64 = sqlx::query_scalar("SELECT coalesce(sum(e.amount),0)::bigint FROM ledger_entries e JOIN ledger_transactions t ON t.id=e.transaction_id WHERE e.account=$1 AND e.unit='usd' AND t.kind<>'payout' AND t.created_at>$2")
         .bind(earnings(user)).bind(since).fetch_one(&mut *db).await?;
     // What the last payday left out because it was settling counts from then on, once settled.
-    let carried = match since {
-        Some(_) => settling(db, user, since).await?,
-        None => 0,
-    };
-    let earned = earned + carried - settling(db, user, None).await?;
-    let used: i64 = sqlx::query_scalar("SELECT coalesce(sum(amount_cents+fee_cents),0)::bigint FROM payout_runs WHERE user_id=$1 AND kind LIKE 'early%' AND status<>'failed' AND ($2::timestamptz IS NULL OR created_at>=$2)")
+    let (carried, settling) = settling(db, user, payday).await?;
+    let earned = earned + carried - settling;
+    let used: i64 = sqlx::query_scalar("SELECT coalesce(sum(amount_cents+fee_cents),0)::bigint FROM payout_runs WHERE user_id=$1 AND kind LIKE 'early%' AND status<>'failed' AND created_at>$2")
         .bind(user).bind(since).fetch_one(&mut *db).await?;
     let today: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payout_runs WHERE user_id=$1 AND kind LIKE 'early%' AND status<>'failed' AND created_at>=date_trunc('day', now() AT TIME ZONE 'America/New_York') AT TIME ZONE 'America/New_York')")
         .bind(user).fetch_one(&mut *db).await?;

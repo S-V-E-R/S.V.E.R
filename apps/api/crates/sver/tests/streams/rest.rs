@@ -75,6 +75,16 @@ async fn creator(e: &Env, id: &str, name: &str) -> String {
         .bind(id).bind(format!("acct_{id}")).execute(&e.app.db).await.unwrap();
     token
 }
+/// `amount` tenths of a cent earned (or, negative, paid out) by `user`, `ago`.
+async fn fund(e: &Env, user: &str, kind: &str, ago: &str, amount: i64, detail: Value) {
+    let id = id();
+    let mut tx = e.app.db.begin().await.unwrap();
+    sqlx::query("INSERT INTO ledger_transactions(id,kind,reference,detail,created_at) VALUES($1,$2,$1,$3,now()-$4::text::interval)")
+        .bind(&id).bind(kind).bind(detail).bind(ago).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO ledger_entries(transaction_id,account,unit,amount) VALUES($1,'usd:earnings:'||$2,'usd',$3),($1,'usd:platform','usd',-$3)")
+        .bind(&id).bind(user).bind(amount).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+}
 async fn check(e: &Env) -> i16 {
     let mut db = e.app.db.acquire().await.unwrap();
     sver::tiers::check(&mut db, "rt-owner").await.unwrap()
@@ -813,14 +823,40 @@ pub async fn exercise(e: &Env) {
     creator(e, "rt-zero", "RtZero").await;
     assert!(settle("rt-zero").await.unwrap(), "nothing owed");
     assert_eq!(sent(), before + 3, "three final payouts in all");
+    // ---- Early Pay after a payday counts only what that payday really left ----
+    // A card payment, $10 of other earnings, a payday a minute ago, then $40 more. A payday that
+    // paid everything leaves nothing to add, whether or not the card payment has settled since; one
+    // that left the settling $40 adds it once it has settled.
+    for (who, name, age, run, limit) in [
+        ("rt-all", "RtAll", "5 days 30 seconds", 5_000, 3_000),
+        ("rt-recent", "RtRecent", "1 day", 5_000, 3_000),
+        ("rt-left", "RtLeft", "5 days 30 seconds", 1_000, 6_000),
+    ] {
+        let token = creator(e, who, name).await;
+        for (kind, ago, amount) in [
+            ("sub_payment", age, 40_000),
+            ("test", "2 minutes", 10_000),
+            ("payout", "1 minute", -run * 10),
+            ("test", "0 seconds", 40_000),
+        ] {
+            fund(e, who, kind, ago, amount, json!({})).await;
+        }
+        sqlx::query("INSERT INTO payout_runs(id,user_id,kind,amount_cents,status,created_at,completed_at) VALUES($1,$1,'payday',$2,'paid',now()-interval '1 minute',now())")
+            .bind(who).bind(run).execute(&e.app.db).await.unwrap();
+        let path = "/api/me/payouts/summary";
+        let (_, s) = call(e, "GET", path, Some(&token), Value::Null).await;
+        assert_eq!(s["early"]["limit_cents"], limit, "{who}: {s}");
+    }
     // Later suites see no deleted creator, no queued notice and no payout runs from
     // here: open data counts the creators paid each month. The ledger rows stay; they balance.
     e.sql("UPDATE users SET deleted_at=NULL WHERE id='rt-gone'")
         .await;
-    sqlx::query("DELETE FROM payout_runs WHERE user_id IN ('rt-gone','rt-stuck','rt-hold')")
+    sqlx::query("DELETE FROM payout_runs WHERE user_id IN ('rt-gone','rt-stuck','rt-hold','rt-all','rt-recent','rt-left')")
         .execute(&e.app.db)
         .await
         .unwrap();
+    e.sql("UPDATE ledger_transactions SET kind='test' WHERE id IN (SELECT transaction_id FROM ledger_entries WHERE account IN ('usd:earnings:rt-all','usd:earnings:rt-recent','usd:earnings:rt-left'))")
+        .await;
     sqlx::query("DELETE FROM mail_jobs WHERE user_id='rt-stuck'")
         .execute(&e.app.db)
         .await
