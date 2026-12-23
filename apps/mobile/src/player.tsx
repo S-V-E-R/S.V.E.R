@@ -33,13 +33,16 @@ export function HlsPlayer(props: Props) {
   const { reconnecting, onRefresh } = props;
   const fail = (dropped: boolean) => {
     down.current = dropSince(down.current, dropped || reconnecting, Date.now());
+    // Said once per drop: this view comes and goes with every try.
+    if (dropped) AccessibilityInfo.announceForAccessibility("Reconnecting…");
     setPhase(down.current === null ? "failed" : "waiting");
     void onRefresh();
   };
   // An error screen gives way once the server says the streamer dropped.
   if (phase === "failed" && reconnecting) setPhase("waiting");
-  // Every 3 seconds: while the streamer is away ask the server, since the address would only play
-  // the last few seconds again; otherwise try the picture.
+  // Every few seconds, a slightly different time on each phone so they don't all ask at once: while
+  // the streamer is away ask the server, since the address would only play the last few seconds
+  // again; otherwise try the picture.
   useEffect(() => {
     if (phase !== "waiting") return;
     const timer = setInterval(() => {
@@ -50,14 +53,17 @@ export function HlsPlayer(props: Props) {
         setAttempt(n => n + 1);
         setPhase("on");
       }
-    }, 3000);
+    }, 2000 + Math.random() * 2000);
     return () => clearInterval(timer);
   }, [phase, reconnecting, onRefresh]);
+  // Sideways, the way out of full screen lives in the player chrome these views replace.
+  const exit = props.landscape ? <Button label="Exit full screen" tone="quiet" onPress={props.onRotate} /> : null;
   if (phase === "waiting") {
     return (
-      <View style={styles.center} accessibilityLiveRegion="polite">
+      <View style={styles.center}>
         <ActivityIndicator color={ink} />
         <Text style={[type.body, styles.centerText]}>Reconnecting…</Text>
+        {exit}
       </View>
     );
   }
@@ -69,6 +75,7 @@ export function HlsPlayer(props: Props) {
           <Button label="Retry" onPress={() => { setPhase("on"); setAttempt(n => n + 1); }} />
           {/* Sideways, the 480p control lives in the player chrome this view replaces, so offer the way back here. */}
           {props.quality?.low ? <Button label="Source quality" tone="quiet" onPress={props.quality.toggle} /> : null}
+          {exit}
         </View>
       </View>
     );
