@@ -458,7 +458,7 @@ async fn punish(app: &App, h: &Home, d: &Value, author: &str, hit: Hit) -> Res<(
             )
             .await;
             if restrict {
-                actions::restrict(app, h, author).await;
+                actions::restrict(app, h, author).await?;
             }
             actions::escalate(app, h, author, strikes).await?;
         }

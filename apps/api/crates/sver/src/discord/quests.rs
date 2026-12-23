@@ -2,10 +2,11 @@
 //! achievements"): daily, weekly, monthly and one-time quests with XP, faction-point and role
 //! rewards and completion milestones; the 16 achievements, posted to the achievements channel.
 use super::{
+    cannot_give,
     commands::{Interaction, MANAGE_GUILD, embed, private},
     home,
     levels::{self, Member, Source},
-    role, send,
+    role, send, staff_roles,
 };
 use crate::{App, profiles::Res};
 use chrono::{Datelike, Utc};
@@ -280,7 +281,9 @@ async fn complete(app: &App, user: &str, q: &Quest) -> Res<()> {
         channel: None,
     };
     levels::award(app, m(), q.xp as i64, Source::Quest).await?;
-    if let (Some(r), Some(guild)) = (&q.role, home::guild(app).await) {
+    if let (Some(r), Some(guild)) = (&q.role, home::guild(app).await)
+        && staff_roles(app, &guild).await.is_ok_and(|s| !s.contains(r))
+    {
         role(app, &guild, user, r, true).await;
     }
     // Milestones at 5, 10, 25, 50 and 100 completions: 10 XP per completion, and a post.
@@ -488,6 +491,16 @@ async fn admin(app: &App, i: &Interaction) -> Value {
             else {
                 return private("Name, period, what it counts and how many are needed.");
             };
+            if let Some(role) = s("role") {
+                let Some(guild) = home::guild(app).await else {
+                    return private("Pick the home server first.");
+                };
+                match cannot_give(app, &guild, i, role).await {
+                    Ok(None) => {}
+                    Ok(Some(why)) => return private(why),
+                    Err(e) => return private(e.message),
+                }
+            }
             let needs = json!({kind: target});
             let saved: Result<i64, _> = sqlx::query_scalar("INSERT INTO discord_quests(name,description,period,needs,xp,points,role,faction,max_completions) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id")
                 .bind(name).bind(s("description").unwrap_or("")).bind(period).bind(needs)

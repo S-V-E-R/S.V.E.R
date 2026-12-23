@@ -36,7 +36,7 @@ Then:
 
 ## Contributor License Agreement
 
-The first time you open a pull request, a bot asks you to sign the CLA (`CLA.md`) by posting a comment. It takes a few seconds and covers all your future contributions. We can't merge a pull request until it's signed.
+The first time you open a pull request, a bot asks you to sign the CLA (`CLA.md`) by posting a comment. It takes a few seconds and covers all your future contributions. We can't merge a pull request until it's signed. The CLA check stays red after you sign until a maintainer re-runs it, so there's nothing more for you to do.
 
 ## Never commit
 

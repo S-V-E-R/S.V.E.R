@@ -48,16 +48,7 @@ impl By {
     async fn of(app: &App, h: &Home, i: &Interaction) -> Self {
         let permissions = match call(app, Method::GET, &format!("/guilds/{}", h.guild), None).await
         {
-            Some((200, g)) if g["owner_id"] == i.user.as_str() => u64::MAX,
-            Some((200, g)) => g["roles"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| {
-                    r["id"] == h.guild.as_str() || i.roles.iter().any(|m| r["id"] == m.as_str())
-                })
-                .filter_map(|r| r["permissions"].as_str()?.parse::<u64>().ok())
-                .fold(0, |all, p| all | p),
+            Some((200, g)) => super::permissions(&g, &h.guild, &i.user, &i.roles),
             _ => 0,
         };
         Self {

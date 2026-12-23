@@ -572,13 +572,72 @@ fn file_type(b: &[u8]) -> Option<&'static str> {
 /// Executables and scripts, refused as the file itself and inside packs (docs/STOREFRONTS.md
 /// "Upload checks").
 const BLOCKED: &[&str] = &[
-    "exe", "dll", "so", "dylib", "bat", "cmd", "com", "scr", "pif", "ps1", "psm1", "vbs", "vbe",
-    "js", "jse", "mjs", "cjs", "wsf", "wsh", "msi", "msix", "appx", "jar", "sh", "bash", "zsh",
-    "command", "app", "lnk", "hta", "cpl", "reg", "py", "pyw", "rb", "pl", "php", "apk", "deb",
-    "rpm", "dmg", "pkg", "iso",
+    "exe",
+    "dll",
+    "so",
+    "dylib",
+    "bat",
+    "cmd",
+    "com",
+    "scr",
+    "pif",
+    "ps1",
+    "psm1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "mjs",
+    "cjs",
+    "wsf",
+    "wsh",
+    "msi",
+    "msix",
+    "appx",
+    "jar",
+    "sh",
+    "bash",
+    "zsh",
+    "command",
+    "app",
+    "lnk",
+    "hta",
+    "cpl",
+    "reg",
+    "py",
+    "pyw",
+    "rb",
+    "pl",
+    "php",
+    "apk",
+    "deb",
+    "rpm",
+    "dmg",
+    "pkg",
+    "iso",
+    "lua",
+    "img",
+    "vhd",
+    "vhdx",
+    "chm",
+    "msc",
+    "msp",
+    "mst",
+    "ws",
+    "sct",
+    "scf",
+    "vb",
+    "application",
+    "appinstaller",
+    "msixbundle",
+    "appxbundle",
+    "appimage",
 ];
 /// Archives inside a pack, which these checks can't look into.
-const NESTED: &[&str] = &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "cab"];
+const NESTED: &[&str] = &[
+    "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "cab", "zipx", "zst", "lzma", "wim",
+    "ace", "arj",
+];
 /// The extensions each sold type may carry, so the name buyers download matches what was checked.
 fn extensions(kind: &str) -> &'static [&'static str] {
     match kind {
@@ -1212,6 +1271,9 @@ mod tests {
         assert_eq!(inspect(&ok, "Alerts.ZIP"), Ok("zip"));
         assert!(pack(&["widget/main.JS"]).is_err(), "scripts");
         assert!(pack(&["setup.exe"]).is_err(), "programs");
+        assert!(pack(&["alerts/overlay.lua"]).is_err(), "OBS scripts");
+        assert!(pack(&["setup.VHDX"]).is_err(), "disk images");
+        assert!(pack(&["inner.zst"]).is_err(), "other archives");
         assert!(pack(&["setup.exe."]).is_err(), "trailing dot");
         assert!(pack(&["setup.exe "]).is_err(), "trailing space");
         assert!(pack(&["inner.zip"]).is_err(), "nested archives");

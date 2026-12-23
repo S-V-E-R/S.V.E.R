@@ -342,6 +342,26 @@ pub async fn exercise(e: &Env) {
     let c = taken();
     find(&c, &["PUT /guilds/900/members/950/roles/252"]);
     none(&c, "POST /channels/dm-950/messages");
+    // Leaving while restricted and coming back: restricted again, no Community Member until staff
+    // approve.
+    let back = json!({"guild_id": "900", "user": {"id": "950", "username": "newbie"}});
+    e.sql("UPDATE discord_members SET restricted_at=now() WHERE discord_user='950'")
+        .await;
+    dispatch(&e.app, "GUILD_MEMBER_REMOVE", back.clone()).await;
+    taken();
+    dispatch(&e.app, "GUILD_MEMBER_ADD", back.clone()).await;
+    let c = taken();
+    find(&c, &["PUT /guilds/900/members/950/roles/51"]);
+    none(&c, "PUT /guilds/900/members/950/roles/252");
+    find(&c, &["Restricted member back", "mod:new:approve:950"]);
+    let approve = json!({"id": "ap0", "token": "ap0", "type": 3, "guild_id": "900", "channel_id": "159",
+        "member": {"user": {"id": "42"}, "permissions": MODERATOR, "roles": ["55"]}, "data": button("mod:new:approve:950")});
+    interaction(&e.app, approve).await;
+    let c = taken();
+    find(&c, &["DELETE /guilds/900/members/950/roles/51"]);
+    find(&c, &["PUT /guilds/900/members/950/roles/252"]);
+    dispatch(&e.app, "GUILD_MEMBER_ADD", back).await;
+    none(&taken(), "/members/950/roles/51");
     // DMs closed: a note in the welcome channel instead.
     dispatch(
         &e.app,
