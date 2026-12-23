@@ -246,13 +246,9 @@ pub async fn moving(ts: Vec<u8>, area: [f32; 4]) -> Option<bool> {
         ],
     )
     .await?;
-    let (first, later) = out.split_at_checked(CELLS)?;
+    let (first, later) = out.as_chunks::<CELLS>().0.split_first()?;
     let changed = (0..CELLS)
-        .filter(|&i| {
-            later
-                .chunks_exact(CELLS)
-                .any(|f| f[i].abs_diff(first[i]) > 6)
-        })
+        .filter(|&i| later.iter().any(|f| f[i].abs_diff(first[i]) > 6))
         .count();
     Some(changed * 10 >= CELLS)
 }
