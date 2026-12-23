@@ -535,16 +535,26 @@ pub async fn exercise(e: &Env) {
             "Good Works badge removed"
         ]
     );
-    // An approved link works at once for anyone; a rejected one shows the streamer why.
+    // An approved link works at once for anyone, under the name staff approved with it; a rejected
+    // one shows the streamer why.
+    e.sql("UPDATE broadcasts SET state='LIVE',ended_at=NULL,end_reason=NULL WHERE id='rt-l2'")
+        .await;
     let (_, mate_set) = call(
         e,
         "PUT",
         "/api/me/shine",
         Some(&mate),
-        json!({"charity_name": "Red Cross", "charity_url": "https://redcross.example/give"}),
+        json!({"charity_name": "Another Name", "charity_url": "https://redcross.example/give"}),
     )
     .await;
     assert_eq!(mate_set["link"]["status"], "approved", "{mate_set}");
+    {
+        let mut db = e.app.db.acquire().await.unwrap();
+        let channel = sver::shine::channel(&mut db, "rt-mate").await.unwrap();
+        assert_eq!(channel["live"]["name"], "Red Cross", "{channel}");
+    }
+    e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test' WHERE id='rt-l2'")
+        .await;
     call(
         e,
         "PUT",

@@ -243,7 +243,10 @@ async fn booths_list_scanned_files_and_take_reports() {
     .await;
     assert_eq!(status, StatusCode::OK, "{booth}");
     assert_eq!(images(&booth), json!([]));
-    // What passed was copied to its own key; the staged upload is deleted.
+    // What passed was copied to its own key; the staged upload is deleted once its link expired.
+    assert_eq!(sver::store::maintain(&e.app).await.unwrap(), 0);
+    e.sql("UPDATE store_file_deletions SET created_at=now()-interval '20 minutes' WHERE storage_key LIKE 'store-uploads/%'")
+        .await;
     assert!(sver::store::maintain(&e.app).await.unwrap() > 0);
     assert_eq!(
         std::fs::read_dir(private.join("store-uploads"))

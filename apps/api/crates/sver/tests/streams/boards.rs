@@ -316,6 +316,11 @@ pub async fn exercise(e: &Env) {
         press(e, &viewer, say("hello stream")).await.0,
         StatusCode::OK
     );
+    let (status, refused) = press(e, &viewer, say("hello\u{202e}stream")).await;
+    assert_eq!(
+        (status, &refused["field"]),
+        (StatusCode::BAD_REQUEST, &json!("text"))
+    );
     // Earlier presses' effects are still queued on the socket; find this one.
     let said = loop {
         let effect = until(&mut chat, "board_effect").await;
@@ -464,7 +469,12 @@ pub async fn exercise(e: &Env) {
         count(e, "SELECT count(*) FROM events WHERE topic='channel:bdowner:board' AND data->>'type'='press'").await,
         presses
     );
-    sver::boards::deliver_due(&e.app).await.unwrap();
+    // Two passes at once still send each delivery once.
+    let (one, two) = tokio::join!(
+        sver::boards::deliver_due(&e.app),
+        sver::boards::deliver_due(&e.app)
+    );
+    one.and(two).unwrap();
     assert_eq!(
         count(
             e,
@@ -511,6 +521,37 @@ pub async fn exercise(e: &Env) {
         .await,
         0
     );
+
+    // Another channel's endpoint that never answers doesn't hold up this one's deliveries, which
+    // go out in order; it gets one try a pass, however long its backlog.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    sqlx::query("INSERT INTO boards(channel_id,draft,webhook_url,webhook_secret) VALUES('bd-mod','{}',$1,$2)")
+        .bind(format!("http://{}/hook", silent.local_addr().unwrap()))
+        .bind(sver::security::seal(&e.app, "board-webhook", "whsec_fake").ok().unwrap())
+        .execute(&e.app.db).await.unwrap();
+    e.sql("INSERT INTO outbox(channel_id,kind,payload) SELECT 'bd-mod','webhook','{}' FROM generate_series(1,3)")
+        .await;
+    e.sql("INSERT INTO outbox(channel_id,kind,payload) SELECT 'bd-owner','webhook',to_jsonb(n) FROM generate_series(1,3) n")
+        .await;
+    e.fake.lock().unwrap().hooks.clear();
+    let (pass, early) = tokio::join!(sver::boards::deliver_due(&e.app), async {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let fake = e.fake.lock().unwrap();
+        fake.hooks.iter().map(|h| h.1.clone()).collect::<Vec<_>>()
+    });
+    pass.unwrap();
+    assert_eq!(early, ["1", "2", "3"]);
+    assert_eq!(
+        count(
+            e,
+            "SELECT sum(attempts) FROM outbox WHERE channel_id='bd-mod'"
+        )
+        .await,
+        1
+    );
+    drop(silent);
+    e.sql("DELETE FROM boards WHERE channel_id='bd-mod'").await;
+    e.sql("DELETE FROM outbox WHERE channel_id='bd-mod'").await;
 
     // ---- OBS overlay: a private token, effects only; pages then leave effects to it. ----
     assert!(

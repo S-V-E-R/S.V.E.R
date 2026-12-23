@@ -217,6 +217,21 @@ pub(crate) async fn log(
     sqlx::query("INSERT INTO channel_moderation_log(id,channel_id,actor_id,actor_role,action,target_id,message_id,detail,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
         .bind(&id).bind(channel).bind(actor).bind(role.name()).bind(action).bind(target).bind(message).bind(detail).bind(reason)
         .execute(&mut *db).await?;
+    // The staff audit log is never purged, so it points at the channel's entry instead of copying it.
+    if role == Role::Staff {
+        safety::audit(
+            db,
+            Some(actor),
+            action,
+            "channel",
+            channel,
+            &[],
+            reason,
+            json!({"target": target, "message": message, "log": id}),
+            false,
+        )
+        .await?;
+    }
     // Live events: the channel's private moderation topic, by username (never internal IDs).
     let (by, user): (Option<String>, Option<String>) = sqlx::query_as(
         "SELECT (SELECT username FROM users WHERE id=$1),(SELECT username FROM users WHERE id=$2)",

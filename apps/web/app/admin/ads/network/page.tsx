@@ -38,7 +38,7 @@ export default function AdNetwork() {
   async function review(c: Creative, action: "approve" | "approve_teen" | "reject") {
     const note = action === "reject" ? window.prompt("Why isn't this ad approved? The advertiser sees this.") : "";
     if (action === "reject" && !note) return;
-    const r = await send("POST", `/api/admin/adnet/creatives/${c.id}/review`, { action, note });
+    const r = await send("POST", `/api/admin/adnet/creatives/${c.id}/review`, { action, note, advertiser: c.advertiser?.name });
     setState(r.ok ? { saved: "Reviewed." } : r);
     load();
   }

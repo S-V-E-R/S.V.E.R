@@ -857,8 +857,9 @@ async fn lane(
     // Rotation is unchanged; an under-18 viewer just isn't shown a labeled stream.
     let mature =
         crate::streams::mature_hidden(&mut db, viewer.as_ref().map(|v| v.id.as_str())).await?;
-    // The countdown preview and the holding card's suggestions leave out what this viewer can't
-    // watch here: labeled streams for under-18 viewers, and channels either side has blocked.
+    // The countdown preview, a co-stream's other members and the holding card's suggestions leave
+    // out what this viewer can't watch here: labeled streams for under-18 viewers, and channels
+    // either side has blocked.
     let blocked = discovery::hidden(&mut db, viewer.as_ref().map(|v| v.id.as_str())).await?;
     let visible =
         |s: &&discovery::Stream| !mature.contains(&s.owner_id) && !blocked.contains(&s.owner_id);
@@ -901,6 +902,7 @@ async fn lane(
                     }
                 })
                 .filter_map(|m| streams.iter().find(|x| x.broadcast_id == m.1))
+                .filter(visible)
                 .map(|x| discovery::card(&app, x, now))
                 .collect();
             json!({"mode":q.mode,"members":members})

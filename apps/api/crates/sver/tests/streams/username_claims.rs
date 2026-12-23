@@ -143,6 +143,44 @@ pub async fn exercise(e: &Env) {
         "staff only"
     );
 
+    // Staff release a name to themselves only when no other admin can act, marked as a self-review.
+    person(e, "uc-fourth", "FourthName", true).await;
+    e.sql("UPDATE users SET created_at=now()-interval '2 years',last_seen_at=now()-interval '13 months' WHERE id='uc-fourth'")
+        .await;
+    let (asked, own) = claim(&staff, "FourthName").await;
+    assert_eq!(asked, StatusCode::OK, "{own}");
+    let own = own["id"].as_str().unwrap().to_string();
+    sqlx::query("UPDATE username_claims SET status='READY' WHERE id=$1")
+        .bind(&own)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    super::bans::staff(e, "uc-staff2", "ClaimStaffTwo").await;
+    assert_eq!(
+        decide(own.clone(), "release").await,
+        StatusCode::FORBIDDEN,
+        "another admin can decide"
+    );
+    // The other admins of this shared scenario step aside for one decision.
+    let others: Vec<String> = sqlx::query_scalar("UPDATE users SET mfa_enabled=false WHERE id<>'uc-staff' AND mfa_enabled AND id IN (SELECT user_id FROM staff_roles) RETURNING id")
+        .fetch_all(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(decide(own.clone(), "release").await, StatusCode::OK);
+    let marked: bool = sqlx::query_scalar(
+        "SELECT self_review FROM moderation_actions WHERE actor_id='uc-staff' AND target_id=$1",
+    )
+    .bind(&own)
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert!(marked);
+    sqlx::query("UPDATE users SET mfa_enabled=true WHERE id=ANY($1)")
+        .bind(&others)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+
     // A requester who renamed since asking can't be given the name (one rename per 60 days).
     person(e, "uc-third", "ThirdName", true).await;
     e.sql("UPDATE users SET created_at=now()-interval '2 years',last_seen_at=now()-interval '13 months' WHERE id='uc-third'")

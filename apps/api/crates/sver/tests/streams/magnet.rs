@@ -671,7 +671,25 @@ pub async fn exercise(e: &Env) {
         (false, &json!(false), true),
         "{theirs}"
     );
+    // Nor is the labeled member's card, and a blocked viewer doesn't get the blocker's.
+    let members = |page: Value| {
+        let members = page["featured"]["squad"]["members"].as_array().unwrap();
+        members
+            .iter()
+            .map(|m| m["username"].clone())
+            .collect::<Vec<_>>()
+    };
+    let (_, page) = get(e, "/api/magnet/global", Some(&young)).await;
+    assert_eq!(members(page), ["MgSqHost"]);
+    let (_, page) = get(e, "/api/magnet/global", None).await;
+    assert_eq!(members(page), ["MgSqHost", "MgSqGuest"]);
     e.sql("UPDATE stream_settings SET mature=false WHERE owner_id='mg-sq-guest'")
+        .await;
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('mg-sq-guest','mg-young')")
+        .await;
+    let (_, page) = get(e, "/api/magnet/global", Some(&young)).await;
+    assert_eq!(members(page), ["MgSqHost"]);
+    e.sql("DELETE FROM user_blocks WHERE blocker_id='mg-sq-guest'")
         .await;
     let (_, room) = get(e, "/api/magnet/global/chat", Some(&banned)).await;
     assert_eq!(

@@ -383,17 +383,23 @@ async fn redeem(
     .await?
     .ok_or_else(Fail::missing)?;
     let text = match &reward.prompt {
-        Some(_) => {
-            let text = input.input.as_deref().map(str::trim).unwrap_or_default();
-            if !(1..=200).contains(&text.chars().count()) {
-                return Err(Fail::field("input", "Enter 1–200 characters."));
-            }
-            text::filter(text, "input")?;
-            Some(text)
-        }
+        Some(_) => Some(text::viewer_line(
+            input.input.as_deref().unwrap_or_default(),
+            "input",
+            200,
+        )?),
         None => None,
     };
-    redeem_in(&mut tx, &reward, &channel, &user.id, &input.id, text, false).await?;
+    redeem_in(
+        &mut tx,
+        &reward,
+        &channel,
+        &user.id,
+        &input.id,
+        text.as_deref(),
+        false,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"balance": balance(&app, &channel, &user.id).await?}),
@@ -577,7 +583,7 @@ async fn resolve(
     Json(input): Json<Resolve>,
 ) -> Res<Json<Value>> {
     let channel = channel(&app, &name).await?;
-    let (actor, _) = moderation::actor(&app, &jar, &channel).await?;
+    let (actor, role) = moderation::actor(&app, &jar, &channel).await?;
     let refund = match input.action.as_str() {
         "done" => false,
         "refund" => true,
@@ -607,6 +613,26 @@ async fn resolve(
             .bind(i64::from(cost))
             .execute(&mut *tx)
             .await?;
+    }
+    // The team's own queue work isn't logged; what platform staff do in the channel is.
+    if role == moderation::Role::Staff {
+        let (action, reason) = if refund {
+            ("refund_redemption", "Refunded a channel-point reward.")
+        } else {
+            ("complete_redemption", "Marked a channel-point reward done.")
+        };
+        moderation::log(
+            &mut tx,
+            &channel,
+            &actor.id,
+            role,
+            action,
+            Some(&user),
+            None,
+            json!({"redemption": id, "cost": cost}),
+            reason,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(

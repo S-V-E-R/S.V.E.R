@@ -618,6 +618,21 @@ async fn private_mode(e: &Env) {
         (&thread["private"], &thread["messages"][0]["envelope"]["v"]),
         (&json!(true), &json!(1))
     );
+    assert!(thread["their_device_at"].is_string());
+    // A block hides the Private setting and the other person's devices with the messages.
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('dm-pb','dm-pa')")
+        .await;
+    let (_, hidden) = call(e, "GET", "/api/dms/DmPrivB", Some(&a), Value::Null).await;
+    assert_eq!(
+        (
+            &hidden["private"],
+            &hidden["private_changed"],
+            &hidden["their_device_at"]
+        ),
+        (&json!(false), &Value::Null, &Value::Null)
+    );
+    e.sql("DELETE FROM user_blocks WHERE blocker_id='dm-pb'")
+        .await;
 
     // A message that can't be read or verified can still be reported, without any text.
     let (_, second) = say(json!({"envelope": envelope(&b_dev), "commitment": commitment})).await;
@@ -655,6 +670,8 @@ async fn private_mode(e: &Env) {
     let (status, filed) = report("secret plan").await;
     assert_eq!(status, StatusCode::OK, "{filed}");
     let staff = person(e, "dm-pstaff", "DmPrivStaff", true).await;
+    let (_, stranger) = call(e, "GET", "/api/dms/DmPrivB", Some(&staff), Value::Null).await;
+    assert_eq!(stranger["their_device_at"], Value::Null);
     for statement in [
         "UPDATE users SET mfa_enabled=true,mfa_secret='synthetic' WHERE id='dm-pstaff'",
         "UPDATE sessions SET mfa_verified=true WHERE user_id='dm-pstaff'",
