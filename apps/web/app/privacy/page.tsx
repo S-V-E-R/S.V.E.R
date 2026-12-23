@@ -57,6 +57,19 @@ export default function PrivacyPage() {
       <p>Ordinary chat messages expire after seven days. Reports may preserve a separate copy of reported text or media for review; report snapshots are scheduled for removal 90 days after resolution. Some moderation audit records remain to document actions taken.</p>
       <p>Deletion from the active service does not immediately erase backup copies. Backups expire through their retention cycle. Information needed for legal obligations, security investigations or preservation of an earlier account may require separate review. Contact us if you need help with such a record.</p>
     </> },
+    { title: "Our Discord server", content: <>
+      <p>In the S.V.E.R Discord server, our bot keeps these under your Discord user ID, whether or not you have a S.V.E.R account:</p>
+      <ul>
+        <li><strong>Activity:</strong> when you joined, your XP, rank, faction, points, quests and achievements, and totals such as messages sent and minutes in voice.</li>
+        <li><strong>What you give it:</strong> your birthday and time zone, streamer profile, linked channels, schedule, World of Warcraft character, reminders and mentoring, and your part in events, polls, giveaways and collabs.</li>
+        <li><strong>Messages:</strong> a copy of each message for 1 day, or for 30 days if it&apos;s deleted, so staff can act on abuse. Signs of spam or abuse, and unanswered support questions, are kept 30 days.</li>
+        <li><strong>Tickets:</strong> the messages for 30 days after the ticket closes. A record of the ticket and a transcript in a private staff channel stay after that.</li>
+        <li><strong>Moderation records:</strong> warnings, mutes, kicks, bans, open restrictions and staff notes, with no set end date.</li>
+      </ul>
+      <p>If your Discord account is linked when your S.V.E.R account is erased, all of it is deleted too, including your tickets and their transcripts. Only moderation records stay. Events, polls and giveaways you started stay for the people in them, without your ID. It can&apos;t be brought back: if you return, you start at zero XP.</p>
+      <p>Messages and posts in the server&apos;s channels are on Discord. You can delete your own there.</p>
+      <p>Not linked, or no S.V.E.R account? Email <a href="mailto:privacy@sver.tv">privacy@sver.tv</a> with your Discord user ID and we&apos;ll delete the same things once you&apos;ve shown the account is yours.</p>
+    </> },
     { title: "Your choices and requests", content: <>
       <p>You can update your public information in <Link href="/settings/profile">Profile settings</Link>. In <Link href="/account">Account security</Link>, you can manage connected providers, revoke sessions and request deletion. You must keep at least one usable sign-in method when unlinking a provider.</p>
       <p>For a copy of your personal information, corrections, deletion or other privacy requests, email <a href="mailto:privacy@sver.tv">privacy@sver.tv</a>. You do not need to sign in to contact us. We may ask for information needed to verify ownership before disclosing or changing private data. Your rights and any exceptions depend on the law that applies to you.</p>

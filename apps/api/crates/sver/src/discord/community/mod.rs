@@ -227,6 +227,26 @@ pub(crate) async fn welcome(app: &App, user: &Value) -> Res<()> {
     Ok(())
 }
 
+/// The onboarding step a member is on, to send them again: from the start for one who never had it.
+/// None when they finished it, or when staff turned the DM steps off.
+pub(crate) async fn resume(app: &App, user: &str) -> Res<Option<Value>> {
+    if !home::on(&home::settings(app).await, "welcome_dm") {
+        return Ok(None);
+    }
+    let (step, faction): (Option<String>, Option<String>) = sqlx::query_as("INSERT INTO discord_members(discord_user,onboarding) VALUES($1,'rules')
+        ON CONFLICT(discord_user) DO UPDATE SET onboarding=CASE WHEN discord_members.onboarded_at IS NULL THEN coalesce(discord_members.onboarding,'rules') END
+        RETURNING onboarding,faction")
+        .bind(user).fetch_one(&app.db).await?;
+    Ok(match step.as_deref() {
+        Some("rules") => Some(rules()),
+        Some("faction") => Some(faction_step()),
+        Some("platforms") => Some(platforms_step(faction.as_deref())),
+        Some("link") => Some(link_step(app, user, faction.as_deref()).await?),
+        Some("birthday") => Some(birthday_step()),
+        _ => None,
+    })
+}
+
 /// GUILD_MEMBER_ADD that moderation didn't hold.
 pub async fn joined(app: &App, d: &Value) -> Res<()> {
     if d["user"]["bot"] == true || d["guild_id"].as_str() != home::guild(app).await.as_deref() {

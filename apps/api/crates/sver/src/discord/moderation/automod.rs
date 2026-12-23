@@ -1,10 +1,15 @@
-//! Automod, the message evidence and the safety layer. Automod runs its checks in the legacy order
-//! (media from new or unverified members, media quarantine, NSFW, mass spam, spam, blocked links,
-//! caps, duplicates, banned words); a hit deletes the message, records a strike, logs it and checks
-//! escalation. Each rate check counts its own window over the stored messages, so the duplicate
-//! window no longer collapses to the spam window.
-use super::{Home, actions, clip, created, done, files, note, post, tickets, upload};
-use crate::{App, discord::home, profiles::Res};
+//! Automod, the message evidence and the safety layer. Automod runs its checks in order (NSFW, mass
+//! spam, spam, blocked links, caps, duplicates, banned words); a hit deletes the message, records a
+//! strike, logs it and checks escalation. Files a newcomer can't post yet come last: they are only
+//! removed, with a note telling the member why (Joe, December 23, 2026). Each rate check counts its
+//! own window over the stored messages, so the duplicate window no longer collapses to the spam
+//! window.
+use super::{Home, actions, clip, created, dm, done, files, note, post, tickets, upload};
+use crate::{
+    App,
+    discord::{community, home, personal},
+    profiles::Res,
+};
 use chrono::{Duration, Utc};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -159,6 +164,15 @@ enum Hit {
         restrict: bool,
     },
     MassSpam(i64),
+    /// Files from someone who can't post them yet: removed, no strike.
+    Newcomer {
+        rule: &'static str,
+        detail: String,
+        /// Without Community Member, so the welcome steps may be unfinished.
+        unverified: bool,
+        /// Too new to post files yet, steps or not.
+        waiting: bool,
+    },
 }
 fn rule(rule: &'static str, detail: impl Into<String>, restrict: bool) -> Option<Hit> {
     Some(Hit::Rule {
@@ -249,40 +263,6 @@ async fn check(
     let lower = content.to_lowercase();
     let attached = d["attachments"].as_array().cloned().unwrap_or_default();
     let now = Utc::now();
-
-    if !edit && !attached.is_empty() {
-        let new = home::number(s, "new_account_days")
-            .zip(created(author))
-            .is_some_and(|(days, at)| now - at < Duration::days(days));
-        let unverified = home::id(s, "community").is_some_and(|c| !roles.contains(&c));
-        if new || unverified {
-            return Ok(rule(
-                "Unverified media",
-                format!(
-                    "{} attachment(s) from a {} member",
-                    attached.len(),
-                    if new { "new" } else { "unverified" }
-                ),
-                true,
-            ));
-        }
-        let joined = d["member"]["joined_at"]
-            .as_str()
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
-        if let (Some(hours), Some(joined)) = (home::number(s, "quarantine_hours"), joined)
-            && attached.iter().any(media)
-            && now - joined.to_utc() < Duration::hours(hours)
-        {
-            return Ok(rule(
-                "Media quarantine",
-                format!(
-                    "Media from a member who joined {}h ago (quarantine: {hours}h)",
-                    (now - joined.to_utc()).num_hours()
-                ),
-                true,
-            ));
-        }
-    }
 
     if home::on(s, "nsfw") {
         let words = home::words(s, "nsfw_words");
@@ -412,7 +392,90 @@ async fn check(
     {
         return Ok(rule("Banned word", format!("Matched \"{word}\""), false));
     }
+    if edit || attached.is_empty() {
+        return Ok(None);
+    }
+
+    let new = home::number(s, "new_account_days")
+        .zip(created(author))
+        .is_some_and(|(days, at)| now - at < Duration::days(days));
+    let unverified = home::id(s, "community").is_some_and(|c| !roles.contains(&c));
+    let joined = d["member"]["joined_at"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+    let quarantined = attached.iter().any(media)
+        && home::number(s, "quarantine_hours")
+            .zip(joined)
+            .is_some_and(|(hours, at)| now - at.to_utc() < Duration::hours(hours));
+    if new || unverified {
+        return Ok(Some(Hit::Newcomer {
+            rule: "Unverified media",
+            detail: format!(
+                "{} attachment(s) from a {} member",
+                attached.len(),
+                if new { "new" } else { "unverified" }
+            ),
+            unverified,
+            waiting: new || quarantined,
+        }));
+    }
+    if quarantined {
+        return Ok(Some(Hit::Newcomer {
+            rule: "Media quarantine",
+            detail: "Media from a member who just joined".into(),
+            unverified,
+            waiting: true,
+        }));
+    }
     Ok(None)
+}
+
+/// Tells a newcomer why their files went, with the welcome step they're on when they haven't
+/// finished: by DM, or for half a minute in the channel when their DMs are closed. Once a minute at
+/// most, so several pictures at once bring one note.
+async fn explain(
+    app: &App,
+    author: &str,
+    channel: &str,
+    unverified: bool,
+    waiting: bool,
+) -> Res<()> {
+    let fresh: bool = sqlx::query_scalar("INSERT INTO discord_signals(kind,user_id) SELECT 'media-note',$1 WHERE NOT EXISTS(SELECT 1 FROM discord_signals WHERE kind='media-note' AND user_id=$1 AND created_at>now()-interval '1 minute') RETURNING true")
+        .bind(author).fetch_optional(&app.db).await?.unwrap_or(false);
+    if !fresh {
+        return Ok(());
+    }
+    let step = if unverified {
+        community::resume(app, author).await?
+    } else {
+        None
+    };
+    let why = if step.is_some() && !waiting {
+        "pictures and files open up once you finish the welcome steps"
+    } else {
+        "new members can't post pictures or files right away"
+    };
+    let told = format!("I removed what you posted in <#{channel}>: {why}. It's not a strike.");
+    let mut body = step.clone().unwrap_or_else(|| json!({}));
+    body["content"] = json!(if step.is_some() {
+        format!("{told} Finish the steps here:")
+    } else {
+        format!("{told} Try again later, or reply here to ask a moderator.")
+    });
+    if dm(app, author, body).await {
+        return Ok(());
+    }
+    let next = if step.is_some() {
+        "Turn on direct messages from this server and post it again: I'll send you the steps."
+    } else {
+        "Try again later."
+    };
+    let body = json!({"content": format!("<@{author}> I removed that: {why}. It's not a strike. {next}"),
+        "allowed_mentions": {"users": [author]}});
+    if let Some(id) = post(app, channel, body).await {
+        personal::delete_later(app, channel, &id, 30).await?;
+    }
+    Ok(())
 }
 
 /// Deletes a message the bot removes itself, marking it so its delete event isn't logged twice.
@@ -458,9 +521,30 @@ async fn punish(app: &App, h: &Home, d: &Value, author: &str, hit: Hit) -> Res<(
             )
             .await;
             if restrict {
-                actions::restrict(app, h, author).await?;
+                actions::restrict_for(app, h, author, strikes, rule).await?;
+            } else {
+                actions::escalate(app, h, author, strikes).await?;
             }
-            actions::escalate(app, h, author, strikes).await?;
+        }
+        Hit::Newcomer {
+            rule,
+            detail,
+            unverified,
+            waiting,
+        } => {
+            remove(app, channel, id).await?;
+            note(
+                app,
+                h,
+                "Automod",
+                WARN,
+                format!(
+                    "**Member:** <@{author}>\n**Rule:** {rule}\n**Detail:** {detail}\n**Action:** removed, no strike\n**Message:**\n```{}```",
+                    clip(content, 1000)
+                ),
+            )
+            .await;
+            explain(app, author, channel, unverified, waiting).await?;
         }
         Hit::MassSpam(count) => {
             // Everything they sent in the last minute goes, then a 24-hour timeout for review.

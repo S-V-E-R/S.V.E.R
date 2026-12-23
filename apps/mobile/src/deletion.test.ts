@@ -32,10 +32,11 @@ const full: Affected = {
   earningsCents: 1234,
   valor: 250,
   adTenths: 1234,
+  discord: true,
   partial: false,
 };
 
-const empty: Affected = { subs: [], plan: null, founder: null, earningsCents: 0, valor: 0, adTenths: 0, partial: false };
+const empty: Affected = { subs: [], plan: null, founder: null, earningsCents: 0, valor: 0, adTenths: 0, discord: false, partial: false };
 
 test("scheduling confirms the password, then asks for deletion", async () => {
   const { calls, send } = fake([
@@ -73,6 +74,7 @@ test("the warnings read as they do on the website", () => {
     "$12.34 in earnings will be paid to your bank before the account is erased. Erasure waits until it's paid.",
     "Your 250 Valor will be lost. Valor can't be refunded or moved.",
     "Your $1.234 in Ad Valor will be lost. It can't be cashed out yet.",
+    "What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records stay.",
     usernameLine,
   ]);
 });
@@ -97,6 +99,7 @@ test("one failed check is recorded and the rest are kept", async () => {
     refused(503, "The wallet is unavailable."),
     { ok: true, data: { available_cents: 1000, pending_cents: 234 } },
     { ok: true, data: { balance_tenths: 1234 } },
+    { ok: true, data: { providers: ["discord"] } },
   ]);
   assert.deepEqual(await loadAffected(send), { ...full, valor: 0, partial: true });
   assert.deepEqual(calls.map(call => call[1]), [
@@ -105,5 +108,6 @@ test("one failed check is recorded and the rest are kept", async () => {
     "/api/me/wallet",
     "/api/me/payouts/summary",
     "/api/me/ad-valor",
+    "/api/auth/me",
   ]);
 });

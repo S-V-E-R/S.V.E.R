@@ -750,6 +750,7 @@ Public reads need no session. Mutations need a session and the exact Origin. Res
   - wall posts, replies and likes they authored elsewhere
   - fan art they submitted or received
   - blocks in both directions
+  - what the Discord bot keeps about their linked Discord account, except moderation records ([DISCORD_BOT.md](DISCORD_BOT.md) "Deleting a member's data"; Joe, December 23, 2026)
 - Strikes, appeals and interim restrictions on the account are deleted. Reports they filed keep the snapshot with `reporter_id` cleared, and their feedback rows go with it. Reports about them are closed as ACTIONED with the note "account erased". `moderation_actions` rows keep the action with `target_id` retained, because they are the audit record.
 - Username history is deleted, and the username is held 30 days without a redirect.
 - Held legacy accounts are never erased automatically (Login rule).

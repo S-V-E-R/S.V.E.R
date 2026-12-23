@@ -67,12 +67,14 @@ pub(super) async fn member(app: &App, h: &Home, user: &str) -> Result<Option<Val
 /// The restricted role: members keep seeing channels but can't take part until staff review.
 /// Never staff or protected members (nor anyone, while Discord can't say who they are). Kept as a
 /// row too: Discord forgets a member's roles when they leave, and `joined` puts this one back.
-pub(super) async fn restrict(app: &App, h: &Home, user: &str) -> Res<()> {
+/// Whoever calls it posts buttons to staff that undo it (`ask`, or `escalate`'s proposal). True when
+/// the member is restricted.
+async fn restrict(app: &App, h: &Home, user: &str) -> Res<bool> {
     let Some(role) = home::id(&h.s, "restricted") else {
-        return Ok(());
+        return Ok(false);
     };
     if untouchable(app, h, user, None).await?.is_some() {
-        return Ok(());
+        return Ok(false);
     }
     sqlx::query("INSERT INTO discord_members(discord_user,restricted_at) VALUES($1,now()) ON CONFLICT(discord_user) DO UPDATE SET restricted_at=now()")
         .bind(user).execute(&app.db).await?;
@@ -83,7 +85,7 @@ pub(super) async fn restrict(app: &App, h: &Home, user: &str) -> Res<()> {
         None,
     )
     .await;
-    Ok(())
+    Ok(true)
 }
 async fn unrestrict(app: &App, h: &Home, user: &str) -> Res<()> {
     sqlx::query("UPDATE discord_members SET restricted_at=NULL WHERE discord_user=$1")
@@ -393,13 +395,14 @@ fn span(minutes: i64) -> String {
 }
 
 /// The ladder's step for this many strikes (at least, not exactly, its number), proposed to staff
-/// in the mod log with the member restricted meanwhile. One open proposal per member.
-pub(super) async fn escalate(app: &App, h: &Home, user: &str, strikes: i64) -> Res<()> {
+/// in the mod log with the member restricted meanwhile. One open proposal per member; true when
+/// there is one.
+pub(super) async fn escalate(app: &App, h: &Home, user: &str, strikes: i64) -> Res<bool> {
     let step = [("ban", "ban_at"), ("kick", "kick_at"), ("mute", "mute_at")]
         .into_iter()
         .find(|(_, key)| home::number(&h.s, key).is_some_and(|n| strikes >= n));
     let Some((action, _)) = step else {
-        return Ok(());
+        return Ok(false);
     };
     let length = (action == "mute")
         .then(|| home::number(&h.s, "mute_minutes").unwrap_or(DEFAULT_MUTE) as i32);
@@ -414,7 +417,7 @@ pub(super) async fn escalate(app: &App, h: &Home, user: &str, strikes: i64) -> R
     .fetch_optional(&app.db)
     .await?;
     let Some(id) = id else {
-        return Ok(());
+        return Ok(true);
     };
     restrict(app, h, user).await?;
     let message = log(app, h, json!({
@@ -431,7 +434,7 @@ pub(super) async fn escalate(app: &App, h: &Home, user: &str, strikes: i64) -> R
         .bind(message)
         .execute(&app.db)
         .await?;
-    Ok(())
+    Ok(true)
 }
 
 async fn approve(app: &App, h: &Home, i: &Interaction, id: i64, length: Option<i64>) -> Res<Value> {
@@ -574,6 +577,26 @@ async fn unlock(app: &App, id: i64, by: Option<&str>) -> Res<Option<usize>> {
 /// Restricts a member who just joined and asks staff: approve, kick or ban.
 async fn hold(app: &App, h: &Home, user: &str, title: &str, why: &str) -> Res<()> {
     restrict(app, h, user).await?;
+    ask(app, h, user, title, why).await;
+    Ok(())
+}
+/// A strike automod restricts for at once. The ladder's proposal has staff's buttons when the strike
+/// reached a step; below that, this asks them itself, so nobody stays restricted unseen.
+pub(super) async fn restrict_for(
+    app: &App,
+    h: &Home,
+    user: &str,
+    strikes: i64,
+    rule: &str,
+) -> Res<()> {
+    let proposed = escalate(app, h, user, strikes).await?;
+    if restrict(app, h, user).await? && !proposed {
+        let why = format!("was restricted by automod ({rule})");
+        ask(app, h, user, "Restricted by automod", &why).await;
+    }
+    Ok(())
+}
+async fn ask(app: &App, h: &Home, user: &str, title: &str, why: &str) {
     log(
         app,
         h,
@@ -587,7 +610,34 @@ async fn hold(app: &App, h: &Home, user: &str, title: &str, why: &str) -> Res<()
         ])]}),
     )
     .await;
-    Ok(())
+}
+/// Lifts a member's restriction and closes the proposal it came with, if one is open. Someone held
+/// as they joined never got the welcome, so it starts now; the rest have a role from it already.
+/// Err(why) when Discord doesn't have them.
+async fn release(app: &App, h: &Home, user: &str, by: &str) -> Res<Result<(), &'static str>> {
+    let m = match member(app, h, user).await {
+        Ok(Some(m)) => m,
+        Ok(None) => return Ok(Err("They're no longer in the server.")),
+        Err(()) => return Ok(Err("Discord didn't answer. Try again in a minute.")),
+    };
+    sqlx::query("UPDATE discord_escalations SET resolved_at=now(),resolved_by=$2,outcome='dismissed' WHERE user_id=$1 AND resolved_at IS NULL")
+        .bind(user).bind(by).execute(&app.db).await?;
+    unrestrict(app, h, user).await?;
+    let welcomed = ["community", "pending"].iter().any(|key| {
+        home::id(&h.s, key).is_some_and(|r| {
+            m["roles"]
+                .as_array()
+                .is_some_and(|roles| roles.iter().any(|x| x == r.as_str()))
+        })
+    });
+    if !welcomed
+        && super::super::community::welcome(app, &m["user"])
+            .await
+            .is_err()
+    {
+        eprintln!("discord_event=welcome outcome=retry");
+    }
+    Ok(Ok(()))
 }
 /// A member joined: logged; held when they left while restricted, when a raid lockdown is on, when
 /// the joins make a raid, or when the account is too new. True when held.
@@ -938,24 +988,12 @@ pub(super) async fn component(
                 ])]}),
             )
         }
-        ("new", "approve") => {
-            let joined = match member(app, h, target).await {
-                Ok(Some(m)) => m,
-                Ok(None) => return Ok(private("They're no longer in the server.")),
-                Err(()) => return Ok(private("Discord didn't answer. Try again in a minute.")),
-            };
-            unrestrict(app, h, target).await?;
-            // Held members skipped the welcome; it starts now.
-            if super::super::community::welcome(app, &joined["user"])
-                .await
-                .is_err()
-            {
-                eprintln!("discord_event=welcome outcome=retry");
-            }
-            update(
+        ("new", "approve") => match release(app, h, target, by).await? {
+            Ok(()) => update(
                 json!({"content": format!("✅ <@{target}> approved by <@{by}>."), "components": []}),
-            )
-        }
+            ),
+            Err(why) => private(why),
+        },
         ("new", "kick" | "ban") => {
             let step = if action == "kick" {
                 Act::Kick
@@ -968,7 +1006,7 @@ pub(super) async fn component(
                 target,
                 Some(&who),
                 step,
-                "New account, removed by a moderator",
+                "Held for review, removed by a moderator",
             )
             .await?
             {
@@ -1176,6 +1214,20 @@ pub(super) async fn command(app: &App, h: &Home, i: &Interaction) -> Res<Value> 
             .await;
             private(format!("Note #{id} added for <@{user}>."))
         }
+        ("unrestrict", Some(user)) => match release(app, h, user, by).await? {
+            Ok(()) => {
+                note(
+                    app,
+                    h,
+                    "Restriction lifted",
+                    0x2E_CC71,
+                    format!("<@{by}> lifted <@{user}>'s restriction."),
+                )
+                .await;
+                private(format!("<@{user}> isn't restricted anymore."))
+            }
+            Err(why) => private(why),
+        },
         ("clearwarn", Some(user)) => {
             let one = i.option("id").and_then(Value::as_i64);
             let cleared = sqlx::query("UPDATE discord_cases SET active=false WHERE user_id=$1 AND action='warn' AND active AND ($2::bigint IS NULL OR id=$2)")

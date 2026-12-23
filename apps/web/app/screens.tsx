@@ -296,7 +296,7 @@ export default function AuthScreen({ screen }: { screen: string }) {
           <button className="quiet" disabled={busy}>{me.has_password ? "Change password" : "Add password"}</button>
         </form>
       </section></div>
-      <section className="panel"><span className="eyebrow">YOUR DATA</span><h2>Download your data</h2><p>A JSON file of your account and everything stored under it: profile, follows, chat messages, subscriptions, Valor, progression and more. Passwords, security codes and anti-abuse signals are left out. Confirm it&apos;s you above first.</p><button className="quiet" disabled={busy} onClick={() => void download()}>Download my data</button></section>
+      <section className="panel"><span className="eyebrow">YOUR DATA</span><h2>Download your data</h2><p>A JSON file of your account and everything stored under it: profile, follows, chat messages, subscriptions, Valor, progression and more. If your Discord is linked, it includes what our Discord bot keeps about you. Passwords, security codes and anti-abuse signals are left out. Confirm it&apos;s you above first.</p><button className="quiet" disabled={busy} onClick={() => void download()}>Download my data</button></section>
       <section className="panel deletion"><div><span className="eyebrow">ACCOUNT CONTROL</span><h2>Delete your account</h2><p>Start a 14-day grace period. You can sign in and cancel during that time. Afterward, your account is erased.</p><div className="stack"><label className="checkbox"><input type="checkbox" checked={deleteConfirmed} onChange={e => { setDeleteConfirmed(e.target.checked); if (e.target.checked) void loadAffected(); }} /> I understand and want to schedule deletion.</label>
         {deleteConfirmed && (affected ? <div className="notice" id="deletion-effects"><h3 id="deletion-effects-title">Before you go</h3><ul aria-labelledby="deletion-effects-title">
           {affected.subs.map(s => <li key={s.username}>Your {s.display_name || s.username} subscription (paid through {longDate(s.paid_through)}) stops renewing. You can&apos;t use it while deletion is pending, and it ends when the account is erased.</li>)}
@@ -305,6 +305,7 @@ export default function AuthScreen({ screen }: { screen: string }) {
           {affected.earningsCents > 0 && <li>{dollars(affected.earningsCents)} in earnings will be paid to your bank before the account is erased. Erasure waits until it&apos;s paid.</li>}
           {affected.valor > 0 && <li>Your {affected.valor} Valor will be lost. Valor can&apos;t be refunded or moved.</li>}
           {affected.adTenths > 0 && <li>Your {adDollars(affected.adTenths)} in Ad Valor will be lost. It can&apos;t be cashed out yet.</li>}
+          {me.providers.includes("discord") && <li>What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records stay.</li>}
           <li>Your username stays reserved for 30 days after the account is erased, then anyone can take it.</li>
           {affected.partial && <li>We couldn&apos;t check everything tied to your account. You can still continue.</li>}
         </ul></div> : <p className="small-text" role="status">Checking what this affects…</p>)}
