@@ -111,7 +111,7 @@ The page only reads. Every action happens on its own page.
 
 - **Read-only views** of payments, subscriptions, tributes, payouts and Early Pay, refunds and chargebacks, negative balances, and accounts waiting for guardian approval ([SUPPORT.md](SUPPORT.md)). Stripe stays the source of truth for card and bank details, which never show here.
 - **Good Works badges:** review the amount a streamer reports raising for charity, with its proof, and award or decline the badge ([SUPPORT.md](SUPPORT.md)).
-- **Tax forms:** Stripe collects streamers' tax information and issues their tax forms. This page shows only whether each streamer's tax information is complete. S.V.E.R doesn't collect W-9s itself.
+- **Tax forms:** Stripe collects streamers' tax information during payout setup. Stripe doesn't file 1099s for S.V.E.R's Express accounts; S.V.E.R does (SUPPORT.md, "Taxes"). This page shows only whether each streamer's tax information is complete. S.V.E.R doesn't collect W-9s itself.
 - **Refunds** go through Stripe from this page and post reversing ledger entries.
 - **Valor adjustments** are double-entry ledger rows with a reason. Any adjustment above a cap (in the private tuning config) needs a second staff member's approval once there's more than one person who can approve. Legacy allowed one admin to grant any amount. They are never edits to a balance.
 

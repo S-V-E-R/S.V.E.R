@@ -70,7 +70,7 @@ export default function StudioPayouts() {
     {tier && <Section title={`Creator tier · ${tier.name}`} intro={`You keep ${tier.split}% of subscriptions and gift subs, and 0.8¢ per Valor at every tier.`}>
       <p><Link href="/studio/growth">See your progress toward {tier.next ? tier.next.name : "every tier"}</Link> in Growth.</p>
     </Section>}
-    <Section title="Earnings" intro="Payday every two weeks pays your whole balance. Between paydays, Early Pay withdraws up to 75% of what you've earned since the last payday, once a day. Taxes aren't withheld; Stripe handles your tax forms.">
+    <Section title="Earnings" intro="Payday every two weeks pays your whole balance. Between paydays, Early Pay withdraws up to 75% of what you've earned since the last payday, once a day. Taxes aren't withheld; you're responsible for reporting your earnings and paying what you owe.">
       <p className="valor-balance">{tenths(data.earnings_tenths)}</p>
       {summary && <>
         <p className="muted">Next payday {new Date(summary.next_payday).toLocaleDateString()}{summary.pending_cents > 0 && ` · ${money(summary.pending_cents)} on its way`}</p>
