@@ -725,7 +725,39 @@ async fn notification_delivery(e: &Env, staff: &Client) {
         StatusCode::BAD_REQUEST
     );
     subscription["endpoint"] = json!("https://fcm.googleapis.com/synthetic-tid-subscription");
-    push_staff.ok("POST", "/api/admin/push", subscription).await;
+    // The console shows this admin's own browsers, so push that stopped reads as 0, not as on.
+    sqlx::query("INSERT INTO staff_push_subscriptions(id,user_id,subscription) VALUES('tid-other-sub',$1,'sealed')")
+        .bind(&reset_id).execute(&e.app.db).await.unwrap();
+    let config_now = push_staff.ok("GET", "/api/admin/push", Value::Null).await;
+    assert_eq!(config_now["push_devices"], 0);
+    push_staff
+        .ok("POST", "/api/admin/push", subscription.clone())
+        .await;
+    let config_now = push_staff.ok("GET", "/api/admin/push", Value::Null).await;
+    assert_eq!(config_now["push_devices"], 1);
+    e.sql("DELETE FROM staff_push_subscriptions WHERE id='tid-other-sub'")
+        .await;
+    // Viewer push shares the browser's endpoint. Turning it off reports that staff push still
+    // uses it, and leaves the staff row alone.
+    let endpoint = subscription["endpoint"].as_str().unwrap();
+    let settings = "/api/me/notifications/settings";
+    let link = json!({"endpoint":endpoint});
+    let before = push_staff.ok("PATCH", "/api/me/push", link.clone()).await;
+    assert_eq!(before["saved"], false, "a staff row is not a viewer row");
+    push_staff
+        .ok("POST", "/api/me/push", subscription.clone())
+        .await;
+    let on = push_staff.ok("GET", settings, Value::Null).await;
+    assert_eq!(on["push_devices"], 1);
+    let off = push_staff.ok("DELETE", "/api/me/push", link.clone()).await;
+    assert_eq!(off, json!({"saved":false,"staff_push":true}));
+    let after = push_staff.ok("PATCH", "/api/me/push", link).await;
+    assert_eq!(after["saved"], false);
+    let config_now = push_staff.ok("GET", "/api/admin/push", Value::Null).await;
+    assert_eq!(config_now["push_devices"], 1);
+    let other = json!({"endpoint":"https://fcm.googleapis.com/synthetic-viewer-only"});
+    let off = push_staff.ok("DELETE", "/api/me/push", other).await;
+    assert_eq!(off["staff_push"], false);
     let receipt = e
         .anon
         .ok("POST", "/api/take-it-down", submission(e, "TidUnknown"))
