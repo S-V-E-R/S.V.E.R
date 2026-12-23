@@ -6,7 +6,7 @@
 //! the streamer reviews it. `OUTSIDE_EMOTES` (e.g. `7tv,bttv,ffz`) switches services on; unset, the
 //! feature is off, which is how a service that objects is switched off.
 use crate::{
-    App, auth, moderation,
+    App, auth, media, moderation,
     profiles::{self, Fail, Res},
 };
 use axum::{
@@ -197,8 +197,12 @@ async fn download(app: &App, url: &str) -> Option<(Vec<u8>, &'static str)> {
     let ext = sniff(&bytes)?;
     Some((bytes.to_vec(), ext))
 }
+/// Where one emote's files live, and what a removal request holds (docs/TAKE_IT_DOWN.md).
+fn root(provider: &str, id: &str) -> String {
+    format!("outside/{provider}/{}", id.to_lowercase())
+}
 fn key(provider: &str, id: &str, size: u32, ext: &str) -> String {
-    format!("outside/{provider}/{}/{size}.{ext}", id.to_lowercase())
+    format!("{}/{size}.{ext}", root(provider, id))
 }
 /// The first frame as a lossless WebP, for viewers who reduce motion. Emote images are small, so
 /// anything over 1024 px a side is refused rather than decoded.
@@ -231,8 +235,8 @@ async fn failed(app: &App, provider: &str, id: &str) -> Res<()> {
     Ok(())
 }
 /// Copies one emote's three sizes to S.V.E.R's storage, plus first-frame stills when it is
-/// animated. A size the service doesn't have reuses the next smaller one. Returns whether chat
-/// gained something to show.
+/// animated. A size the service doesn't have reuses the next smaller one. A copy of an image removed
+/// or held under Take It Down isn't stored. Returns whether chat gained something to show.
 async fn mirror(app: &App, provider: &str, id: &str, animated: bool) -> Res<bool> {
     let mut files: Vec<(u32, Vec<u8>, &'static str)> = Vec::new();
     for (size, scale) in SCALES {
@@ -264,43 +268,57 @@ async fn mirror(app: &App, provider: &str, id: &str, animated: bool) -> Res<bool
     } else {
         None
     };
-    for (size, bytes) in SCALES.iter().map(|s| s.0).zip(stills.iter().flatten()) {
-        app.config
-            .media
-            .storage
-            .put_typed(
-                &app.http,
-                &key(provider, id, size, "still.webp"),
-                bytes.clone(),
-                "image/webp",
-                "public, max-age=31536000, immutable",
-            )
+    let has_stills = stills.is_some();
+    let variant = |size: u32, ext: &str, bytes: Vec<u8>| media::Variant {
+        key: key(provider, id, size, ext),
+        bytes,
+        width: size,
+        height: size,
+    };
+    let variants: Vec<media::Variant> = SCALES
+        .iter()
+        .zip(stills.into_iter().flatten())
+        .map(|((size, _), bytes)| variant(*size, "still.webp", bytes))
+        .chain(
+            files
+                .into_iter()
+                .map(|(size, bytes, ext)| variant(size, ext, bytes)),
+        )
+        .collect();
+    let stored = root(provider, id);
+    let processed = tokio::task::spawn_blocking(move || media::copied(stored, variants))
+        .await
+        .map_err(|_| Fail::internal())?;
+    let saved = async {
+        media::store(app, &processed).await?;
+        let mut tx = app.db.begin().await?;
+        media::removal::upload_allowed(&mut tx, &processed).await?;
+        let keys: Vec<&str> = processed.variants.iter().map(|v| v.key.as_str()).collect();
+        sqlx::query("UPDATE media_objects SET kind='outside_emote',delete_after=NULL,fingerprinted=true WHERE key=ANY($1)")
+            .bind(keys)
+            .execute(&mut *tx)
             .await?;
+        sqlx::query(
+            "INSERT INTO outside_emote_files(provider,emote_id,ext,still) VALUES($1,$2,$3,$4)
+            ON CONFLICT(provider,emote_id) DO UPDATE SET ext=EXCLUDED.ext,still=EXCLUDED.still",
+        )
+        .bind(provider)
+        .bind(id)
+        .bind(ext)
+        .bind(has_stills)
+        .execute(&mut *tx)
+        .await?;
+        Res::Ok(tx.commit().await?)
+    };
+    match saved.await {
+        // The image was removed or is held.
+        Err(e) if e.status == axum::http::StatusCode::BAD_REQUEST => {
+            failed(app, provider, id).await?;
+            return Ok(false);
+        }
+        saved => saved?,
     }
-    for (size, bytes, _) in files {
-        app.config
-            .media
-            .storage
-            .put_typed(
-                &app.http,
-                &key(provider, id, size, ext),
-                bytes,
-                &format!("image/{ext}"),
-                "public, max-age=31536000, immutable",
-            )
-            .await?;
-    }
-    sqlx::query(
-        "INSERT INTO outside_emote_files(provider,emote_id,ext,still) VALUES($1,$2,$3,$4)
-        ON CONFLICT(provider,emote_id) DO UPDATE SET ext=EXCLUDED.ext,still=EXCLUDED.still",
-    )
-    .bind(provider)
-    .bind(id)
-    .bind(ext)
-    .bind(stills.is_some())
-    .execute(&app.db)
-    .await?;
-    if animated && stills.is_none() {
+    if animated && !has_stills {
         // Shown animated for now; the still is tried again after the backoff.
         failed(app, provider, id).await?;
     } else {
@@ -485,7 +503,6 @@ async fn shown(app: &App, channel: &str) -> Res<Vec<Value>> {
     .into_iter()
     .collect();
     let all = rows(app, channel).await?;
-    let root = |provider: &str, id: &str| format!("outside/{provider}/{}", id.to_lowercase());
     let roots: Vec<String> = all.iter().map(|r| root(&r.0, &r.1)).collect();
     let held = crate::media::removal::held_roots(&mut db, &roots).await?;
     let mut out = Vec::new();

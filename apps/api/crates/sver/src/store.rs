@@ -976,9 +976,11 @@ pub async fn scan_one(app: &App) -> Res<bool> {
     tx.commit().await?;
     Ok(true)
 }
-/// Deletes queued store objects from private storage. Returns how many went.
+/// Deletes queued store objects from private storage. Returns how many went. An upload waits until
+/// its 15-minute signed link, which can put the file back, has expired.
 pub async fn maintain(app: &App) -> Res<usize> {
-    let keys: Vec<String> = sqlx::query_scalar("SELECT d.storage_key FROM store_file_deletions d WHERE NOT EXISTS(SELECT 1 FROM digital_assets a WHERE a.storage_key=d.storage_key AND a.scan_status<>'REJECTED') AND d.created_at<=now() ORDER BY d.created_at LIMIT 50")
+    let keys: Vec<String> = sqlx::query_scalar("SELECT d.storage_key FROM store_file_deletions d WHERE NOT EXISTS(SELECT 1 FROM digital_assets a WHERE a.storage_key=d.storage_key AND a.scan_status<>'REJECTED') AND d.created_at<=now()-CASE WHEN starts_with(d.storage_key,$1) THEN interval '20 minutes' ELSE interval '0' END ORDER BY d.created_at LIMIT 50")
+        .bind(STAGING)
         .fetch_all(&app.db).await?;
     let mut deleted = 0;
     for key in keys {
