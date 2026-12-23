@@ -335,7 +335,7 @@ pub async fn report(db: &mut PgConnection, source: &str, note: &str) -> Res<()> 
         return Ok(());
     }
     for user in crate::safety::take_down::staff_ids(db).await? {
-        crate::staff_push::enqueue(db, &user).await?;
+        crate::staff_push::enqueue(db, &user, None).await?;
     }
     Ok(())
 }

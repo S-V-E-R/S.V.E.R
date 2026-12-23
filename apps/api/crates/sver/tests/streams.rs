@@ -116,6 +116,8 @@ mod rest;
 mod restream;
 #[path = "streams/skirmish.rs"]
 mod skirmish;
+#[path = "streams/staff_alerts.rs"]
+mod staff_alerts;
 #[path = "streams/staff_streams.rs"]
 mod staff_streams;
 #[path = "streams/staff_window.rs"]
@@ -837,6 +839,25 @@ async fn support_influence() {
     let env = synthetic_owner(app, fake).await;
     let result = tokio::spawn(async move { subs::influence(&env).await }).await;
     upstream.abort();
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+/// Reports, appeals and integrity cases reaching staff (tests/streams/staff_alerts.rs), alone in its
+/// database so nothing else is waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn staff_hear_about_reports() {
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    config.staff_push = Default::default();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { staff_alerts::exercise(&env).await }).await;
     db.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)

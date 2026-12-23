@@ -48,12 +48,33 @@ function Action({ group, onDone }: { group: Group; onDone: () => void }) {
   </form>;
 }
 
+/** Focus moves to the messages when they replace the button. */
+const focusOn = (el: HTMLElement | null) => el?.focus();
+type Excerpt = { reported: string; messages: { id: string; sender: string; body: string | null; private?: boolean; unverifiable?: boolean; created_at: string }[] };
+/** A direct-message report's saved messages, sealed until staff open them: every open is audited, so only on a click. */
+function ReportedMessages({ report }: { report: string }) {
+  const [excerpt, setExcerpt] = useState<Excerpt | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function open() {
+    setBusy(true); setError("");
+    const r = await send<Excerpt>("GET", `/api/admin/dm-reports/${encodeURIComponent(report)}`);
+    setBusy(false);
+    if (r.ok) setExcerpt(r.data);
+    else setError(r.status === 404 ? "These messages can't be opened. The report no longer holds them, or this account isn't staff with two-factor sign-in on." : r.error);
+  }
+  if (!excerpt) return <div><button type="button" className="small quiet" disabled={busy} onClick={() => void open()}>{busy ? "Opening…" : "Read the reported messages"}</button><p className="muted">Each opening is logged.</p>
+    {error && <p role="alert" className="form-message error">{error}</p>}</div>;
+  return <ol className="list" aria-label="Reported messages" tabIndex={-1} ref={focusOn}>{excerpt.messages.map(m => <li key={m.id}><strong>@{m.sender}</strong> · {when(m.created_at)}{m.id === excerpt.reported && <> <span className="badge">Reported message</span></>}
+    {m.body ? <p className="snapshot" dir="auto">{m.body}</p> : <p className="muted">{m.unverifiable ? "Private message. The person who reported it couldn't read it on their device, so there is no text." : m.private ? "Private message. Only the two people in the conversation can read it." : "The text of this message couldn't be opened."}</p>}</li>)}</ol>;
+}
+
 /** Frame matches are filed by S.V.E.R itself, so viewers never pick this reason. */
 const queueReasons: [string, string][] = [...reasons, ["removal_match", "Matches removed media"]];
 
-export default function QueuePage({ reason = "" }: { reason?: string }) {
+export default function QueuePage({ reason = "", type = "" }: { reason?: string; type?: string }) {
   const [queue, setQueue] = useState<Queue | null>(null);
-  const [filter, setFilter] = useState({ type: "", reason });
+  const [filter, setFilter] = useState({ type, reason });
   const [error, setError] = useState("");
   const load = useCallback(async () => {
     const q = new URLSearchParams(Object.entries(filter).filter(([, v]) => v));
@@ -75,11 +96,11 @@ export default function QueuePage({ reason = "" }: { reason?: string }) {
     {queue.interim_restrictions.length > 0 && <Section title="Interim restrictions">
       <ul className="list">{queue.interim_restrictions.map(i => <li key={i.id} className="row between"><span><Link href={`/admin/users/${i.username}`}>@{i.username}</Link> until {when(i.until)} {i.overdue && <span className="badge danger-text">Overdue: record a strike or lift</span>}</span><button type="button" className="small quiet" onClick={() => lift(i.username)}>Lift</button></li>)}</ul>
     </Section>}
-    <div className="row"><select aria-label="Type" value={filter.type} onChange={e => setFilter({ ...filter, type: e.target.value })}><option value="">All types</option><option value="profile">Channels</option><option value="wall_post">Wall posts</option><option value="wall_reply">Wall replies</option><option value="fan_art">Fan art</option><option value="setup_photo">Setup photos</option><option value="chat_message">Chat messages</option><option value="outside_message">Linked chat messages</option><option value="live_stream">Live streams</option><option value="emote">Emotes</option><option value="faction_post">Faction posts</option><option value="guild">Guilds</option><option value="guild_emblem">Guild emblems</option><option value="vod">Past broadcasts</option><option value="highlight">Highlights</option><option value="clip">Clips</option><option value="beacon">Beacons</option><option value="light">Lights</option><option value="store_product">Store listings</option></select>
+    <div className="row"><select aria-label="Type" value={filter.type} onChange={e => setFilter({ ...filter, type: e.target.value })}><option value="">All types</option><option value="profile">Channels</option><option value="wall_post">Wall posts</option><option value="wall_reply">Wall replies</option><option value="fan_art">Fan art</option><option value="setup_photo">Setup photos</option><option value="chat_message">Chat messages</option><option value="dm_message">Private messages</option><option value="outside_message">Linked chat messages</option><option value="live_stream">Live streams</option><option value="emote">Emotes</option><option value="faction_post">Faction posts</option><option value="guild">Guilds</option><option value="guild_emblem">Guild emblems</option><option value="vod">Past broadcasts</option><option value="highlight">Highlights</option><option value="clip">Clips</option><option value="beacon">Beacons</option><option value="beacon_comment">Beacon comments</option><option value="wall_tile">Wall seats</option><option value="light">Lights</option><option value="store_product">Store listings</option></select>
       <select aria-label="Reason" value={filter.reason} onChange={e => setFilter({ ...filter, reason: e.target.value })}>{[<option key="" value="">All reasons</option>, ...queueReasons.map(([v, l]) => <option key={v} value={v}>{l}</option>)]}</select></div>
     {queue.groups.length === 0 ? <p className="panel section muted">The queue is empty.</p> : queue.groups.map(g => <Section key={`${g.target_type}:${g.target_id}`} title={`${g.target_type.replace("_", " ")} · @${g.username}`}>
       <p className="muted">{g.count} report(s) since {when(g.oldest)} · {g.reasons.join(", ")} · <Link href={`/admin/users/${g.username}`}>Standing</Link></p>
-      <details open><summary>Reports and snapshots</summary><ul className="list">{g.reports.map(r => <li key={r.id}><strong>{r.reason}</strong>{r.field && ` · ${r.field}`} · {when(r.created_at)}{r.note && <p>{r.note}</p>}<pre className="snapshot">{JSON.stringify(r.snapshot.value, null, 2)}</pre></li>)}</ul></details>
+      <details open><summary>Reports and snapshots</summary><ul className="list">{g.reports.map(r => <li key={r.id}><strong>{r.reason}</strong>{r.field && ` · ${r.field}`} · {when(r.created_at)}{r.note && <p>{r.note}</p>}{g.target_type === "dm_message" ? <ReportedMessages report={r.id} /> : <pre className="snapshot">{JSON.stringify(r.snapshot.value, null, 2)}</pre>}</li>)}</ul></details>
       <details><summary>Current content</summary><pre className="snapshot">{JSON.stringify(g.current, null, 2)}</pre></details>
       {["vod","highlight","clip"].includes(g.target_type) && <RecordingEvidence id={g.target_id} />}
       {g.target_type === "beacon" && <BeaconEvidence id={g.target_id} />}
