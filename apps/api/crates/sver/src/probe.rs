@@ -162,12 +162,15 @@ pub async fn tick(app: &App) -> Res<()> {
             measured["captions"] = json!(true);
         }
         // Sticky too: one failed fetch (null) must not flip viewers back to WebRTC (playback::live).
+        // Turning B-frames off takes a reconnect, so only a connection's first measurement (or one
+        // right after a failed fetch) may clear it.
         if reordered == Some(true) {
             measured["b_frames_seen"] = json!(true);
         }
-        sqlx::query("UPDATE broadcasts SET health=health||$2 WHERE id=$1 AND state='LIVE'")
+        sqlx::query("UPDATE broadcasts SET health=CASE WHEN $3 AND health->>'b_frames' IS NULL THEN health-'b_frames_seen' ELSE health END||$2 WHERE id=$1 AND state='LIVE'")
             .bind(&id)
             .bind(measured)
+            .bind(reordered == Some(false))
             .execute(&app.db)
             .await?;
     }

@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AccessibilityInfo, Animated, AppState, Pressable, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, ActivityIndicator, Animated, AppState, Pressable, StyleSheet, Text, View } from "react-native";
 import { useEvent, useEventListener } from "expo";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { send } from "./api";
 import { PlayerEffects, setPlayerDelay } from "./crowd";
 import { ChatIcon, ContractIcon, ExpandIcon, MutedIcon, VolumeIcon } from "./icons";
+import { dropSince } from "./reconnect";
 import { browserId } from "./session";
-import { scrim, space } from "./theme";
+import { ink, scrim, space } from "./theme";
 import { Button, IconButton, Tag, type } from "./ui";
 import { playbackKey } from "./urls";
 
@@ -16,33 +17,66 @@ type Chrome = { reconnecting: boolean; landscape: boolean; onRotate: () => void;
 
 // Mute outlives the player: a quality switch, a retry or a new broadcast remounts it.
 let mutedChoice = false;
-type Props = { url: string; username: string; broadcastId: string; isOwner: boolean } & Chrome;
+type Props = { url: string; username: string; broadcastId: string; isOwner: boolean; /** Reads the stream's state again. */ onRefresh: () => Promise<unknown> } & Chrome;
 
 /**
  * Plays the HLS address from GET /api/channels/{username}/live, filling its parent (the Watch stage).
  * WebRTC (WHEP) is what small streams prefer on the web; this build does not open it.
  * Heartbeats match the website: every 10 seconds, only while media time is advancing.
+ * After a drop it comes back by itself (docs/LIVE_STREAMS.md, "When the streamer drops").
  */
 export function HlsPlayer(props: Props) {
   const [attempt, setAttempt] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [phase, setPhase] = useState<"on" | "waiting" | "failed">("on");
   const [needsCheck, setNeedsCheck] = useState(false);
-  if (failed) {
+  const down = useRef<number | null>(null);
+  const { reconnecting, onRefresh } = props;
+  const fail = (dropped: boolean) => {
+    down.current = dropSince(down.current, dropped || reconnecting, Date.now());
+    setPhase(down.current === null ? "failed" : "waiting");
+    void onRefresh();
+  };
+  // An error screen gives way once the server says the streamer dropped.
+  if (phase === "failed" && reconnecting) setPhase("waiting");
+  // Every 3 seconds: while the streamer is away ask the server, since the address would only play
+  // the last few seconds again; otherwise try the picture.
+  useEffect(() => {
+    if (phase !== "waiting") return;
+    const timer = setInterval(() => {
+      if (reconnecting) {
+        down.current = Date.now();
+        void onRefresh();
+      } else {
+        setAttempt(n => n + 1);
+        setPhase("on");
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [phase, reconnecting, onRefresh]);
+  if (phase === "waiting") {
+    return (
+      <View style={styles.center} accessibilityLiveRegion="polite">
+        <ActivityIndicator color={ink} />
+        <Text style={[type.body, styles.centerText]}>Reconnecting…</Text>
+      </View>
+    );
+  }
+  if (phase === "failed") {
     return (
       <View style={styles.center}>
         <Text style={[type.body, styles.centerText]}>The stream couldn’t be played.</Text>
         <View style={styles.row}>
-          <Button label="Retry" onPress={() => { setFailed(false); setAttempt(n => n + 1); }} />
+          <Button label="Retry" onPress={() => { setPhase("on"); setAttempt(n => n + 1); }} />
           {/* Sideways, the 480p control lives in the player chrome this view replaces, so offer the way back here. */}
           {props.quality?.low ? <Button label="Source quality" tone="quiet" onPress={props.quality.toggle} /> : null}
         </View>
       </View>
     );
   }
-  return <Player {...props} generation={attempt} needsCheck={needsCheck} onFail={() => setFailed(true)} onTurnstile={() => setNeedsCheck(true)} />;
+  return <Player {...props} generation={attempt} needsCheck={needsCheck} onFail={fail} onTurnstile={() => setNeedsCheck(true)} />;
 }
 
-function Player({ url, generation, username, broadcastId, isOwner, needsCheck, onFail, onTurnstile, reconnecting, landscape, onRotate, chat, quality }: Props & { generation: number; needsCheck: boolean; onFail: () => void; onTurnstile: () => void }) {
+function Player({ url, generation, username, broadcastId, isOwner, needsCheck, onFail, onTurnstile, reconnecting, landscape, onRotate, chat, quality }: Props & { generation: number; needsCheck: boolean; onFail: (dropped: boolean) => void; onTurnstile: () => void }) {
   // A new Bunny token is not a new stream. Retry (generation) and a new broadcast both take the latest URL.
   const identity = playbackKey(url);
   // `url` stays out of the dependency list so a token refresh does not reload the player.
@@ -76,8 +110,17 @@ function Player({ url, generation, username, broadcastId, isOwner, needsCheck, o
   });
 
   useEffect(() => {
-    if (status === "error") onFailRef.current();
-  }, [status]);
+    if (status === "error") onFailRef.current(started);
+  }, [status, started]);
+  // Back from a drop, a player that never got an error can stay stuck on its last frame.
+  const wasAway = useRef(false);
+  useEffect(() => {
+    if (reconnecting) wasAway.current = true;
+    if (reconnecting || !wasAway.current) return;
+    wasAway.current = false;
+    const timer = setTimeout(() => { if (player.status === "loading") onFailRef.current(true); }, 5000);
+    return () => clearTimeout(timer);
+  }, [reconnecting, player]);
 
   // Effects and poll windows follow this phone's picture: its distance from live, from the HLS
   // program date (EXT-X-PROGRAM-DATE-TIME). Without that tag, keep the 4 s default.

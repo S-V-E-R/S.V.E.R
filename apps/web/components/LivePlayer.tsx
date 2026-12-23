@@ -14,7 +14,7 @@ import { CaptionOverlay, type CaptionStyle } from "./CaptionOverlay";
 import { AdBreak } from "./Ads";
 import { PlayerView, WatchViewContext } from "./WatchLayout";
 import { takeSource } from "../lib/view-source";
-import { startPlaying } from "../lib/playback-start";
+import { dropSince, startPlaying } from "../lib/playback-start";
 import { tagHref } from "../lib/tags";
 
 type Playback = { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls"; low?: { webrtc: string | null; hls: string | null } | null };
@@ -23,7 +23,8 @@ type WarActivity = { code: string; title: string; detail: string; counts: boolea
 type Live =
   | { live: false; hosting?: { username: string; display_name: string } }
   | { live: true; broadcast_id: string; state: "LIVE" | "RECONNECTING"; title: string; category: string | null; tags?: string[]; started_at: string; viewers: number; is_owner: boolean; banned?: boolean; mature?: boolean; mature_warn?: boolean; mature_blocked?: boolean; playback: Playback | null; raid?: Raid | null; captions?: boolean; caption_style?: CaptionStyle; ad_break?: { id: string; ends_at: string; sample?: boolean } | null; war?: WarActivity };
-type Phase = "loading" | "playing" | "reconnecting" | "blocked" | "failed";
+// "reconnecting" waits to try again after a drop; "retrying" is that try.
+type Phase = "loading" | "playing" | "reconnecting" | "retrying" | "blocked" | "failed";
 
 let cachedBrowserId = "";
 /** Random first-party ID so a guest counts once across tabs. Never derived from the IP. */
@@ -239,6 +240,12 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   const hlsUrl = useRef(hls);
   useEffect(() => { hlsUrl.current = hls; }, [hls]);
   const preferred = live?.live ? live.playback?.preferred ?? null : null;
+  // The streamer dropped, or is back but not confirmed live yet.
+  const away = !!live?.live && live.state === "RECONNECTING";
+  const awayNow = useRef(away);
+  useEffect(() => { awayNow.current = away; }, [away]);
+  // Since when a drop has kept the picture from this viewer; null while it plays (dropSince).
+  const down = useRef<number | null>(null);
   const isOwner = live?.live ? live.is_owner : false;
   const captioned = !!(live?.live && live.captions);
   // Captions come on for an ad break, so muted viewers keep following along (docs/ADS.md).
@@ -287,9 +294,15 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     // A transport error once playing reconnects; one during startup moves on to the next transport.
     let playing = false;
     let dropStartup = () => {};
-    const fail = () => { if (cancelled) return; if (playing) setPhase("reconnecting"); else dropStartup(); };
+    const lost = (dropped: boolean) => {
+      down.current = dropSince(down.current, dropped, Date.now());
+      setPhase(down.current === null ? "failed" : "reconnecting");
+      // Giving up on what may be an old poll: ask whether the streamer is reconnecting.
+      if (down.current === null) void load();
+    };
+    const fail = () => { if (cancelled) return; if (playing) lost(true); else dropStartup(); };
     (async () => {
-      setPhase("loading");
+      setPhase(down.current === null ? "loading" : "retrying");
       const current = hlsUrl.current;
       const order = preferred === "webrtc" && !wantCaptions ? [webrtc, current] : [current, webrtc];
       for (const url of order) {
@@ -307,24 +320,42 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
           const allowed = await startPlaying(element, started, dropped, () => { if (!cancelled) setAutoMuted(true); });
           if (!allowed) { playing = true; if (!cancelled) { setPhase("blocked"); setTransport(url === webrtc ? "webrtc" : "hls"); } return; }
           playing = true;
-          if (!cancelled) { setPhase("playing"); setTransport(url === webrtc ? "webrtc" : "hls"); }
+          if (!cancelled) { down.current = null; setPhase("playing"); setTransport(url === webrtc ? "webrtc" : "hls"); }
           return;
         } catch {
           stop?.();
           stop = null;
         }
       }
-      if (!cancelled) setPhase("failed");
+      if (!cancelled) lost(awayNow.current);
     })();
     return () => { cancelled = true; stop?.(); };
-  }, [broadcast, webrtc, hlsKey, preferred, attempt, rewind, warning, wantCaptions]);
+  }, [broadcast, webrtc, hlsKey, preferred, attempt, rewind, warning, wantCaptions, load]);
 
-  // Retry a dropped transport a few seconds later; the broadcast's 60-second reconnect grace keeps it live meanwhile.
+  // An error screen gives way once the server says the streamer dropped.
+  if (phase === "failed" && away) setPhase("reconnecting");
+  // Try again a few seconds later, for as long as the drop may last; the broadcast ending stops it.
   useEffect(() => {
     if (phase !== "reconnecting") return;
     const timer = setTimeout(() => setAttempt(n => n + 1), 3000);
     return () => clearTimeout(timer);
   }, [phase]);
+
+  // Back from a drop, a transport that never noticed can sit on its last frame: restart one that isn't moving.
+  const wasAway = useRef(false);
+  useEffect(() => {
+    if (away) wasAway.current = true;
+    const element = video.current;
+    if (away || !wasAway.current || phase !== "playing" || !element) return;
+    const at = element.currentTime;
+    const timer = setTimeout(() => {
+      wasAway.current = false;
+      if (element.paused || element.currentTime !== at) return;
+      down.current = Date.now();
+      setAttempt(n => n + 1);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [away, phase]);
 
   // Heartbeat only while media is actually advancing; the owner's own preview is never counted.
   useEffect(() => {
@@ -374,7 +405,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     <div className="row"><button type="button" onClick={() => acceptMature(username, !!signedIn)}>Watch</button><button type="button" className="quiet" onClick={() => history.length > 1 ? history.back() : router.push("/")}>Go back</button></div>
   </div></div>;
   if (live.banned || (!webrtc && !hls)) return <div className="live-player"><p className="panel" role="status">{live.banned ? "You're banned from this channel, so the stream isn't available while you're signed in." : "This stream can't be played here yet."}</p>{meta}{live.war && <WarActivityNote war={live.war} />}</div>;
-  const status = live.state === "RECONNECTING" || phase === "reconnecting" ? "Reconnecting…" : phase === "loading" ? "Loading the stream…" : null;
+  const status = away || phase === "reconnecting" || phase === "retrying" ? "Reconnecting…" : phase === "loading" ? "Loading the stream…" : null;
   // The frame (the video and what is drawn over it) is separate from the details under it, so
   // the phone watch page can pin the frame while the rest scrolls (styles/discovery.css).
   return <div className="live-shell"><div className={`live-player${focused ? " focused" : ""}${adOn ? " ad-on" : ""}`}>
