@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { FormEvent, useCallback, useState } from "react";
+import { FormEvent, ReactNode, useCallback, useState } from "react";
 import { Section } from "../../../components/Form";
 import { send, useLoad } from "../../../lib/client-api";
 import { UsernameInput } from "../../../components/UsernameInput";
@@ -13,7 +13,7 @@ const tenths = (t: number) => `$${(t / 1000).toFixed(3)}`;
 /** Staff → Ads (docs/ADS.md): test ad breaks and settlements in the separate test book. No real money. */
 export default function AdminAds() {
   const [view, setView] = useState<View | null>(null);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState<ReactNode>("");
   const load = useCallback(async () => {
     const r = await send<View>("GET", "/api/admin/ads");
     if (r.ok) setView(r.data); else setMessage(r.error);
@@ -22,7 +22,10 @@ export default function AdminAds() {
   async function start(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const r = await send<View>("POST", "/api/admin/ads/test-breaks", { username: new FormData(event.currentTarget).get("username") });
-    if (r.ok) { setView(r.data); setMessage("Test break started."); } else setMessage(r.error);
+    if (!r.ok) { setMessage(r.error); return; }
+    setView(r.data);
+    const channel = r.data.segments[0]!.channel;
+    setMessage(<>Test break started. <Link href={`/${channel}/live`} target="_blank">Open @{channel}&apos;s stream</Link> within a minute to see the sample ad. Only you see it.</>);
   }
   async function settle(s: Segment) {
     const dollars = Number(window.prompt(`Test revenue for this break on @${s.channel}, in dollars:`));
@@ -33,7 +36,7 @@ export default function AdminAds() {
   if (!view) return message ? <p role="alert" className="form-message error">{message}</p> : <p className="loading">Loading…</p>;
   return <><h1>Ads (test book)</h1>
     <p><Link href="/admin/ads/network">Ad network: rate card, review and campaigns</Link></p>
-    <p>Ads are designed, not live: no provider is chosen and no ad is shown. Test breaks capture who would be counted on a live channel; settling posts the tier split to the <code>adtest:</code> book, which never reaches payouts. Every action is audited.</p>
+    <p>A test break shows a sample ad in a live channel&apos;s player for one minute, to you only, and records who would be counted. Settling it posts the tier split to the <code>adtest:</code> book, which never reaches payouts. Every action is audited.</p>
     <Section title="Start a test break"><form onSubmit={start} className="row">
       <UsernameInput label="Live channel" required />
       <button type="submit" className="small">Start</button>
