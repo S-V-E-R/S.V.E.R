@@ -50,7 +50,7 @@ pub(crate) async fn restricted(db: &mut PgConnection, user: &str) -> Res<bool> {
     .fetch_one(db)
     .await?)
 }
-/// Who can earn: verified, authenticator 2FA, Stripe onboarding (with the tax form) finished, and
+/// Who can earn: verified, authenticator 2FA, Stripe onboarding finished, and
 /// not restricted.
 pub async fn can_earn(db: &mut PgConnection, owner: &str) -> Res<bool> {
     if restricted(db, owner).await? {

@@ -85,12 +85,12 @@ export default function StudioPayouts() {
       </>}
       <p className="muted">{data.can_earn ? "Your channel can receive tributes and subscriptions." : ready && a?.details_submitted ? "Your channel can't earn while it's restricted." : "Finish payout setup to start earning."}</p>
     </Section>
-    <Section title="Payout setup" intro="Payouts go through Stripe Connect. Stripe collects your identity, bank details and tax form; S.V.E.R never sees them.">
+    <Section title="Payout setup" intro="Payouts go through Stripe Connect. Stripe collects your identity and bank details, and may ask for tax information; S.V.E.R never sees them.">
       <ul className="list">
         <li><StatusMark ok={!!r.email_verified} />Verified email</li>
         <li><StatusMark ok={!!r.mfa_enabled} />Authenticator two-factor authentication {!r.mfa_enabled && <Link href="/account">Turn it on</Link>}</li>
         <li><StatusMark ok={!!r.age_ok} />Age 13 or older</li>
-        <li><StatusMark ok={!!a?.details_submitted} />Stripe onboarding, including the tax form</li>
+        <li><StatusMark ok={!!a?.details_submitted} />Stripe onboarding</li>
       </ul>
       {data.guardian && <p className="form-message">You&apos;re under 18, so a parent or legal guardian must complete Stripe onboarding, accept Stripe&apos;s Connected Account Agreement and receive the payouts.</p>}
       {a && !a.details_submitted && a.requirements.length > 0 && <p className="muted">Stripe still needs {a.requirements.length} item{a.requirements.length === 1 ? "" : "s"}.</p>}

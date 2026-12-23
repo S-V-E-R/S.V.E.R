@@ -1,6 +1,6 @@
 //! The staff console's Money page (docs/ADMIN.md "Money"): read-only views of payments,
 //! subscriptions, tributes, payouts, refunds and chargebacks, negative balances, guardian accounts
-//! and tax-form status; refunds through Stripe (the refund webhook posts the reversing entries); and
+//! and Stripe-setup status; refunds through Stripe (the refund webhook posts the reversing entries); and
 //! Valor adjustments as double-entry ledger rows with a reason. Card and bank details never show.
 use crate::{
     App, ledger,
