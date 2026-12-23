@@ -617,11 +617,10 @@ async fn depth(e: &Env) {
         series[164]
     );
     assert_eq!(series[363]["visits"], json!(1000));
-    assert!(
-        series[364]["visits"].as_i64().unwrap() >= 12,
-        "{}",
-        series[364]
-    );
+    // In the first hour after midnight UTC, the visits above belong to yesterday.
+    let today: i64 = sqlx::query_scalar("SELECT count(*) FROM watch_visits WHERE channel_id='va2-owner' AND counted AND started_at>=date_trunc('day',now())")
+        .fetch_one(&e.app.db).await.unwrap();
+    assert_eq!(series[364]["visits"], json!(today), "{}", series[364]);
     let current = &year["kpis"]["current"];
     assert!(
         current["watch_hours"].as_f64().unwrap() >= 2.0 + 6.0,
