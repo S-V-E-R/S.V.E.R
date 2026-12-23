@@ -15,11 +15,18 @@ export function StaffRemovalAlerts() {
 export function EnableStaffPush() {
   const [message,setMessage]=useState("");
   const [busy,setBusy]=useState(false);
+  const [devices,setDevices]=useState<number | null>(null);
+  const load=useCallback(async () => {
+    const config=await send<{ public_key:string; push_devices:number }>("GET","/api/admin/push");
+    if(config.ok) setDevices(config.data.push_devices); else setMessage(config.error);
+    return config;
+  },[]);
+  useLoad(load);
   async function enable() {
     setBusy(true);
     try {
       if (!("serviceWorker" in navigator) || !("PushManager" in window)) throw new Error("This browser does not support push. On iPhone or iPad, install S.V.E.R on your home screen first.");
-      const config=await send<{ public_key:string }>("GET","/api/admin/push");
+      const config=await load();
       if(!config.ok) throw new Error(config.error);
       if(!config.data.public_key) throw new Error("Staff push has not been configured.");
       if(await Notification.requestPermission()!=="granted") throw new Error("Allow notifications in your browser settings to receive urgent staff alerts.");
@@ -31,8 +38,13 @@ export function EnableStaffPush() {
       const saved=await send("POST","/api/admin/push",subscription.toJSON());
       if(!saved.ok) throw new Error(saved.error);
       setMessage("Urgent staff push alerts are enabled on this browser.");
+      await load();
     } catch(error) { setMessage(error instanceof Error ? error.message : "Push could not be enabled."); }
     setBusy(false);
   }
-  return <div><button type="button" className="small quiet" disabled={busy} onClick={enable}>Enable staff push alerts</button>{message && <p role="status">{message}</p>}</div>;
+  return <div><div className="row">
+    <button type="button" className="small quiet" disabled={busy} onClick={enable}>Enable staff push alerts</button>
+    {devices===0 && <strong role="alert">Staff push is off. No browser on your account gets staff alerts.</strong>}
+    {devices!==null && devices>0 && <span>Staff push is on for {devices} browser{devices===1 ? "" : "s"} on your account.</span>}
+  </div>{message && <p role="status">{message}</p>}</div>;
 }

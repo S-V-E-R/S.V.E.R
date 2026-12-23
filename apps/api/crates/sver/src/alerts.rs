@@ -548,19 +548,26 @@ async fn link_push(
     tx.commit().await?;
     Ok(Json(json!({"saved":saved})))
 }
-/// DELETE /api/me/push: forgets this browser's subscription.
+/// DELETE /api/me/push: forgets this browser's subscription. `staff_push` says staff push still
+/// uses the same endpoint, so the browser must keep its subscription.
 async fn unsubscribe_push(
     State(app): State<App>,
     jar: CookieJar,
     Json(input): Json<Endpoint>,
 ) -> Res<Json<Value>> {
     let user = signed_in(&app, &jar).await?;
+    let id = sec::digest(&input.endpoint);
     sqlx::query("DELETE FROM push_subscriptions WHERE id=$1 AND user_id=$2")
-        .bind(sec::digest(&input.endpoint))
+        .bind(&id)
         .bind(&user.id)
         .execute(&app.db)
         .await?;
-    Ok(Json(json!({"saved":false})))
+    let staff_push: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM staff_push_subscriptions WHERE id=$1)")
+            .bind(&id)
+            .fetch_one(&app.db)
+            .await?;
+    Ok(Json(json!({"saved":false,"staff_push":staff_push})))
 }
 
 #[derive(Deserialize)]

@@ -82,11 +82,13 @@ export function NotificationSettings() {
     setBusy(true); setMessage("");
     try {
       if (here) {
-        const removed = await send("DELETE", "/api/me/push", { endpoint: here });
+        const removed = await send<{ staff_push: boolean }>("DELETE", "/api/me/push", { endpoint: here });
         if (!removed.ok) throw new Error(removed.error);
-        // The browser forgets it too, so this page and the browser agree it's off.
-        const registration = await navigator.serviceWorker.getRegistration("/");
-        await (await registration?.pushManager.getSubscription())?.unsubscribe();
+        // The browser forgets it too, unless staff push still uses the same subscription.
+        if (!removed.data.staff_push) {
+          const registration = await navigator.serviceWorker.getRegistration("/");
+          await (await registration?.pushManager.getSubscription())?.unsubscribe();
+        }
         setMessage("Push alerts are off on this browser.");
       } else {
         await subscribe(settings.push_key);
