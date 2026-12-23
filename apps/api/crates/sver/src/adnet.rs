@@ -101,7 +101,8 @@ struct Account {
     website: String,
     country: String,
 }
-/// PUT /api/advertise/account: the business behind the ads.
+/// PUT /api/advertise/account: the business behind the ads. Viewers see its name on every ad, so a
+/// changed name or website sends the approved ads back to review.
 async fn account(
     State(app): State<App>,
     jar: CookieJar,
@@ -114,9 +115,21 @@ async fn account(
     if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
         return Err(Fail::field("country", "Choose a country."));
     }
+    let mut tx = app.db.begin().await?;
+    let reviewed: Option<(String, String)> =
+        sqlx::query_as("SELECT name,website FROM advertisers WHERE user_id=$1 FOR UPDATE")
+            .bind(&user.id)
+            .fetch_optional(&mut *tx)
+            .await?;
     sqlx::query("INSERT INTO advertisers(user_id,name,website,country) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET name=$2,website=$3,country=$4,updated_at=now()")
         .bind(&user.id).bind(&name).bind(&website).bind(&country)
-        .execute(&app.db).await?;
+        .execute(&mut *tx).await?;
+    if reviewed.is_some_and(|r| r != (name, website)) {
+        // While back in review, reviewed_at is when it went back (see the refund rule in `tick`).
+        sqlx::query("UPDATE ad_creatives SET status='review',reviewed_by=NULL,reviewed_at=now() WHERE advertiser_id=$1 AND status='approved'")
+            .bind(&user.id).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(Json(json!({"saved": true})))
 }
 
@@ -1095,7 +1108,7 @@ struct Swap {
     creative_id: String,
 }
 /// POST /api/advertise/campaigns/{id}/creative: another of the advertiser's ads for a campaign
-/// that hasn't started (say, after a rejection).
+/// that isn't finished (say, after a rejection). It shows once that ad is approved.
 async fn swap(
     State(app): State<App>,
     jar: CookieJar,
@@ -1103,7 +1116,7 @@ async fn swap(
     Json(input): Json<Swap>,
 ) -> Res<Json<Value>> {
     let (user, mut tx, campaign) = mine(&app, &jar, &id).await?;
-    if !matches!(campaign.status.as_str(), "checkout" | "paid") {
+    if !matches!(campaign.status.as_str(), "checkout" | "paid" | "running") {
         return Err(Fail::conflict("This campaign's ad can't change now."));
     }
     let creative = own_creative(&mut tx, &user.id, &input.creative_id, &campaign.placement).await?;
@@ -1175,14 +1188,14 @@ async fn overview(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
 
 // ---- Jobs ----
 
-/// Ends lapsed checkouts, refunds paid campaigns whose ad was never approved, and issues the
-/// refunds owed. Called by the jobs loop.
+/// Ends lapsed checkouts, refunds paid campaigns whose ad was never approved (an approved ad sent
+/// back to review gets the same 30 days again), and issues the refunds owed. Called by the jobs loop.
 pub async fn tick(app: &App) -> Res<()> {
     sqlx::query("UPDATE ad_campaigns SET status='expired',updated_at=now() WHERE status='checkout' AND hold_until<=now()")
         .execute(&app.db)
         .await?;
     let stale: Vec<(String, Option<String>)> = // UNAPPROVED_DAYS is a constant; no input enters this statement.
-    sqlx::query_as(sqlx::AssertSqlSafe(format!("UPDATE ad_campaigns c SET status='refund_due',ending='cancelled',refund_cents=amount_cents,updated_at=now() WHERE status='paid' AND delivered=0 AND paid_at<now()-interval '{UNAPPROVED_DAYS} days' AND NOT EXISTS(SELECT 1 FROM ad_creatives a WHERE a.id=c.creative_id AND a.status='approved') RETURNING id,advertiser_id")))
+    sqlx::query_as(sqlx::AssertSqlSafe(format!("UPDATE ad_campaigns c SET status='refund_due',ending='cancelled',refund_cents=amount_cents,updated_at=now() WHERE status='paid' AND delivered=0 AND paid_at<now()-interval '{UNAPPROVED_DAYS} days' AND NOT EXISTS(SELECT 1 FROM ad_creatives a WHERE a.id=c.creative_id AND (a.status='approved' OR (a.status='review' AND a.reviewed_at>now()-interval '{UNAPPROVED_DAYS} days'))) RETURNING id,advertiser_id")))
         .fetch_all(&app.db)
         .await?;
     for (id, advertiser) in stale {
@@ -1391,6 +1404,9 @@ async fn rate_card(
 struct Review {
     action: String,
     note: Option<String>,
+    /// The advertiser name staff saw beside the ad; needed to approve.
+    #[serde(default)]
+    advertiser: String,
 }
 /// POST /api/admin/adnet/creatives/{id}/review: approve (18+ only), approve as teen-safe, or
 /// reject with a reason the advertiser sees.
@@ -1420,6 +1436,18 @@ async fn review(
     let Some(owner) = owner else {
         return Err(Fail::conflict("This ad isn't waiting for review."));
     };
+    if status == "approved" {
+        let name: String =
+            sqlx::query_scalar("SELECT name FROM advertisers WHERE user_id=$1 FOR SHARE")
+                .bind(&owner)
+                .fetch_one(&mut *tx)
+                .await?;
+        if name != input.advertiser {
+            return Err(Fail::conflict(
+                "The advertiser changed their name since you opened this ad. Check the new one.",
+            ));
+        }
+    }
     safety::audit(
         &mut tx,
         Some(&staff.id),

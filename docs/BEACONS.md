@@ -78,7 +78,7 @@ Beacons are short vertical videos that lead people to creators and their live st
 - The Beacons feed (`/beacons`) and each Beacon's own page, with preview tags so links show the video on Discord, X and Reddit.
 - The **Beacons shelf** on the home page (9:16 cards) and the channel's **Beacons tab**, replacing the stub from [PROFILES.md](PROFILES.md).
 - Search results, alongside channels and categories.
-- **Charity streams:** a Beacon made from a charity stream ([SUPPORT.md](SUPPORT.md), Shine) carries the Shine label and the charity's donate link. It does not change its place in the feed.
+- **Charity streams:** a Beacon made from a charity stream ([SUPPORT.md](SUPPORT.md), Shine) carries the Shine label and the charity's donate link, only while staff's approval of that link stands. It does not change its place in the feed.
 
 ## Content rules and safety
 
@@ -88,7 +88,7 @@ Beacons are short vertical videos that lead people to creators and their live st
 - **Take It Down:** a valid request removes the Beacon, everything it was made from and every copy within 48 hours, and purges the CDN.
 - **Copyright:** claims go through the copyright process in [VODS_CLIPS.md](VODS_CLIPS.md), and repeat infringers lose posting.
 - **18+ streams:** a Beacon from an 18+ stream keeps the 18+ gate and only appears in feeds for viewers who have passed it.
-- **Deleting:** the creator can delete any of their Beacons, and deleting removes every rendition, the thumbnail and the clean copy, and purges the CDN.
+- **Deleting:** the creator can delete any of their Beacons, and deleting removes every rendition, the thumbnail and the clean copy, and purges the CDN. A Beacon named in an open Take It Down request can't be deleted until staff decide it. If its clip or the creator's account is deleted meanwhile, the Beacon stays hidden and goes when the request is decided.
 
 ## Not in this module
 

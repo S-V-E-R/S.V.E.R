@@ -153,6 +153,20 @@ pub async fn exercise(e: &Env, dir: &std::path::Path) {
         dir.join(key).exists(),
         "A repeat request for an image staff already cleared doesn't hide it again"
     );
+    // Opening the requester's details is logged by request number only.
+    let opened: &'static str = "SELECT count(*) FROM moderation_actions WHERE action='take_down_opened' AND target_type='take_down_request' AND detail='{}'";
+    let before = e.count(opened).await;
+    let detail = format!("/api/admin/take-it-down/{number}");
+    let shown = staff.ok("GET", &detail, Value::Null).await;
+    assert_eq!(shown["details"]["email"], "requester@example.invalid");
+    assert_eq!(e.count(opened).await, before + 1);
+    assert_eq!(
+        staff
+            .status("GET", "/api/admin/take-it-down/TID-NONE", Value::Null)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(e.count(opened).await, before + 1);
     staff
         .ok(
             "POST",

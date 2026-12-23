@@ -7,6 +7,8 @@ import { NextResponse, type NextRequest } from "next/server";
 const STATIC = new Set(["api", "_next", "login", "signup", "oauth-signup", "oauth", "forgot", "reset", "verify", "mfa", "welcome", "choose-side", "choose-faction", "account", "settings", "studio", "admin", "following", "messages", "notifications", "wallet", "browse", "search", "magnet", "war-map", "factions", "guilds", "g", "squads", "wall", "supporters", "advertise", "go", "dock", "unsubscribe", "about", "roadmap", "help", "terms", "privacy", "guidelines", "dmca", "contact", "take-it-down", "open-data", "credits", "developers", "crowdsync", "store", "favicon.ico", "apple-icon.png", "robots.txt", "manifest.webmanifest"]);
 const TABS: Record<string, string> = { wall: "/wall", schedule: "/schedule", about: "/about", videos: "/videos" };
 const NAME = /^[A-Za-z0-9_]{1,40}$/;
+const CARD = "opengraph-image";
+const noCard = () => new NextResponse(null, { status: 404 });
 const api = () => process.env.API_INTERNAL_ORIGIN || "http://127.0.0.1:8080";
 
 function to(request: NextRequest, path: string, status: 302 | 308, query = request.nextUrl.search) {
@@ -51,13 +53,19 @@ export async function proxy(request: NextRequest) {
     const moved = await rehome(request, "/store", segments[1], segments.slice(2));
     if (moved) return moved;
   }
+  // Share cards are cached per address, a 404 included, so an address that can't have one stops here.
+  if (segments[0] === "wall" && segments.length > 2) {
+    const live = await liveTile(segments[1]);
+    if (live === null) return new NextResponse(null, { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "60" } });
+    if (!live) return noCard();
+  }
   if (segments.length === 0 || STATIC.has(segments[0])) return page(request);
   const [first, ...rest] = segments;
   // Aliases: /s/{name}, /u/{name} and /@{name} are permanent; /watch/{name} goes to the live view.
   if ((first === "s" || first === "u") && rest.length > 0) return to(request, `/${rest.join("/")}`, 308);
   if (first.startsWith("@") && first.length > 1) return to(request, `/${[first.slice(1), ...rest].join("/")}`, 308);
   if (first === "watch" && rest.length > 0) return to(request, `/${rest[0]}/live`, 302);
-  if (!NAME.test(first)) return page(request);
+  if (!NAME.test(first)) return rest[0] === CARD ? noCard() : page(request);
   const tab = request.nextUrl.searchParams.get("tab");
   if (tab !== null && rest.length === 0) {
     const query = new URLSearchParams(request.nextUrl.searchParams);
@@ -68,12 +76,26 @@ export async function proxy(request: NextRequest) {
   return (await rehome(request, "", first, rest)) ?? page(request);
 }
 
+/** Whether this is the plain number of a tile on the Wall now, or null when the API can't say. */
+async function liveTile(n: string) {
+  if (!/^[1-9]\d{0,8}$/.test(n)) return false;
+  try {
+    const response = await fetch(`${api()}/api/wall`, { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    if (!response.ok) return null;
+    const wall: { tiles: { n: number; state: string }[] } = await response.json();
+    return wall.tiles.some(t => t.n === Number(n) && t.state === "live");
+  } catch {
+    return null;
+  }
+}
+
 /** Sends {prefix}/{name}/{rest} to the channel's current name: 302 during a rename hold, 308 to its casing. */
 async function rehome(request: NextRequest, prefix: string, name: string, rest: string[]) {
   let resolved: { username?: string; redirect_to?: string } | null = null;
   try {
     const response = await fetch(`${api()}/api/channels/${encodeURIComponent(name)}/resolve`, { cache: "no-store" });
     if (response.ok) resolved = await response.json();
+    else if (response.status === 404 && rest[0] === CARD) return noCard();
   } catch {
     resolved = null;
   }

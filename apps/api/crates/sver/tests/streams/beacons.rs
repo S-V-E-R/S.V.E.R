@@ -1391,6 +1391,25 @@ async fn beacons_publish_watermark_count_and_remove() {
             .unwrap();
     assert!(ticket["until"].as_i64().unwrap() > chrono::Utc::now().timestamp() + 6 * 24 * 3600);
 
+    // A charity link shows only while its approval stands, under the name staff approved.
+    e.sql("INSERT INTO charity_links(url,charity_name,status) VALUES('https://charity.example/give','Synthetic Relief','approved')")
+        .await;
+    sqlx::query("UPDATE beacons SET charity_name='Typed name',charity_url='https://charity.example/give' WHERE id=$1")
+        .bind(&id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let path = format!("/api/beacons/{id}");
+    let (_, shown) = call(&e, "GET", &path, None, Value::Null).await;
+    assert!(
+        shown.to_string().contains("Synthetic Relief") && !shown.to_string().contains("Typed name"),
+        "{shown}"
+    );
+    e.sql("UPDATE charity_links SET status='rejected' WHERE url='https://charity.example/give'")
+        .await;
+    let (_, shown) = call(&e, "GET", &path, None, Value::Null).await;
+    assert!(!shown.to_string().contains("charity.example"), "{shown}");
+
     // Reports reach the admin queue; the Beacon keeps playing until staff act.
     let (status, _) = call(
         &e,
@@ -1453,6 +1472,85 @@ async fn beacons_publish_watermark_count_and_remove() {
         json!({"hidden":false,"reason":"Cleared"}),
     )
     .await;
+    // Hidden for two reasons at once, it returns only when both have ended, whichever ends first.
+    let flag = async || {
+        let mut tx = db.begin().await.unwrap();
+        sver::media::frames::flag(&mut tx, &format!("beacon:{id}"), "image:synthetic")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let dismiss_report = async || {
+        let path = format!("/api/admin/reports/beacon/{id}/actions");
+        let body = json!({"action":"dismiss","note":"A different video"});
+        let (status, body) = call(&e, "POST", &path, Some(&staff), body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    let hidden = async || beacon(&e, &id).await["hidden"].as_bool().unwrap();
+    // Staff hide it and return it to the feeds during the request, then a match hides it again.
+    let request = removal_request(&e, "TID-TWO-1", &id).await;
+    let path = format!("/api/admin/beacons/{id}/hide");
+    for hide in [true, false] {
+        let body = json!({"hidden":hide,"reason":"Synthetic check"});
+        let (status, body) = call(&e, "POST", &path, Some(&staff), body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    flag().await;
+    dismiss_report().await;
+    assert!(hidden().await, "the request is still under review");
+    dismiss(&e, &staff, &request).await;
+    assert!(!hidden().await);
+    // A request that repeats a dismissed one doesn't keep it hidden.
+    flag().await;
+    let request = removal_request(&e, "TID-TWO-2", &id).await;
+    dismiss_report().await;
+    assert!(!hidden().await);
+    dismiss(&e, &staff, &request).await;
+    let request = removal_request(&e, "TID-TWO-3", &id).await;
+    flag().await;
+    dismiss(&e, &staff, &request).await;
+    assert!(hidden().await, "a possible copy still waits for staff");
+    dismiss_report().await;
+    assert!(!hidden().await);
+    // One whose account is gone never returns, even with nothing else holding it.
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("UPDATE beacons SET hidden=true,owner_id=NULL WHERE id=$1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sver::beacons::review::unhide(&mut tx, &id, &json!({"previous":false}))
+        .await
+        .unwrap();
+    let kept: bool = sqlx::query_scalar("SELECT hidden FROM beacons WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(kept);
+    tx.rollback().await.unwrap();
+    // Opening the evidence or dismissing another report while a Take It Down request is open isn't
+    // a decision to keep the Beacon down: dismissing the request brings it back.
+    for (number, method, path) in [
+        (
+            "TID-SEEN-1",
+            "GET",
+            format!("/api/admin/beacons/{id}/review"),
+        ),
+        (
+            "TID-SEEN-2",
+            "POST",
+            format!("/api/admin/reports/beacon/{id}/actions"),
+        ),
+    ] {
+        let request = removal_request(&e, number, &id).await;
+        let body = json!({"action":"dismiss","note":"Nothing wrong here"});
+        let (status, body) = call(&e, method, &path, Some(&staff), body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(beacon(&e, &id).await["hidden"], true);
+        dismiss(&e, &staff, &request).await;
+        assert_eq!(beacon(&e, &id).await["hidden"], false, "{path}");
+    }
     let (status, body) = call(
         &e,
         "POST",
@@ -1474,6 +1572,18 @@ async fn beacons_publish_watermark_count_and_remove() {
             .0,
         StatusCode::NOT_FOUND
     );
+
+    // An open Take It Down request keeps the Beacon until staff decide it.
+    let request = removal_request(&e, "TID-HELD-1", &id).await;
+    let path = format!("/api/beacons/{id}");
+    assert_eq!(
+        call(&e, "DELETE", &path, Some(&e.cookie), Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(beacon(&e, &id).await["status"], "REMOVED");
+    dismiss(&e, &staff, &request).await;
 
     // Deleting removes every rendition, the thumbnail and the clean copy.
     e.call("DELETE", &format!("/api/beacons/{id}"), Value::Null)
@@ -1524,12 +1634,26 @@ async fn beacons_publish_watermark_count_and_remove() {
         "FAILED",
         "a staff-removed video can't be posted again"
     );
+    let request = removal_request(&e, "TID-HELD-2", &again).await;
     let mut tx = db.begin().await.unwrap();
     sver::videos::request_delete(&mut tx, &clip2, false)
         .await
         .unwrap();
     tx.commit().await.unwrap();
     work(&e.app).await;
+    let kept = beacon(&e, &again).await;
+    assert_eq!(
+        (&kept["status"], &kept["hidden"]),
+        (&json!("FAILED"), &json!(true)),
+        "a Beacon named in an open request outlives its clip, out of view"
+    );
+    dismiss(&e, &staff, &request).await;
+    work(&e.app).await;
+    assert_eq!(
+        beacon(&e, &again).await["status"],
+        "DELETED",
+        "and goes once the request is dismissed"
+    );
     assert_eq!(
         beacon(&e, &first).await["status"],
         "DELETED",
@@ -1751,6 +1875,37 @@ async fn beacons_publish_watermark_count_and_remove() {
         .execute(&admin)
         .await
         .unwrap();
+}
+
+/// An open Take It Down request naming a Beacon, hidden as a submission hides it.
+async fn removal_request(e: &Env, number: &str, beacon: &str) -> String {
+    let mut tx = e.app.db.begin().await.unwrap();
+    let hidden = sver::beacons::review::hide(&mut tx, beacon).await.unwrap();
+    let details = json!({"name":"Synthetic Requester","email":"requester@example.invalid","capacity":"shown","locations":[],"good_faith":true,"signature":"Synthetic Requester","signed_on":"2026-12-01"});
+    let seal = |purpose: &str, value: Value| {
+        sver::security::seal(&e.app, purpose, &value.to_string()).unwrap()
+    };
+    sqlx::query("WITH r AS (INSERT INTO take_down_requests(number,email_hash,details) VALUES($1,'synthetic',$2) RETURNING id) INSERT INTO take_down_targets(request_id,kind,target_id,owner_id,snapshot) SELECT id,'beacon',$3,'stream-owner',$4 FROM r")
+        .bind(number)
+        .bind(seal("take-down-request", details))
+        .bind(beacon)
+        .bind(seal("take-down-target", json!({"content":null,"previous":hidden})))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    number.into()
+}
+async fn dismiss(e: &Env, staff: &str, number: &str) {
+    let (status, body) = call(
+        e,
+        "POST",
+        &format!("/api/admin/take-it-down/{number}"),
+        Some(staff),
+        json!({"action":"dismiss","reason":"Synthetic mistaken request"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// URLs the fake CDN was asked to purge.

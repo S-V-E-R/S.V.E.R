@@ -1043,12 +1043,28 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
         .0,
         StatusCode::OK
     );
-    e.call(
-        "POST",
-        &format!("/api/videos/{queued}/approval"),
-        json!({"approve":true,"reason":"Suitable clip"}),
+    // Staff reviewing it as staff is also in the channel's own log; the streamer's review isn't.
+    let approval = format!("/api/videos/{queued}/approval");
+    let approve = json!({"approve":true,"reason":"Suitable clip"});
+    let (status, body) = call(e, "POST", &approval, Some(&staff), approve.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE videos SET approval='PENDING' WHERE id=$1")
+        .bind(queued)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    e.call("POST", &approval, approve).await;
+    let logged: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT action,actor_id FROM channel_moderation_log WHERE detail->>'clip'=$1",
     )
-    .await;
+    .bind(queued)
+    .fetch_all(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        logged,
+        [("approve_clip".into(), Some("video-staff".into()))]
+    );
     // Moderators review clips but never delete one: not directly, and not by rejecting a clip
     // that was already approved.
     let moderator = person(e, "video-mod", "VideoMod", true).await;
@@ -1828,6 +1844,58 @@ async fn copyright_flow(e: &Env, video: &str, staff: &str) {
         StatusCode::OK
     );
 
+    // Staff can't clear a case about their own content while another admin can; with none, it goes
+    // ahead marked as a self-review. Taking your own content down is never refused.
+    super::bans::staff(e, "cr-other", "CopyrightOther").await;
+    for (own, status) in [("cr-own-1", "OPEN"), ("cr-own-2", "COUNTER_PENDING")] {
+        sqlx::query("INSERT INTO copyright_cases(id,video_id,owner_id,status,notice,contact_hash,counter_notice,counter_received_at) SELECT $1,video_id,'video-staff',$2,notice,contact_hash,counter_notice,now() FROM copyright_cases WHERE id=$3")
+            .bind(own).bind(status).bind(id).execute(&e.app.db).await.unwrap();
+    }
+    let own = |case: &'static str, action: &'static str| async move {
+        call(
+            e,
+            "POST",
+            &format!("/api/admin/copyright/{case}"),
+            Some(staff),
+            json!({"action": action, "reason": "Synthetic own-case decision"}),
+        )
+        .await
+        .0
+    };
+    let clearing = [
+        ("cr-own-1", "reject"),
+        ("cr-own-2", "accept_counter"),
+        ("cr-own-2", "restore"),
+    ];
+    for (case, action) in clearing {
+        assert_eq!(own(case, action).await, StatusCode::FORBIDDEN, "{action}");
+    }
+    let others: Vec<String> = sqlx::query_scalar("UPDATE users SET mfa_enabled=false WHERE id<>'video-staff' AND mfa_enabled AND id IN (SELECT user_id FROM staff_roles) RETURNING id")
+        .fetch_all(&e.app.db)
+        .await
+        .unwrap();
+    for (case, action) in clearing {
+        if action == "restore" {
+            sqlx::query("UPDATE copyright_cases SET restore_after=now()-interval '1 second',forward_state='accepted' WHERE id=$1")
+                .bind(case).execute(&e.app.db).await.unwrap();
+        }
+        assert_eq!(own(case, action).await, StatusCode::OK, "{action}");
+    }
+    let marked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM moderation_actions WHERE target_id LIKE 'cr-own-%' AND self_review",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(marked, 3);
+    sqlx::query("UPDATE users SET mfa_enabled=true WHERE id=ANY($1)")
+        .bind(&others)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    e.sql("DELETE FROM staff_roles WHERE user_id='cr-other'")
+        .await;
+
     // An uploaded Beacon gets its own case: upheld, it leaves the feeds; a forwarded counter-notice
     // brings it back. A Beacon made from a clip names the clip's case instead.
     let beacon = uuid::Uuid::new_v4().to_string();
@@ -1875,7 +1943,16 @@ async fn copyright_flow(e: &Env, video: &str, staff: &str) {
         .0
     };
     assert!(!hidden().await);
+    // A removal request already hid it. Once that ends, the upheld notice alone keeps it down.
+    let mut tx = e.app.db.begin().await.unwrap();
+    let before = sver::beacons::review::hide(&mut tx, &beacon).await.unwrap();
+    tx.commit().await.unwrap();
     assert_eq!(decide("remove").await, StatusCode::OK);
+    let mut tx = e.app.db.begin().await.unwrap();
+    sver::beacons::review::unhide(&mut tx, &beacon, &before)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     assert!(
         hidden().await,
         "an upheld notice takes the Beacon out of the feeds"

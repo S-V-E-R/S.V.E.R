@@ -354,7 +354,8 @@ async fn attach(
                 crate::videos::review::hold(db, &target.id, "TAKE_DOWN", &id.to_string(), true)
                     .await?;
             }
-            let previous: Option<String> = sqlx::query_scalar("SELECT t.snapshot FROM take_down_targets t JOIN take_down_requests r ON r.id=t.request_id WHERE t.kind=$1 AND t.target_id=$2 AND r.status<>'not_removed' ORDER BY t.request_id LIMIT 1")
+            // One dismissed but not put back yet still holds the state to return to.
+            let previous: Option<String> = sqlx::query_scalar("SELECT t.snapshot FROM take_down_targets t JOIN take_down_requests r ON r.id=t.request_id WHERE t.kind=$1 AND t.target_id=$2 AND (r.status<>'not_removed' OR r.resolved_at IS NULL) ORDER BY t.request_id LIMIT 1")
                 .bind(&target.kind).bind(&target.id).fetch_optional(&mut *db).await?;
             let snapshot = match previous {
                 Some(saved) => saved,
@@ -532,7 +533,7 @@ async fn detail(
     jar: CookieJar,
     Path(number): Path<String>,
 ) -> Res<Json<Value>> {
-    safety::staff(&app, &jar).await?;
+    let actor = safety::staff(&app, &jar).await?;
     let (id, sealed, minor, preservation): (i64, String, bool, String) = sqlx::query_as(
         "SELECT id,details,minor,preservation_reference FROM take_down_requests WHERE number=$1",
     )
@@ -540,6 +541,18 @@ async fn detail(
     .fetch_optional(&app.db)
     .await?
     .ok_or_else(Fail::missing)?;
+    safety::audit(
+        &mut *app.db.acquire().await?,
+        Some(&actor.id),
+        "take_down_opened",
+        "take_down_request",
+        &number,
+        &[],
+        "Opened the request",
+        json!({}),
+        false,
+    )
+    .await?;
     let details: Value = serde_json::from_str(&sec::unseal(&app, "take-down-request", &sealed)?)
         .map_err(|_| Fail::internal())?;
     let mut events: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('at',at,'action',action,'actor',actor_id,'detail',detail) FROM take_down_events WHERE request_id=$1 ORDER BY id DESC LIMIT 200")
@@ -639,6 +652,17 @@ async fn decide(
             .bind(id)
             .fetch_all(&mut *tx)
             .await?;
+    // Dismissing puts the content back, so it's not a decision to make about your own. Copies of a
+    // named image count: they come back with it.
+    let self_review = if input.action == "dismiss" {
+        let owners: Vec<String> = sqlx::query_scalar("SELECT owner_id FROM take_down_targets WHERE request_id=$1 UNION SELECT m.owner_id FROM media_objects m JOIN take_down_media t ON (m.key=t.root OR starts_with(m.key,t.root||'/')) WHERE t.request_id=$1 AND m.owner_id IS NOT NULL")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+        safety::self_review(&mut tx, &owners, &actor).await?
+    } else {
+        false
+    };
     if input.action == "remove"
         && roots.is_empty()
         && targets.iter().all(|(kind, _, _)| kind == "profile")
@@ -792,7 +816,7 @@ async fn decide(
         &[],
         &reason,
         json!({"targets": targets.iter().map(|t| json!({"kind": t.0, "id": t.1})).collect::<Vec<_>>(), "media": roots.len(), "minor": minor}),
-        false,
+        self_review,
     )
     .await?;
     if input.action != "dismiss" {
@@ -836,6 +860,9 @@ async fn restore_request(app: &App, id: i64) -> Res<()> {
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or(received);
         safety::take_down::restore(&mut tx, &kind, &target, &saved["previous"], held_at).await?;
+        if kind == "beacon" {
+            crate::beacons::delete_left_over(&mut tx, &target).await?;
+        }
     }
     sqlx::query("UPDATE take_down_requests SET resolved_at=now() WHERE id=$1")
         .bind(id)

@@ -441,7 +441,7 @@ pub async fn exercise(e: &Env) {
             "POST",
             &format!("/api/admin/adnet/creatives/{creative}/review"),
             Some(&staff),
-            json!({"action": "approve_teen", "note": ""})
+            json!({"action": "approve_teen", "note": "", "advertiser": "Beta Games LLC"})
         )
         .await
         .0,
@@ -460,6 +460,51 @@ pub async fn exercise(e: &Env) {
         StatusCode::CONFLICT,
         "reviewed once"
     );
+    // A new business name sends the approved ad back to review, and staff approve the name they see.
+    let review = |action: &'static str, name: &'static str| {
+        let path = format!("/api/admin/adnet/creatives/{creative}/review");
+        let staff = staff.clone();
+        async move {
+            let body = json!({"action": action, "advertiser": name});
+            call(e, "POST", &path, Some(&staff), body).await.0
+        }
+    };
+    let shown = || async {
+        sqlx::query_scalar::<_, String>("SELECT status FROM ad_creatives WHERE id=$1")
+            .bind(&creative)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    for (name, before) in [
+        ("Beta Games LLC", "approved"),
+        ("Renamed Games", "review"),
+        ("Beta Games LLC", "review"),
+    ] {
+        let body = json!({"name": name, "website": "https://example.com", "country": "us"});
+        assert_eq!(
+            call(e, "PUT", "/api/advertise/account", Some(&buyer), body)
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(shown().await, before, "{name}");
+        if before == "review" {
+            assert_eq!(
+                review("approve_teen", "Someone Else").await,
+                StatusCode::CONFLICT
+            );
+            assert_eq!(shown().await, "review");
+            // A campaign paid long ago isn't cancelled while its ad waits for a second look.
+            e.sql(sqlx::AssertSqlSafe(format!(
+                "UPDATE ad_campaigns SET paid_at=now()-interval '31 days' WHERE id='{held}'"
+            )))
+            .await;
+            sver::adnet::tick(&e.app).await.unwrap();
+            assert_eq!(status(e, &held).await.0, "paid");
+            assert_eq!(review("approve_teen", name).await, StatusCode::OK);
+        }
+    }
     let (_, admin) = call(e, "GET", "/api/admin/adnet", Some(&staff), Value::Null).await;
     assert_eq!(
         admin["review"].as_array().unwrap().len(),

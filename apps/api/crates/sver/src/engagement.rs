@@ -583,7 +583,7 @@ async fn resolve(
     Json(input): Json<Resolve>,
 ) -> Res<Json<Value>> {
     let channel = channel(&app, &name).await?;
-    let (actor, _) = moderation::actor(&app, &jar, &channel).await?;
+    let (actor, role) = moderation::actor(&app, &jar, &channel).await?;
     let refund = match input.action.as_str() {
         "done" => false,
         "refund" => true,
@@ -613,6 +613,26 @@ async fn resolve(
             .bind(i64::from(cost))
             .execute(&mut *tx)
             .await?;
+    }
+    // The team's own queue work isn't logged; what platform staff do in the channel is.
+    if role == moderation::Role::Staff {
+        let (action, reason) = if refund {
+            ("refund_redemption", "Refunded a channel-point reward.")
+        } else {
+            ("complete_redemption", "Marked a channel-point reward done.")
+        };
+        moderation::log(
+            &mut tx,
+            &channel,
+            &actor.id,
+            role,
+            action,
+            Some(&user),
+            None,
+            json!({"redemption": id, "cost": cost}),
+            reason,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(
