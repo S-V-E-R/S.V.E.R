@@ -22,7 +22,7 @@ type Raid = { id: string; status: "countdown" | "cancelled" | "moved" | "failed"
 type WarActivity = { code: string; title: string; detail: string; counts: boolean; rules: string[]; checkpoint_at: string | null; faction: string | null };
 type Live =
   | { live: false; hosting?: { username: string; display_name: string } }
-  | { live: true; broadcast_id: string; state: "LIVE" | "RECONNECTING"; title: string; category: string | null; tags?: string[]; started_at: string; viewers: number; is_owner: boolean; banned?: boolean; mature?: boolean; mature_warn?: boolean; mature_blocked?: boolean; playback: Playback | null; raid?: Raid | null; captions?: boolean; caption_style?: CaptionStyle; ad_break?: { id: string; ends_at: string } | null; war?: WarActivity };
+  | { live: true; broadcast_id: string; state: "LIVE" | "RECONNECTING"; title: string; category: string | null; tags?: string[]; started_at: string; viewers: number; is_owner: boolean; banned?: boolean; mature?: boolean; mature_warn?: boolean; mature_blocked?: boolean; playback: Playback | null; raid?: Raid | null; captions?: boolean; caption_style?: CaptionStyle; ad_break?: { id: string; ends_at: string; sample?: boolean } | null; war?: WarActivity };
 type Phase = "loading" | "playing" | "reconnecting" | "blocked" | "failed";
 
 let cachedBrowserId = "";
@@ -166,7 +166,16 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     if (!element || !adOn) return;
     const was = element.muted;
     element.muted = true;
-    return () => { element.muted = was; };
+    return () => {
+      const playing = !element.paused;
+      element.muted = was;
+      if (!playing || !element.paused) return;
+      // Opened mid-break and never clicked: the browser refused the sound and paused the stream,
+      // so keep it playing muted with the Unmute button.
+      element.muted = true;
+      setAutoMuted(true);
+      void element.play().catch(() => {});
+    };
   }, [adOn]);
   // Guests pass a security check once per session before they count (viewer integrity).
   const [sitekey, setSitekey] = useState<string | null>(null);
@@ -373,7 +382,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     {rewind ? <RecordedPlayer id={rewind} autoPlay /> : <video ref={video} controls controlsList={theater ? "nofullscreen" : undefined} playsInline muted={muted} onVolumeChange={event => { if (!event.currentTarget.muted) { setAutoMuted(false); onUnmute?.(); } }} onPause={() => setPaused(true)} onPlay={() => setPaused(false)} aria-label={`${live.title}, live`} />}
     {!rewind && <PlayerEffects username={username} video={video} transport={transport} />}
     {!rewind && status && <p className="player-status" role="status">{status}</p>}
-    {!rewind && live.ad_break && !live.is_owner && <AdBreak key={live.ad_break.id} username={username} endsAt={live.ad_break.ends_at} muted={!!muted || autoMuted} signedIn={!!signedIn} captioned={!!captioned} onActive={setAdOn} />}
+    {!rewind && live.ad_break && (live.ad_break.sample || !live.is_owner) && <AdBreak key={live.ad_break.id} username={username} endsAt={live.ad_break.ends_at} sample={!!live.ad_break.sample} muted={!!muted || autoMuted} signedIn={!!signedIn} captioned={!!captioned} onActive={setAdOn} />}
     {!rewind && phase === "blocked" && <button type="button" className="player-action" onClick={() => { void video.current?.play().then(() => setPhase("playing"), () => {}); }}>Play</button>}
     {!rewind && paused && phase === "playing" && <button type="button" className="player-action" onClick={() => {
       const element = video.current;
