@@ -35,7 +35,7 @@ Fourthwall is the seller of record for merch, so S.V.E.R carries no shipping, re
 
 | Need | How |
 | --- | --- |
-| Storage | The private recording store (the `videos` storage), kept apart from public profile media: uploads land in `store-uploads/`, files that pass the checks live under `store/{product}/`. The S3 client in `media.rs` does the uploads (`presign_put`). |
+| Storage | The private recording store (the `videos` storage), kept apart from public profile media: uploads land in `store-uploads/`, files that pass the checks live under `store/{product}/`. The S3 client in `media.rs` does the uploads (`presign_put`). The upload link doesn't enforce the 100 MB limit: the server checks the size after the upload. |
 | Delivery | The ticket-and-stream pattern of `videos/delivery.rs`: the API mints a short-lived sealed ticket (`security::seal` with its own purpose, as `videos::ticket` does) and streams the file with HTTP Range support. The download limit is checked, and one `download_events` row written, when a ticket is minted, not on each file request, because Range turns one download into many requests. Delivery refuses a revoked entitlement and any version whose scan isn't clean. A Library page lists purchases and re-downloads. |
 | Upload checks | Size limits, SHA-256, magic-byte checks (pattern: `media::sniff`), a malware scan and zip inspection that rejects executables and scripts in overlay packs. The scanner, zip inspector and quarantine state are new work. Scanning runs in its own lease-based worker modeled on `videos/worker.rs` (its own `*_jobs` table, `FOR UPDATE SKIP LOCKED`, its own loop in `main.rs`), not in the 30-second `jobs::tick`. |
 | Stolen assets | An indexed SHA-256 across every seller's files blocks exact copies. Near-copies of images can use `media::frames::image_hash` on PNGs and previews, sent to staff review. That needs a policy decision, and it won't catch zips, fonts or cropped copies. |
@@ -122,7 +122,7 @@ Before launch: Joe signs Fourthwall's terms, and a lawyer updates the Terms of S
 
 **Next:** cart, Checkout and the ledger; Library downloads; line refunds; the official store link. The `/store` mall page and booth sitemap entries need their own API reads; product JSON-LD comes with Checkout, once there is an offer to describe.
 
-**Server setup before uploads open:** install ClamAV's `clamd` and `freshclam` on the API host, set `StreamMaxLength 100M` and `TCPAddr 127.0.0.1`, and set `STORE_CLAMD_ADDR=127.0.0.1:3310`. Until then, production refuses store uploads (503). On S3, add a bucket lifecycle rule that expires `store-uploads/` after 2 days, for uploads that were started and never finished.
+**Server setup before uploads open:** install ClamAV's `clamd` and `freshclam` on the API host, set `StreamMaxLength 100M` and `TCPAddr 127.0.0.1`, and set `STORE_CLAMD_ADDR=127.0.0.1:3310`. Until then, production refuses store uploads (503). On S3, add a bucket lifecycle rule that expires `store-uploads/` after 2 days, for uploads that were started and never finished. The API deletes a finished or refused upload itself, 20 minutes later, when its upload link has expired.
 
 **Not built yet:** checking that a seller is in the US. No seller country is stored today; Checkout will read it from the Stripe account. Booth reports (a booth has no text of its own yet).
 

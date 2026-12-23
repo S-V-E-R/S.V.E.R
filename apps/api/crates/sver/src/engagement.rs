@@ -383,17 +383,23 @@ async fn redeem(
     .await?
     .ok_or_else(Fail::missing)?;
     let text = match &reward.prompt {
-        Some(_) => {
-            let text = input.input.as_deref().map(str::trim).unwrap_or_default();
-            if !(1..=200).contains(&text.chars().count()) {
-                return Err(Fail::field("input", "Enter 1–200 characters."));
-            }
-            text::filter(text, "input")?;
-            Some(text)
-        }
+        Some(_) => Some(text::viewer_line(
+            input.input.as_deref().unwrap_or_default(),
+            "input",
+            200,
+        )?),
         None => None,
     };
-    redeem_in(&mut tx, &reward, &channel, &user.id, &input.id, text, false).await?;
+    redeem_in(
+        &mut tx,
+        &reward,
+        &channel,
+        &user.id,
+        &input.id,
+        text.as_deref(),
+        false,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"balance": balance(&app, &channel, &user.id).await?}),

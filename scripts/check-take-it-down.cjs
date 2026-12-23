@@ -141,10 +141,14 @@ async function submit(node) { await act(async () => node.dispatchEvent(new Event
     reviewForm.elements.reason.value = "Synthetic continued review";
     await submit(reviewForm);
     assert.equal(staffCalls.find(call=>call.method==="POST").body.preservation_reference,"Synthetic preservation reference");
-    detail = {...detail, notices: [{...detail.notices[0],state:"accepted",attempts:1,accepted_at:now,last_attempt_at:now}]};
+    assert.match(document.body.textContent,/Possible copies couldn't be checked/,"A failed search for copies is shown and never stops a decision");
+    detail = {...detail, matches: [{url:"https://media.example.invalid/avatars/synthetic/160.webp",kind:"avatar",owner:"SyntheticOwner"}], notices: [{...detail.notices[0],state:"accepted",attempts:1,accepted_at:now,last_attempt_at:now}]};
     await act(async () => button("Refresh case record").click());
     assert.match(document.body.textContent,/Accepted by email service/);
     assert.doesNotMatch(document.body.textContent,/Contact the recipient through an available channel/);
+    assert.match(document.body.textContent,/Possible copies still public \(1\).*avatar by SyntheticOwner/);
+    await act(async () => document.querySelector('button[aria-label="Locate and hide possible copy 1"]').click());
+    assert.deepEqual(staffCalls.findLast(call=>call.method==="POST"),{url:`/api/admin/take-it-down/${item.number}/locations`,method:"POST",body:{location:detail.matches[0].url}});
     // An action refused because the staff window lapsed opens the shared prompt (mounted once by the
     // admin layout); confirming with a code reruns the refused action once.
     const { StaffStepUp } = compile("apps/web/components/StepUp.tsx", { "../lib/client-api": client });

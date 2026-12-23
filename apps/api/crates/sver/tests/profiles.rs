@@ -4798,6 +4798,37 @@ fn text_rules() {
             || text::contains_url("visit https://example.com today")
     );
     assert!(!text::valid_mood("ab"));
+    // Text a viewer sends to a stream: hidden, reordering and piled-up characters are refused, and
+    // neither lookalike widths nor invisible letters get past the filter.
+    let line = |value: &str| text::viewer_line(value, "text", 200);
+    for bad in [
+        "",
+        "two\nlines",
+        "abc\u{202e}def",
+        "a\u{200c}b",
+        "\u{200d}",
+        "a\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}",
+        "\u{ff52}\u{ff45}\u{ff54}\u{ff41}\u{ff52}\u{ff44}",
+    ] {
+        assert!(line(bad).is_err(), "{bad:?}");
+    }
+    assert!(text::filter("ret\u{3164}ard", "text").is_err());
+    for good in [
+        "Привет, как дела?",
+        "こんにちは、がんばって！",
+        "안녕하세요",
+        "مرحبا بالجميع",
+        "می\u{200c}خواهم",
+        "नमस्ते दोस्तों",
+        "ශ්\u{200d}රී ලංකාව",
+        "สวัสดีครับ",
+        "Tiếng Việt, café, naïve",
+        "GG 🎉 ❤️ 👩🏽\u{200d}💻 🏳️\u{200d}🌈 1️⃣",
+    ] {
+        assert_eq!(line(good).ok().as_deref(), Some(good));
+    }
+    // A decomposed accent is composed, not refused.
+    assert_eq!(line("cafe\u{301}").ok().as_deref(), Some("café"));
 }
 
 /// The persona pass (docs/PROFILES.md "Persona pass", October 16, 2026): Currently, theme

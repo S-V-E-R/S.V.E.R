@@ -316,6 +316,11 @@ pub async fn exercise(e: &Env) {
     let (status, needs) = redeem(e, &viewer, song, json!({"id": id()})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(needs["field"], "input");
+    let hidden = json!({"id": id(), "input": "Dead\u{202e} of Night"});
+    assert_eq!(
+        redeem(e, &viewer, song, hidden).await.0,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         redeem(
             e,

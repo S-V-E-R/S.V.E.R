@@ -702,7 +702,39 @@ async fn beacons_publish_watermark_count_and_remove() {
         Value::Null,
     )
     .await;
+    // WebM uploads work like MP4 and MOV ones.
+    let webm_file = root.join("good.webm");
+    ffmpeg(&[
+        "-i",
+        tall_file.to_str().unwrap(),
+        "-c:v",
+        "libvpx",
+        "-deadline",
+        "realtime",
+        "-c:a",
+        "libopus",
+        webm_file.to_str().unwrap(),
+    ]);
+    let webm = e
+        .call("POST", "/api/me/beacons", upload("WebM build"))
+        .await;
+    let webm_id = webm["id"].as_str().unwrap().to_string();
+    put_bytes(
+        &e,
+        webm["upload"]["url"].as_str().unwrap(),
+        std::fs::read(&webm_file).unwrap(),
+    )
+    .await;
+    e.call(
+        "POST",
+        &format!("/api/beacons/{webm_id}/complete"),
+        Value::Null,
+    )
+    .await;
     work(&e.app).await;
+    assert_eq!(beacon(&e, &webm_id).await["status"], "PUBLISHED");
+    e.call("DELETE", &format!("/api/beacons/{webm_id}"), Value::Null)
+        .await;
     assert_eq!(
         beacon(&e, &fake_id).await["failure"],
         "That file isn't a video we can read."
@@ -725,7 +757,14 @@ async fn beacons_publish_watermark_count_and_remove() {
         Value::Null,
         "the upload is removed once processed"
     );
-    assert!(!private.join(format!("beacons/{good_id}/upload")).exists());
+    let original = private.join(format!("beacons/{good_id}/upload"));
+    assert!(!original.exists());
+    // The signed link lasts an hour: a file put back with it goes once the link has expired.
+    std::fs::write(&original, b"put back").unwrap();
+    e.sql("UPDATE beacon_objects SET deleted_at=now()-interval '65 minutes' WHERE key LIKE '%/upload' AND deleted_at IS NOT NULL")
+        .await;
+    sver::beacons::worker::maintain(&e.app).await.unwrap();
+    assert!(!original.exists());
     // Uploads are padded, not stretched: the 4:3 picture keeps black bars above and below
     // (rows 0-110 of 384). Rows 24-46 are skipped, where a top-corner watermark may sit.
     let padded = frame(&private.join(good_row["mp4_key"].as_str().unwrap()), 1.0);

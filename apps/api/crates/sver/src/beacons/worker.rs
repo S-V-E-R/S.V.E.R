@@ -153,11 +153,20 @@ pub struct Probe {
     pub height: i64,
     pub bytes: u64,
 }
+/// Before every input that came from an upload: FFmpeg opens it as an MP4, MOV or WebM file and never
+/// tries its other parsers.
+pub const UPLOAD_INPUT: [&str; 4] = [
+    "-protocol_whitelist",
+    "file",
+    "-format_whitelist",
+    "mov,matroska",
+];
 /// The server's own reading of a file. Type, length and size never come from the browser.
 pub async fn probe(path: &Path) -> Result<Probe, &'static str> {
     let output = tokio::time::timeout(
         Duration::from_secs(60),
         Command::new("ffprobe")
+            .args(UPLOAD_INPUT)
             .args([
                 "-v",
                 "error",
@@ -370,6 +379,7 @@ async fn run(args: &[String], seconds: u64, dir: &Path) -> Result<(), Stop> {
 }
 async fn has_audio(path: &Path) -> bool {
     Command::new("ffprobe")
+        .args(UPLOAD_INPUT)
         .args([
             "-v",
             "error",
@@ -550,8 +560,10 @@ async fn process(app: &App, job: &Job, token: &str) -> Result<(), Stop> {
         scratch.0.join("thumb.webp"),
     );
     let audio = has_audio(&source).await;
-    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"]
+    let mut args: Vec<String> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]
         .iter()
+        .chain(&UPLOAD_INPUT)
+        .chain(&["-i"])
         .map(|s| s.to_string())
         .collect();
     args.push(source.to_string_lossy().into_owned());
@@ -903,6 +915,17 @@ pub async fn maintain(app: &App) -> Res<()> {
     sqlx::query("DELETE FROM beacon_playback WHERE day<current_date-2")
         .execute(&app.db)
         .await?;
+    // An upload's signed link lasts an hour and can put the file back, so it is deleted again after.
+    let uploads: Vec<String> = sqlx::query_scalar("SELECT key FROM beacon_objects WHERE key LIKE 'beacons/%/upload' AND deleted_at<now()-interval '65 minutes' LIMIT 100")
+        .fetch_all(&app.db)
+        .await?;
+    for key in uploads {
+        app.config.videos.storage.delete(&app.http, &key).await?;
+        sqlx::query("DELETE FROM beacon_objects WHERE key=$1")
+            .bind(key)
+            .execute(&app.db)
+            .await?;
+    }
     // Beacons published before frame matching are compared once, one per pass.
     let unindexed: Option<(String, String)> = sqlx::query_as("SELECT id,clean_key FROM beacons b WHERE status IN ('PUBLISHED','READY') AND clean_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM frame_sources WHERE source='beacon:'||b.id) ORDER BY created_at LIMIT 1")
         .fetch_optional(&app.db).await?;

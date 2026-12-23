@@ -9,9 +9,10 @@
 //! Sources are `video:<id>` (recordings, Highlights and clips), `beacon:<id>` and, for removed
 //! media only, `image:<root>`.
 use crate::profiles::{Fail, Res};
+use axum::http::StatusCode;
 use image::{DynamicImage, GrayImage, imageops::FilterType};
 use sqlx::PgConnection;
-use std::{path::Path, process::Stdio};
+use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{io::AsyncWriteExt, process::Command};
 
 /// FFmpeg hands over frames at this size; [`dhash`] shrinks them the same way it shrinks images.
@@ -19,6 +20,12 @@ const WIDTH: u32 = 72;
 const HEIGHT: u32 = 64;
 /// Frames kept per file: a 60-second Beacon or clip at one frame a second fits with room to spare.
 const MAX_FRAMES: usize = 600;
+/// Keyframes read from one recording segment of a few seconds.
+const SEGMENT_FRAMES: usize = 10;
+/// Seconds FFmpeg may take. Every keyframe is decoded, even in a file made of little else, and both
+/// media lanes are shared by every channel.
+const FILE_SECONDS: u64 = 120;
+const SEGMENT_SECONDS: u64 = 10;
 
 /// The difference hash of a greyscale picture of any size.
 pub fn dhash(gray: &GrayImage) -> i64 {
@@ -59,7 +66,7 @@ fn parse(raw: &[u8]) -> (usize, Vec<i64>) {
     (decoded, hashes)
 }
 /// Keyframes only: decoding them is cheap, and a live segment or a clip has one at least every
-/// couple of seconds. Files are thinned to a frame a second; a recording segment is a few seconds.
+/// couple of seconds. Files are thinned to a frame a second; a recording segment gives its first few.
 fn args(input: &str, format: Option<&str>, per_second: bool) -> Vec<String> {
     let mut args: Vec<String> = [
         "-hide_banner",
@@ -71,8 +78,10 @@ fn args(input: &str, format: Option<&str>, per_second: bool) -> Vec<String> {
     ]
     .map(String::from)
     .to_vec();
-    if let Some(format) = format {
-        args.extend(["-f".into(), format.into()]);
+    match format {
+        Some(format) => args.extend(["-f".into(), format.into()]),
+        // A file on disk can be an upload as it arrived.
+        None => args.extend(crate::beacons::worker::UPLOAD_INPUT.map(String::from)),
     }
     args.extend(["-i".into(), input.into(), "-map".into(), "0:v:0".into()]);
     let thin = if per_second {
@@ -86,14 +95,23 @@ fn args(input: &str, format: Option<&str>, per_second: bool) -> Vec<String> {
         "-fps_mode".into(),
         "passthrough".into(),
         "-frames:v".into(),
-        MAX_FRAMES.to_string(),
+        if per_second {
+            MAX_FRAMES
+        } else {
+            SEGMENT_FRAMES
+        }
+        .to_string(),
         "-f".into(),
         "rawvideo".into(),
         "pipe:1".into(),
     ]);
     args
 }
-async fn run(args: Vec<String>, input: Option<&[u8]>) -> Res<(usize, Vec<i64>)> {
+/// Whether reading a video's frames ran out of time. The same file is likely to again.
+pub fn too_slow(error: &Fail) -> bool {
+    error.status == StatusCode::GATEWAY_TIMEOUT
+}
+async fn run(args: Vec<String>, input: Option<&[u8]>, seconds: u64) -> Res<(usize, Vec<i64>)> {
     let mut child = Command::new("ffmpeg")
         .args(args)
         .stdin(if input.is_some() {
@@ -113,8 +131,16 @@ async fn run(args: Vec<String>, input: Option<&[u8]>) -> Res<(usize, Vec<i64>)> 
             let _ = stdin.write_all(bytes).await;
         }
     };
-    let (_, output) = tokio::join!(feed, child.wait_with_output());
-    let output = output.map_err(|_| Fail::internal())?;
+    let work = async { tokio::join!(feed, child.wait_with_output()).1 };
+    let output = tokio::time::timeout(Duration::from_secs(seconds), work)
+        .await
+        .map_err(|_| {
+            Fail::new(
+                StatusCode::GATEWAY_TIMEOUT,
+                "That video took too long to read.",
+            )
+        })?
+        .map_err(|_| Fail::internal())?;
     // Video FFmpeg can't decode has no frames to compare; that is not a reason to retry forever.
     if !output.status.success() {
         eprintln!("frames_event=decode outcome=failed");
@@ -123,21 +149,20 @@ async fn run(args: Vec<String>, input: Option<&[u8]>) -> Res<(usize, Vec<i64>)> 
 }
 /// Hashes of a fragmented MP4 held in memory, at most one frame a second.
 pub async fn video_hashes(bytes: &[u8], format: &str) -> Res<Vec<i64>> {
-    Ok(run(args("pipe:0", Some(format), true), Some(bytes))
-        .await?
-        .1)
+    let args = args("pipe:0", Some(format), true);
+    Ok(run(args, Some(bytes), FILE_SECONDS).await?.1)
 }
 /// Hashes of one recording segment, or None when it decoded no frame at all: a segment can
 /// start mid-GOP and hold no keyframe, and then the next segment is tried instead.
 pub async fn segment_hashes(bytes: &[u8]) -> Res<Option<Vec<i64>>> {
-    let (decoded, hashes) = run(args("pipe:0", Some("mpegts"), false), Some(bytes)).await?;
+    let args = args("pipe:0", Some("mpegts"), false);
+    let (decoded, hashes) = run(args, Some(bytes), SEGMENT_SECONDS).await?;
     Ok((decoded > 0).then_some(hashes))
 }
 /// Hashes of a local video file, at most one frame a second.
 pub async fn file_hashes(path: &Path) -> Res<Vec<i64>> {
-    Ok(run(args(&path.to_string_lossy(), None, true), None)
-        .await?
-        .1)
+    let args = args(&path.to_string_lossy(), None, true);
+    Ok(run(args, None, FILE_SECONDS).await?.1)
 }
 /// Whether a recording segment starting at `start_ms` is due for comparison: `every` after the
 /// last segment that decoded a frame (`last`), or the first one.
@@ -153,6 +178,24 @@ pub async fn decoded(db: &mut PgConnection, source: &str, start_ms: i64) -> Res<
     .bind(start_ms)
     .execute(db)
     .await?;
+    Ok(())
+}
+/// Marks a source as not fully compared: a live segment that took too long (the recording is read
+/// in full once it ends), or a long recording read up to `start_ms` so far.
+pub async fn skipped(db: &mut PgConnection, source: &str, start_ms: i64) -> Res<()> {
+    sqlx::query("INSERT INTO frame_sources(source,decoded_ms,slow) VALUES($1,$2,true) ON CONFLICT(source) DO UPDATE SET decoded_ms=greatest(frame_sources.decoded_ms,EXCLUDED.decoded_ms),slow=true")
+        .bind(source)
+        .bind(start_ms)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+/// Every frame that can be read has been: a [`skipped`] source isn't read again.
+pub async fn finished(db: &mut PgConnection, source: &str) -> Res<()> {
+    sqlx::query("UPDATE frame_sources SET slow=false WHERE source=$1")
+        .bind(source)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -177,12 +220,12 @@ pub async fn record(
         .bind(hashes).bind(distance).bind(source).fetch_optional(db).await?)
 }
 pub async fn indexed(db: &mut PgConnection, source: &str) -> Res<bool> {
-    Ok(
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM frame_sources WHERE source=$1)")
-            .bind(source)
-            .fetch_one(db)
-            .await?,
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM frame_sources WHERE source=$1 AND NOT slow)",
     )
+    .bind(source)
+    .fetch_one(db)
+    .await?)
 }
 /// A legal removal: the source's frames become removed media that new and existing content is
 /// compared with. The scan of existing content runs in [`tick`].
@@ -214,18 +257,22 @@ pub async fn forget(db: &mut PgConnection, source: &str) -> Res<()> {
     Ok(())
 }
 
-/// Files a staff report on content whose frames match removed media and hides it meanwhile:
-/// recordings and clips get a report hold, a Beacon leaves every feed, and a recording that is
-/// still live also puts the live stream in the queue. Staff remove it or dismiss the report.
+/// Files a staff report on content whose frames match removed media and hides it meanwhile.
 pub async fn flag(db: &mut PgConnection, source: &str, removed: &str) -> Res<()> {
-    let Some((kind, id)) = source.split_once(':') else {
-        return Ok(());
-    };
     let request: Option<String> = sqlx::query_scalar("SELECT r.number FROM take_down_requests r WHERE EXISTS(SELECT 1 FROM take_down_media m WHERE m.request_id=r.id AND 'image:'||m.root=$1) OR EXISTS(SELECT 1 FROM take_down_targets t WHERE t.request_id=r.id AND CASE WHEN t.kind='beacon' THEN 'beacon:' ELSE 'video:' END||t.target_id=$1) ORDER BY r.id LIMIT 1")
         .bind(removed).fetch_optional(&mut *db).await?;
     let note = match request {
         Some(number) => format!("Frames closely match media removed under Take It Down request {number}. Compare before deciding."),
         None => "Frames closely match media removed under a Take It Down request. Compare before deciding.".into(),
+    };
+    report(db, source, &note).await
+}
+/// Hides content behind a staff report until staff decide: recordings and clips get a report hold,
+/// a Beacon leaves every feed, and a recording that is still live also puts the live stream in the
+/// queue. Staff remove it or dismiss the report.
+pub async fn report(db: &mut PgConnection, source: &str, note: &str) -> Res<()> {
+    let Some((kind, id)) = source.split_once(':') else {
+        return Ok(());
     };
     let filed = match kind {
         "video" => {
@@ -237,7 +284,7 @@ pub async fn flag(db: &mut PgConnection, source: &str, removed: &str) -> Res<()>
             }
             let kind = video.kind.to_ascii_lowercase();
             let report =
-                crate::safety::system_report(db, &kind, id, &note, serde_json::json!({})).await?;
+                crate::safety::system_report(db, &kind, id, note, serde_json::json!({})).await?;
             if let Some(report) = &report {
                 crate::videos::review::hold(db, id, "REPORT", report, false).await?;
             }
@@ -247,7 +294,7 @@ pub async fn flag(db: &mut PgConnection, source: &str, removed: &str) -> Res<()>
                         db,
                         "live_stream",
                         broadcast,
-                        &note,
+                        note,
                         serde_json::json!({}),
                     )
                     .await?
@@ -265,7 +312,7 @@ pub async fn flag(db: &mut PgConnection, source: &str, removed: &str) -> Res<()>
                 db,
                 "beacon",
                 id,
-                &note,
+                note,
                 serde_json::json!({"hidden":previous}),
             )
             .await?
@@ -364,6 +411,15 @@ mod tests {
         assert!(due(5000, Some(0), 5000));
         // A keyframe-less segment at 5000 decoded nothing, so 6000 is still due.
         assert!(due(6000, Some(0), 5000));
+    }
+    #[tokio::test]
+    #[ignore = "requires ffmpeg; run explicitly with --ignored"]
+    async fn a_video_that_takes_too_long_is_an_error() {
+        // Real time: a minute of video can't be read in a second.
+        let args = "-loglevel error -re -f lavfi -i testsrc2=d=60 -f rawvideo pipe:1";
+        let args = args.split(' ').map(String::from).collect();
+        assert!(too_slow(&run(args, None, 1).await.unwrap_err()));
+        assert!(!too_slow(&Fail::unavailable("")));
     }
     #[tokio::test]
     #[ignore = "requires ffmpeg; run explicitly with --ignored"]
