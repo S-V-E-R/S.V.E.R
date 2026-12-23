@@ -19,7 +19,7 @@ export default function DiscordPage() {
     const result = await send<View>("GET", "/api/me/discord");
     const query = new URLSearchParams(window.location.search);
     if (result.ok) setView(result.data);
-    setMessage(query.get("error") ?? (query.has("linked") ? "The bot joined your server. Pick where it posts and which roles it keeps in sync." : result.ok ? "" : result.error));
+    setMessage(query.has("error") ? "Adding the bot didn't finish. Please try again." : query.has("linked") ? "The bot joined your server. Pick where it posts and which roles it keeps in sync." : result.ok ? "" : result.error);
   }, []);
   useLoad(load);
   async function install() {

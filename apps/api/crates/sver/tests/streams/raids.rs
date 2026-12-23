@@ -227,6 +227,22 @@ pub async fn exercise(e: &Env) {
     live(e, "rd-ba2", "rd-a").await;
     tick(e).await;
     assert_eq!(hosted(e, "rd-a").await, None);
+    // Every start alerts the target, so at most 3 in 10 minutes, cancelled ones and a new
+    // broadcast included (two were started above).
+    let cancel = || call(e, "DELETE", "/api/me/raids", Some(&raider), Value::Null);
+    assert_eq!(raid(e, &raider, "RaidB").await.0, StatusCode::OK);
+    assert_eq!(cancel().await.0, StatusCode::OK);
+    assert_eq!(raid(e, &raider, "RaidB").await.0, StatusCode::CONFLICT);
+    let alerts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM events WHERE topic='channel:raidb:raid:incoming'")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+    assert_eq!(alerts, 3, "a refused start alerts no one");
+    e.sql("UPDATE raids SET created_at=now()-interval '11 minutes' WHERE raider_id='rd-a'")
+        .await;
+    assert_eq!(raid(e, &raider, "RaidB").await.0, StatusCode::OK);
+    assert_eq!(cancel().await.0, StatusCode::OK);
     let (status, _) = call(
         e,
         "PUT",

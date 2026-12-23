@@ -129,9 +129,39 @@ pub async fn exercise(e: &Env) {
     let (status, refused) = tribute(e, &buyer, &id(), 100).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["field"], "tribute");
-    // Payout setup: an Express account and an onboarding link, then the Express dashboard.
-    let setup = e.call("POST", "/api/me/payouts/setup", Value::Null).await;
-    assert_eq!(setup["url"], "https://connect.stripe.test/onboarding");
+    // Payout setup: an Express account and an onboarding link, then the Express dashboard. It
+    // needs a fresh authenticator or recovery code and a recent sign-in.
+    let owner = e.cookie.clone();
+    let setup = |code: String| {
+        let owner = owner.clone();
+        async move {
+            call(
+                e,
+                "POST",
+                "/api/me/payouts/setup",
+                Some(&owner),
+                json!({"code": code}),
+            )
+            .await
+        }
+    };
+    let calls = e.fake.lock().unwrap().stripe.len();
+    let (status, refused) = setup("WRONGCODE".into()).await;
+    assert!(status.is_client_error(), "{refused}");
+    e.sql("UPDATE sessions SET authenticated_at=authenticated_at-interval '1 hour' WHERE user_id='stream-owner'")
+        .await;
+    let (status, refused) = setup(e.code().await).await;
+    assert!(status.is_client_error(), "{refused}");
+    e.sql("UPDATE sessions SET authenticated_at=authenticated_at+interval '1 hour' WHERE user_id='stream-owner'")
+        .await;
+    assert_eq!(
+        e.fake.lock().unwrap().stripe.len(),
+        calls,
+        "a refused setup never reaches Stripe"
+    );
+    let (status, started) = setup(e.code().await).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(started["url"], "https://connect.stripe.test/onboarding");
     assert_eq!(
         e.call("GET", "/api/me/payouts", Value::Null).await["can_earn"],
         false
@@ -144,8 +174,9 @@ pub async fn exercise(e: &Env) {
     let payouts = e.call("GET", "/api/me/payouts", Value::Null).await;
     assert_eq!(payouts["can_earn"], true);
     assert_eq!(payouts["account"]["payouts_enabled"], true);
-    let setup = e.call("POST", "/api/me/payouts/setup", Value::Null).await;
-    assert_eq!(setup["url"], "https://connect.stripe.test/express");
+    let (status, dashboard) = setup(e.code().await).await;
+    assert_eq!(status, StatusCode::OK, "{dashboard}");
+    assert_eq!(dashboard["url"], "https://connect.stripe.test/express");
     let accounts = e
         .fake
         .lock()
@@ -222,11 +253,18 @@ pub async fn exercise(e: &Env) {
         StatusCode::OK
     );
     assert_eq!(valor(e, &buyer).await, 425 - 105);
+    assert_eq!(earnings(e).await, 800, "the wallet covered this refund");
     assert_eq!(
         event(e, refund("evt_sp_r2", 499), true).await,
         StatusCode::OK
     );
     assert_eq!(valor(e, &buyer).await, -100);
+    // The 100 Valor the wallet is short was spent on the tribute, so the streamer's 80¢ goes back.
+    assert_eq!(
+        event(e, refund("evt_sp_r3", 499), true).await,
+        StatusCode::OK
+    );
+    assert_eq!(earnings(e).await, 0, "taken back, once");
     let (_, wallet) = call(e, "GET", "/api/me/wallet", Some(&buyer), Value::Null).await;
     assert_eq!(wallet["locked"], true);
     e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%:sp-buyer'")
@@ -243,6 +281,10 @@ pub async fn exercise(e: &Env) {
         StatusCode::OK
     );
     assert_eq!(valor(e, &buyer).await, 975);
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%:sp-buyer'")
+        .await;
+    assert_eq!(tribute(e, &buyer, &id(), 100).await.0, StatusCode::OK);
+    assert_eq!(valor(e, &buyer).await, 875);
     let earned = earnings(e).await;
     let dispute = |evt: &str, kind: &str, status: &str| {
         json!({"id": evt, "type": kind, "data": {"object": {
@@ -257,9 +299,10 @@ pub async fn exercise(e: &Env) {
         .await,
         StatusCode::OK
     );
-    assert_eq!(valor(e, &buyer).await, -100);
-    // The 100 Valor the wallet is short was spent on a tribute: its 80¢ comes back from the
-    // streamer (once, however often the event is replayed), and returns when the dispute is won.
+    assert_eq!(valor(e, &buyer).await, -200);
+    // Of the 200 Valor the wallet is short, the refund already took back the first 100. The new
+    // tribute's 80¢ comes back from the streamer (once, however often the event is replayed), and
+    // returns when the dispute is won.
     assert_eq!(
         event(
             e,
@@ -279,7 +322,7 @@ pub async fn exercise(e: &Env) {
         .await,
         StatusCode::OK
     );
-    assert_eq!(valor(e, &buyer).await, 975);
+    assert_eq!(valor(e, &buyer).await, 875);
     assert_eq!(earnings(e).await, earned);
     // An inquiry takes no money, so nothing is reversed when it opens or when it closes.
     let inquiry = |evt: &str, kind: &str, status: &str| {
@@ -298,7 +341,7 @@ pub async fn exercise(e: &Env) {
             event(e, inquiry(evt, kind, status), true).await,
             StatusCode::OK
         );
-        assert_eq!(valor(e, &buyer).await, 975, "{kind}");
+        assert_eq!(valor(e, &buyer).await, 875, "{kind}");
         assert_eq!(earnings(e).await, earned, "{kind}");
     }
 
@@ -308,8 +351,8 @@ pub async fn exercise(e: &Env) {
     let quiet = last_session(e);
     e.fake.lock().unwrap().session = json!({"id": quiet, "status": "complete",
         "payment_status": "paid", "amount_total": 199, "payment_intent": "pi_sp_quiet"});
-    assert_eq!(valor(e, &buyer).await, 1_175);
-    assert_eq!(valor(e, &buyer).await, 1_175);
+    assert_eq!(valor(e, &buyer).await, 1_075);
+    assert_eq!(valor(e, &buyer).await, 1_075);
     assert_eq!(
         event(
             e,
@@ -319,7 +362,7 @@ pub async fn exercise(e: &Env) {
         .await,
         StatusCode::OK
     );
-    assert_eq!(valor(e, &buyer).await, 1_175);
+    assert_eq!(valor(e, &buyer).await, 1_075);
     e.fake.lock().unwrap().session = Value::Null;
 
     // Under 18: a guardian confirms once, and purchases are capped at $50 a month.
@@ -373,6 +416,26 @@ pub async fn exercise(e: &Env) {
         assert_eq!(event(e, body, true).await, StatusCode::OK);
         assert_eq!(valor(e, &buyer).await, before - 1_075, "reversed once");
     }
+
+    // Erasing the buyer's account doesn't keep what their refunded Valor paid the streamer.
+    let gone = person(e, "sp-gone", "SpGone", true).await;
+    buy(e, &gone, 499, false).await;
+    let session = last_session(e);
+    let paid = completed("evt_sp_gone", &session, 499, "pi_sp_gone");
+    assert_eq!(event(e, paid, true).await, StatusCode::OK);
+    let earned = earnings(e).await;
+    assert_eq!(tribute(e, &gone, &id(), 100).await.0, StatusCode::OK);
+    assert_eq!(earnings(e).await, earned + 800);
+    let mut tx = e.app.db.begin().await.unwrap();
+    assert!(
+        sver::profile_jobs::erase(&mut tx, "sp-gone").await.is_ok(),
+        "erased"
+    );
+    tx.commit().await.unwrap();
+    let refund = json!({"id": "evt_sp_gone_r", "type": "charge.refunded", "data": {"object": {
+        "payment_intent": "pi_sp_gone", "amount": 499, "amount_refunded": 499}}});
+    assert_eq!(event(e, refund, true).await, StatusCode::OK);
+    assert_eq!(earnings(e).await, earned, "taken back");
 
     // The ledger balances in every unit and can't be rewritten.
     let unbalanced: i64 = sqlx::query_scalar(

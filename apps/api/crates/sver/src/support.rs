@@ -2,7 +2,7 @@
 //! Valor by Stripe Checkout, and the Stripe webhook that turns payments, refunds and disputes into
 //! ledger entries. Tributes are chat messages (chat::send_from) that spend Valor.
 use crate::{
-    App, ledger,
+    App, auth, ledger,
     profiles::{self, Fail, Res},
     security as sec, stripe,
 };
@@ -41,8 +41,21 @@ pub(crate) async fn age(db: &mut PgConnection, user: &str) -> Res<Option<i32>> {
     .await?)
 }
 
-/// Who can earn: verified, authenticator 2FA, and Stripe onboarding (with the tax form) finished.
+/// Whether a suspension or restriction is running: nothing new is earned until it ends.
+pub(crate) async fn restricted(db: &mut PgConnection, user: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM profiles WHERE user_id=$1 AND restricted_until>now())",
+    )
+    .bind(user)
+    .fetch_one(db)
+    .await?)
+}
+/// Who can earn: verified, authenticator 2FA, Stripe onboarding (with the tax form) finished, and
+/// not restricted.
 pub async fn can_earn(db: &mut PgConnection, owner: &str) -> Res<bool> {
+    if restricted(db, owner).await? {
+        return Ok(false);
+    }
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payout_accounts p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1 AND p.details_submitted AND u.email_verified AND u.mfa_enabled AND u.deleted_at IS NULL)")
         .bind(owner).fetch_one(db).await?)
 }
@@ -293,10 +306,24 @@ pub async fn payouts(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>>
     })))
 }
 
+#[derive(Deserialize)]
+pub struct Proof {
+    code: String,
+}
 /// Creates the Express account on first use, then returns a Stripe-hosted link: onboarding until
 /// it's finished, the Express dashboard after. A guardian onboards for a creator aged 13 to 17.
-pub async fn payout_setup(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
-    let user = profiles::signed_in(&app, &jar).await?;
+/// Both links can change where the money goes, so this needs a recent sign-in and a fresh code.
+pub async fn payout_setup(
+    State(app): State<App>,
+    jar: CookieJar,
+    Json(input): Json<Proof>,
+) -> Res<Json<Value>> {
+    if input.code.len() > 64 {
+        return Err(Fail::bad("Invalid authenticator/recovery code."));
+    }
+    let (tx, user, _) = auth::sensitive(&app, &jar, &input.code).await?;
+    // The code is spent, and nothing stays locked while Stripe answers.
+    tx.commit().await?;
     profiles::ensure_verified(&user, "Verify your email address to set up payouts.")?;
     if !user.mfa_enabled {
         return Err(Fail::denied(
@@ -622,7 +649,7 @@ async fn paid(app: &App, tx: &mut PgConnection, object: &Value) -> Res<()> {
     .fetch_optional(&mut *tx)
     .await?;
     // Not one of ours (another integration on the same Stripe account), or already handled.
-    let Some((user, cents, valor, kind, detail, status)) = row else {
+    let Some((user, cents, valor, kind, mut detail, status)) = row else {
         return Ok(());
     };
     if status == "paid" {
@@ -647,6 +674,22 @@ async fn paid(app: &App, tx: &mut PgConnection, object: &Value) -> Res<()> {
     }
     if kind == "gift" {
         crate::subs::grant_gifts(tx, &detail).await?;
+        // Shares were set as Checkout opened. A streamer restricted since then earns nothing from
+        // the gift, and the stored share says so, so a refund takes nothing from them.
+        if let Some(mut shares) = shares_from(&detail["shares"]) {
+            for (member, share) in &mut shares {
+                if restricted(tx, member).await? {
+                    *share = 0;
+                }
+            }
+            detail["share_tenths"] = json!(shares.iter().map(|s| s.1).sum::<i64>());
+            detail["shares"] = shares.iter().map(|(m, s)| json!([m, s])).collect();
+            sqlx::query("UPDATE checkout_sessions SET detail=$2 WHERE id=$1")
+                .bind(id)
+                .bind(&detail)
+                .execute(&mut *tx)
+                .await?;
+        }
         // Faction influence counts a gifter watching as Checkout opened (docs/FACTIONS.md).
         if let Some(gifter) = &user {
             let watched: Vec<String> =
@@ -696,8 +739,9 @@ async fn payment_of(
     let Some(intent) = object["payment_intent"].as_str() else {
         return Ok(None);
     };
+    // The Valor wallet comes from the ledger: the checkout forgets its buyer once they are erased.
     let checkout: Option<CheckoutRow> = sqlx::query_as(
-        "SELECT user_id,amount_cents,valor,kind,detail,status FROM checkout_sessions WHERE payment_intent=$1",
+        "SELECT coalesce((SELECT substr(e.account,7) FROM ledger_transactions t JOIN ledger_entries e ON e.transaction_id=t.id WHERE t.reference='checkout:'||s.id AND e.unit='valor' AND e.amount>0),s.user_id),s.amount_cents,s.valor,s.kind,s.detail,s.status FROM checkout_sessions s WHERE s.payment_intent=$1",
     )
     .bind(intent)
     .fetch_optional(&mut *tx)
@@ -774,15 +818,27 @@ async fn refunded(app: &App, tx: &mut PgConnection, object: &Value) -> Res<()> {
     // reversed twice (`disputed` does the same the other way round).
     let room = cents - disputed_cents(tx, &intent).await?;
     let (now, was) = (refunded.min(room).max(0), before.min(room).max(0));
-    post_pairs(
+    // A Valor pack: its wallet stays locked against spending while the refund is posted.
+    let wallet = pairs
+        .iter()
+        .find(|p| p.2 == "valor")
+        .map(|p| (p.0.clone(), p.3 * now / cents - p.3 * was / cents));
+    if let Some((wallet, _)) = &wallet {
+        ledger::lock(tx, wallet).await?;
+    }
+    let step = format!("refund:{intent}:{refunded}");
+    let posted = post_pairs(
         tx,
         "refund",
-        &format!("refund:{intent}:{refunded}"),
+        &step,
         json!({"payment_intent": intent, "refunded_cents": refunded}),
         &pairs,
         |amount| -(amount * now / cents - amount * was / cents).max(0),
     )
     .await?;
+    if let (true, Some((wallet, valor))) = (posted, wallet) {
+        claw_back_spent(tx, &step, &intent, &wallet, valor, false).await?;
+    }
     // An ad campaign reacts to partial refunds too (adnet.rs tells its own refunds apart).
     crate::adnet::refunded(tx, &intent, refunded).await?;
     if refunded == cents {
@@ -799,8 +855,8 @@ async fn disputed_cents(tx: &mut PgConnection, intent: &str) -> Res<i64> {
         .bind(intent).fetch_one(tx).await?)
 }
 
-/// Disputed Valor that was already spent: what it paid creators (tributes, Valor months and gifts)
-/// is taken back, newest spend first, for as much Valor as the dispute left the wallet short. The
+/// Disputed or refunded Valor that was already spent: what it paid creators (tributes, Valor months
+/// and gifts) is taken back, newest spend first, for as much Valor as that left the wallet short. The
 /// buyer's balance stays negative, so spending stays locked; a creator's earnings may go negative
 /// and are recovered from later earnings. Winning the dispute posts the same amounts back. The
 /// caller holds the wallet's lock. Store refunds (app_store.rs) use it too.

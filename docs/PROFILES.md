@@ -128,13 +128,14 @@ Not done in this module: email or push notifications of any kind, live state, fa
 
 ### Claiming an inactive username
 - Added October 10, 2026 by Joe's decision (replaces the archived "username negotiation"; no escrow, decay or money).
-- A verified, unrestricted user who hasn't renamed in 60 days can ask for a name whose holder has had no session for 12 months, has an account at least that old, and is not staff, internal or deleted. Every refusal gives the same message, so accounts can't be probed. One open claim per name and per requester.
-- The holder is emailed and keeps the name by signing in within 30 days (the claim becomes KEPT). After 30 days it waits for staff at `/admin/usernames`.
+- A verified, unrestricted user who hasn't renamed in 60 days can ask for a name whose holder hasn't used their account for 12 months, has an account at least that old, and is not staff, internal or deleted. Every refusal gives the same message, so accounts can't be probed. One open claim per name and per requester.
+- "Used" is `users.last_seen_at`, set at sign-in and refreshed at most once a day by any signed-in request, so signing out or being away a month never counts as a year (December 21, 2026, migration 0220). There was no earlier record: every account started as seen on the day 0220 ran, and claims open then were closed with that reason, so no name can be claimed until 12 months after it.
+- The holder is emailed and keeps the name by signing in within 30 days (the claim becomes KEPT), even if they sign out again straight away. After 30 days it waits for staff at `/admin/usernames`.
 - Release re-checks inactivity and the requester's 60-day rename rule (409 if the requester renamed or claimed in the last 60 days), renames the holder to a generated `user…` name (`username_history` reason `released`), gives the requester the name (reason `claim`, counts toward the 60-day rule) and holds the requester's old name with a 30-day redirect. Release and reject are audited.
 
 ## Identity fields
 
-All profile text is NFC-normalized and trimmed. Control characters, bidi overrides and zero-width characters are rejected (ZWJ is allowed only inside emoji sequences). Text is plain and rendered escaped; nothing is interpreted as HTML or markdown unless a section below says so. A shared text filter (the existing abuse list plus slur list, **Proposed** home `apps/api/crates/sver/src/security.rs`) rejects with "Remove the blocked word and try again." without naming the word. Owner edits apply immediately; there is no pre-publication review.
+All profile text is NFC-normalized and trimmed. Control characters, bidi overrides and zero-width characters are rejected (ZWJ is allowed inside emoji sequences, and ZWJ and ZWNJ between letters of scripts that spell with them, such as Persian and Sinhala). Text is plain and rendered escaped; nothing is interpreted as HTML or markdown unless a section below says so. A shared text filter (the existing abuse list plus slur list, **Proposed** home `apps/api/crates/sver/src/security.rs`) rejects with "Remove the blocked word and try again." without naming the word; it compares text with lookalike widths folded and invisible characters dropped. Owner edits apply immediately; there is no pre-publication review.
 
 ### Display name
 - **Rules:**

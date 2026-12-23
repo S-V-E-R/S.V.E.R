@@ -21,10 +21,13 @@ async fn count(e: &Env, query: &'static str) -> i64 {
         .unwrap()
 }
 async fn go_live(e: &Env, id: &'static str, state: &'static str, started: &'static str) {
-    sqlx::query("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES($1,'al-owner',$1,1,$2,'s','v','c',now()-$3::interval,now(),now())")
-        .bind(id).bind(state).bind(started).execute(&e.app.db).await.unwrap();
+    start(e, "al-owner", id, state, started).await;
 }
-async fn end(e: &Env, id: &'static str) {
+async fn start(e: &Env, owner: &str, id: &str, state: &str, started: &str) {
+    sqlx::query("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES($1,$4,$1,1,$2,'s','v','c',now()-$3::interval,now(),now())")
+        .bind(id).bind(state).bind(started).bind(owner).execute(&e.app.db).await.unwrap();
+}
+async fn end(e: &Env, id: &str) {
     sqlx::query("UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test' WHERE id=$1")
         .bind(id)
         .execute(&e.app.db)
@@ -298,7 +301,7 @@ pub async fn exercise(e: &Env) {
     .await;
     assert_eq!(phone["expo_devices"], 1);
 
-    // Staff hear about every go-live by staff push and email; a channel's first stream says so.
+    // Staff hear by staff push and email about a channel's first stream, even with others live.
     person(e, "al-staff", "AlertStaff", true).await;
     e.sql("INSERT INTO staff_roles(user_id,role) VALUES('al-staff','admin')")
         .await;
@@ -398,6 +401,24 @@ pub async fn exercise(e: &Env) {
 
     // Within 6 hours of the last alert a new broadcast is throttled; after that it alerts again.
     end(e, "al-1").await;
+    // Only S.V.E.R Plays is live: streams left live by earlier checks are set aside until below.
+    let aside: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT id,alert_state FROM broadcasts WHERE state IN ('LIVE','RECONNECTING')",
+    )
+    .fetch_all(&e.app.db)
+    .await
+    .unwrap();
+    e.sql("UPDATE broadcasts SET alert_state='skipped' WHERE state IN ('LIVE','RECONNECTING')")
+        .await;
+    person(e, "al-plays", "AlertPlays", true).await;
+    e.sql("INSERT INTO plays_runtime(channel_id,game,bridge_hash) VALUES('al-plays','Synthetic game',repeat('0',64))").await;
+    start(e, "al-plays", "al-p", "LIVE", "0 seconds").await;
+    fan_out(e).await;
+    assert_eq!(
+        staff_titles(e).await,
+        vec!["First stream: AlertOwner"],
+        "Plays itself never alerts staff"
+    );
     go_live(e, "al-2", "LIVE", "0 seconds").await;
     fan_out(e).await;
     assert_eq!(
@@ -411,12 +432,45 @@ pub async fn exercise(e: &Env) {
     assert_eq!(
         staff_titles(e).await,
         vec!["First stream: AlertOwner", "AlertOwner is live"],
-        "staff hear about throttled go-lives too, and only once per broadcast"
+        "staff hear about a channel live alone with Plays, throttled or not"
     );
     assert_eq!(
         count(e, "SELECT count(*) FROM mail_jobs WHERE user_id='al-staff'").await,
         2
     );
+    // With another creator live, staff hear only about a first stream or a return after 30 days.
+    // A dropped stream reconnects through STARTING and still counts as live.
+    e.sql("UPDATE broadcasts SET state='STARTING' WHERE id='al-2'")
+        .await;
+    person(e, "al-other", "AlertOther", true).await;
+    for (id, away, expected) in [
+        ("al-o1", "0 days", Some("First stream: AlertOther")),
+        ("al-o2", "0 days", None),
+        ("al-o3", "31 days", Some("Back after a break: AlertOther")),
+    ] {
+        sqlx::query("UPDATE broadcasts SET started_at=started_at-$1::interval,ended_at=ended_at-$1::interval WHERE owner_id='al-other'")
+            .bind(away).execute(&e.app.db).await.unwrap();
+        let before = staff_titles(e).await.len();
+        start(e, "al-other", id, "LIVE", "0 seconds").await;
+        fan_out(e).await;
+        let titles = staff_titles(e).await;
+        assert_eq!(
+            titles[before..],
+            expected.into_iter().collect::<Vec<_>>(),
+            "{id}"
+        );
+        end(e, id).await;
+    }
+    end(e, "al-p").await;
+    e.sql("DELETE FROM plays_runtime").await;
+    for (id, state) in aside {
+        sqlx::query("UPDATE broadcasts SET alert_state=$2 WHERE id=$1")
+            .bind(id)
+            .bind(state)
+            .execute(&e.app.db)
+            .await
+            .unwrap();
+    }
     e.sql("DELETE FROM staff_roles WHERE user_id='al-staff'")
         .await;
     end(e, "al-2").await;
@@ -841,4 +895,124 @@ async fn expo_delivery(e: &Env, live_token: &str) {
         0
     );
     server.abort();
+    signed_out_devices(e).await;
+}
+
+/// Ending a sign-in ends push to the device it was used on, and only there.
+async fn signed_out_devices(e: &Env) {
+    let phone = person(e, "al-p", "AlertPhone", true).await;
+    let mut tokens = vec![phone];
+    for id in ["al-p-laptop", "al-p-lost"] {
+        let token = sver::security::token();
+        sqlx::query("INSERT INTO sessions(id,user_id,token_hash,auth_version,mfa_verified,user_agent) SELECT $1,id,$2,auth_version,false,'synthetic' FROM users WHERE id='al-p'")
+            .bind(id).bind(sver::security::digest(&token)).execute(&e.app.db).await.unwrap();
+        tokens.push(token);
+    }
+    let register = |session: &str, n: u8| {
+        let session = session.to_string();
+        async move {
+            let token = json!({"token": format!("ExponentPushToken[alertphone{n:02}00000001]")});
+            let (status, _) = call(
+                e,
+                "POST",
+                "/api/me/push/expo",
+                Some(&session),
+                token.clone(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+        }
+    };
+    // Phones, browsers and staff browsers that still get alerts.
+    let left = || async {
+        sqlx::query_as::<_, (i64, i64, i64)>("SELECT (SELECT count(*) FROM expo_devices WHERE user_id='al-p'),(SELECT count(*) FROM push_subscriptions WHERE user_id='al-p'),(SELECT count(*) FROM staff_push_subscriptions WHERE user_id='al-p')")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    register(&tokens[0], 1).await;
+    register(&tokens[2], 3).await;
+    // The laptop has go-live and staff alerts from before sessions were recorded. Its next visit
+    // ties both to its sign-in, and says go-live alerts are on; an unknown browser gets nothing.
+    let endpoint = "https://fcm.googleapis.com/synthetic-laptop";
+    for table in ["push_subscriptions", "staff_push_subscriptions"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table}(id,user_id,subscription) VALUES($1,'al-p','sealed')"
+        )))
+        .bind(sver::security::digest(endpoint))
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    }
+    for (address, saved) in [(endpoint, true), ("https://example.test/other", false)] {
+        let (_, linked) = call(
+            e,
+            "PATCH",
+            "/api/me/push",
+            Some(&tokens[1]),
+            json!({"endpoint": address}),
+        )
+        .await;
+        assert_eq!(linked["saved"], saved, "{address}");
+    }
+
+    // Revoking the lost phone's session stops only that phone.
+    let (status, _) = call(
+        e,
+        "DELETE",
+        "/api/auth/sessions/al-p-lost",
+        Some(&tokens[0]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(left().await, (1, 1, 1));
+    // Signing out on the laptop stops the laptop, staff alerts included.
+    call(e, "POST", "/api/auth/logout", Some(&tokens[1]), json!({})).await;
+    assert_eq!(left().await, (1, 0, 0));
+    // A password change keeps the device it was made on. One with no recorded sign-in goes.
+    e.sql("INSERT INTO push_subscriptions(id,user_id,subscription) VALUES('al-p-old','al-p','sealed')")
+        .await;
+    let mut db = e.app.db.acquire().await.unwrap();
+    sver::auth::invalidate(&mut db, "al-p", Some("al-p-session"))
+        .await
+        .unwrap();
+    assert_eq!(left().await, (1, 0, 0));
+    // A reset or "sign out everywhere" leaves none.
+    e.sql("INSERT INTO push_subscriptions(id,user_id,subscription) VALUES('al-p-old','al-p','sealed')")
+        .await;
+    sver::auth::invalidate(&mut db, "al-p", None).await.unwrap();
+    assert_eq!(left().await, (0, 0, 0));
+    // An 11th sign-in signs the oldest device out and stops only that device's alerts: the second
+    // oldest and one with no recorded sign-in keep theirs.
+    for (n, id) in ["al-p-first", "al-p-second"].iter().enumerate() {
+        sqlx::query("INSERT INTO sessions(id,user_id,token_hash,auth_version,mfa_verified,user_agent,created_at) SELECT $1,id,$1,auth_version,false,'synthetic',now()-make_interval(days=>9-$2) FROM users WHERE id='al-p'")
+            .bind(id).bind(n as i32).execute(&mut *db).await.unwrap();
+    }
+    for statement in [
+        "INSERT INTO push_subscriptions(id,user_id,subscription,session_id) VALUES('al-p-1','al-p','sealed','al-p-first'),('al-p-2','al-p','sealed','al-p-second'),('al-p-old','al-p','sealed',NULL)",
+        "INSERT INTO staff_push_subscriptions(id,user_id,subscription,session_id) VALUES('al-p-1','al-p','sealed','al-p-first')",
+        "INSERT INTO expo_devices(id,user_id,token,session_id) VALUES('al-p-1','al-p','sealed','al-p-first')",
+    ] {
+        e.sql(statement).await;
+    }
+    let user: sver::auth::User = sqlx::query_as("SELECT * FROM users WHERE id='al-p'")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    for _ in 0..9 {
+        assert_eq!(left().await, (1, 3, 1));
+        let _ = sver::auth::new_session(
+            &e.app,
+            &mut db,
+            &user,
+            Default::default(),
+            &Default::default(),
+            false,
+        )
+        .await
+        .ok()
+        .unwrap();
+    }
+    assert_eq!(left().await, (0, 2, 0));
 }
