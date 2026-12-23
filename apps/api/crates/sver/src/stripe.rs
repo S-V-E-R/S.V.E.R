@@ -138,6 +138,23 @@ pub async fn cancel(http: &reqwest::Client, config: &Config, subscription: &str)
         Outcome::Declined { fail, .. } | Outcome::Unknown(fail) => Err(fail),
     }
 }
+/// Stops every further charge for a monthly subscription. Inside the paid month it just doesn't
+/// renew. Once that month is over (or about to be), Stripe has a renewal invoice it would still
+/// collect, so the subscription ends now, which stops that too. True when it ended.
+pub async fn stop_charges(
+    http: &reqwest::Client,
+    config: &Config,
+    subscription: &str,
+    paid_through: chrono::DateTime<chrono::Utc>,
+) -> Res<bool> {
+    let ended = paid_through <= chrono::Utc::now() + chrono::Duration::minutes(5);
+    if ended {
+        cancel(http, config, subscription).await?;
+    } else {
+        stop_renewal(http, config, subscription).await?;
+    }
+    Ok(ended)
+}
 /// GETs a Stripe object.
 pub async fn get(http: &reqwest::Client, config: &Config, path: &str) -> Res<Value> {
     if !config.available() {

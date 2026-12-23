@@ -19,7 +19,7 @@ export function MyBans() {
     <ul className="list">{bans.map(b => <li key={b.id} className="strike">
       <div className="row between"><strong>{b.current ? (b.until ? `Banned until ${date(b.until)}` : "Banned until further review") : b.status === "ACTIVE" ? "Ban ended" : b.status === "OVERTURNED" ? "Ban overturned" : "Ban lifted"}</strong></div>
       <p className="muted">Issued {date(b.issued_at)} · {b.reason}</p>
-      {b.current && <p>While banned you can manage account security, read your standing and appeal. Everything else is paused.</p>}
+      {b.current && <p>While banned you can manage account security, read your standing, appeal and cancel subscriptions in <Link href="/wallet">your wallet</Link>. Everything else is paused.{!b.until && " Your card subscriptions stop renewing."}</p>}
       {b.message_to_user && <p>{b.message_to_user}</p>}
       {b.appeal ? <p><strong>Appeal: {b.appeal.status === "PENDING" ? "under review" : b.appeal.status === "OVERTURNED" ? "ban overturned" : "ban upheld"}</strong>{b.appeal.message_to_user && ` · ${b.appeal.message_to_user}`}</p>
         : b.status === "ACTIVE" && new Date(b.appeal_closes_at) > new Date() ? <Appeal ban={b} onDone={load} />

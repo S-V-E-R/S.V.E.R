@@ -109,9 +109,12 @@ async fn mine(db: &mut PgConnection, user: &str) -> Res<Value> {
         "SELECT jsonb_build_object('number',number,'hidden',hidden) FROM founders WHERE user_id=$1",
     )
     .bind(user)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
-    Ok(json!({"plan": plan, "founder": founder}))
+    // Past its paid month while Stripe retries the card: no plan, but it can still be charged.
+    let lapsed: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('tier',CASE tier WHEN 2 THEN 'greycloak' ELSE 'wolfsworn' END,'paid_through',paid_through) FROM platform_subscriptions WHERE user_id=$1 AND paid_through<=now() AND stripe_subscription IS NOT NULL AND NOT cancel_at_period_end")
+        .bind(user).fetch_optional(db).await?;
+    Ok(json!({"plan": plan, "founder": founder, "lapsed": lapsed}))
 }
 /// GET /api/me/supporter: the signed-in person's own marks, for their player card.
 async fn my_marks(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
@@ -148,6 +151,7 @@ async fn subscribe(
     .await?;
     let cents = price(tier);
     let mut tx = app.db.begin().await?;
+    support::ensure_can_renew(&mut tx, &user.id).await?;
     // One checkout at a time per buyer, so concurrent tabs can't slip past the under-18 cap.
     ledger::lock(&mut tx, &format!("checkout:{}", user.id)).await?;
     // One renewing membership, checked under the lock. A lapsed one Stripe is still retrying ends
@@ -370,21 +374,29 @@ async fn change(
 }
 
 /// POST /api/supporters/cancel: stops renewal; the supporter look lasts to the end of the paid month.
+/// One past its paid month, whose card Stripe is still retrying, ends now.
 async fn cancel(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
-    let (subscription, _) = renewing(&app.db, &user.id).await?;
-    stripe::post(
-        &app.http,
-        &app.config.stripe,
-        &format!("subscriptions/{subscription}"),
-        &[("cancel_at_period_end", "true".into())],
-        None,
-    )
-    .await?;
+    let (subscription, paid_through): (String, chrono::DateTime<chrono::Utc>) = sqlx::query_as("SELECT stripe_subscription,paid_through FROM platform_subscriptions WHERE user_id=$1 AND stripe_subscription IS NOT NULL")
+        .bind(&user.id).fetch_optional(&app.db).await?
+        .ok_or_else(|| Fail::conflict("You don't have a supporter subscription that renews."))?;
+    let ended =
+        stripe::stop_charges(&app.http, &app.config.stripe, &subscription, paid_through).await?;
     // The supporter's own cancel is final: `resume_restored` must never turn it back on.
-    sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=true,stopped_by_deletion=false,updated_at=now() WHERE stripe_subscription=$1")
-        .bind(&subscription).execute(&app.db).await?;
+    mark_stopped(&mut *app.db.acquire().await?, &subscription, ended, false).await?;
     Ok(Json(mine(&mut *app.db.acquire().await?, &user.id).await?))
+}
+
+/// Records that nothing more is charged for a membership (as `subs::mark_stopped`).
+async fn mark_stopped(
+    db: &mut PgConnection,
+    subscription: &str,
+    ended: bool,
+    by_deletion: bool,
+) -> Res<()> {
+    sqlx::query("UPDATE platform_subscriptions SET stripe_subscription=CASE WHEN $2 THEN NULL ELSE stripe_subscription END,cancel_at_period_end=NOT $2,pending_tier=CASE WHEN $2 OR $3 THEN NULL ELSE pending_tier END,stopped_by_deletion=$3 AND NOT $2,updated_at=now() WHERE stripe_subscription=$1")
+        .bind(subscription).bind(ended).bind(by_deletion).execute(db).await?;
+    Ok(())
 }
 
 /// POST /api/supporters/resume: turns renewal back on before the paid month ends.
@@ -402,9 +414,10 @@ async fn resume(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     ledger::lock(&mut tx, &format!("checkout:{}", user.id)).await?;
     let (subscription, _) = renewing(&mut *tx, &user.id).await?;
     switches::guard(&mut tx, "purchases").await?;
+    support::ensure_can_renew(&mut tx, &user.id).await?;
     // Renewing first, so a renewal due this month counts toward the under-18 cap; a refusal here
     // or from Stripe rolls it back.
-    sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=false,updated_at=now() WHERE stripe_subscription=$1")
+    sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=false,stopped_by_restriction=false,updated_at=now() WHERE stripe_subscription=$1")
         .bind(&subscription).execute(&mut *tx).await?;
     support::card_gate(&mut tx, &user.id, 0, false).await?;
     stripe::post(
@@ -518,6 +531,7 @@ pub(crate) async fn invoice_paid(app: &App, tx: &mut PgConnection, invoice: &Val
             months=platform_subscriptions.months+EXCLUDED.months,
             stripe_subscription=CASE WHEN $7 THEN EXCLUDED.stripe_subscription ELSE platform_subscriptions.stripe_subscription END,
             cancel_at_period_end=CASE WHEN $7 THEN false ELSE platform_subscriptions.cancel_at_period_end END,
+            stopped_by_restriction=platform_subscriptions.stopped_by_restriction AND NOT $7,
             since=CASE WHEN platform_subscriptions.months=0 THEN now() ELSE platform_subscriptions.since END,
             updated_at=now()")
         .bind(user).bind(tier).bind(details["subscription"].as_str()).bind(end as f64).bind(month)
@@ -579,19 +593,77 @@ pub(crate) async fn payment(tx: &mut PgConnection, intent: &str) -> Res<Option<i
 /// number for the next new Greycloak. When it paid for the current period, that period ends now
 /// and the subscription stops renewing; an older month's refund leaves a later paid month alone.
 /// Stops renewal of a deleted account's membership (as `subs::stop_deleted` does for channel
-/// subscriptions); the supporter look lasts to the end of the paid month.
+/// subscriptions); the supporter look lasts to the end of the paid month. A lapsed one ends now.
 pub async fn stop_deleted(app: &App) -> Res<()> {
-    let due: Vec<String> = sqlx::query_scalar("SELECT p.stripe_subscription FROM platform_subscriptions p JOIN users u ON u.id=p.user_id WHERE u.deleted_at IS NOT NULL AND p.stripe_subscription IS NOT NULL AND NOT p.cancel_at_period_end")
+    let due: Vec<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as("SELECT p.stripe_subscription,p.paid_through FROM platform_subscriptions p JOIN users u ON u.id=p.user_id WHERE u.deleted_at IS NOT NULL AND p.stripe_subscription IS NOT NULL AND NOT p.cancel_at_period_end")
         .fetch_all(&app.db)
         .await?;
     // One subscription Stripe refuses must not hold up the rest; any failure still fails the pass,
     // so erasure waits.
     let mut outcome = Ok(());
+    for (subscription, paid_through) in due {
+        let stopped: Res<()> = async {
+            let ended =
+                stripe::stop_charges(&app.http, &app.config.stripe, &subscription, paid_through)
+                    .await?;
+            mark_stopped(&mut *app.db.acquire().await?, &subscription, ended, true).await
+        }
+        .await;
+        outcome = outcome.and(stopped);
+    }
+    outcome
+}
+/// The memberships `stop_restricted` stops (as `subs::RESTRICTED`; $1: `safety::indefinite`).
+const RESTRICTED: &str =
+    "s.stripe_subscription IS NOT NULL AND (NOT s.cancel_at_period_end OR s.stopped_by_deletion)
+    AND EXISTS(SELECT 1 FROM users u WHERE u.id=s.user_id AND u.deleted_at IS NULL)
+    AND EXISTS(SELECT 1 FROM profiles p WHERE p.user_id=s.user_id AND p.restricted_until>=$1)";
+/// Stops renewal of a membership whose member is restricted with no end date (as
+/// `subs::stop_restricted` does for channel subscriptions). Unlike those, it stops with the paid
+/// month: once the restriction is lifted, the wallet can turn it back on without charging again for
+/// days already paid. `stopped_by_restriction` keeps its email to one.
+pub async fn stop_restricted(app: &App) -> Res<()> {
+    // RESTRICTED is fixed SQL; every value is bound.
+    let due: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT s.stripe_subscription FROM platform_subscriptions s WHERE {RESTRICTED}"
+    )))
+    .bind(safety::indefinite())
+    .fetch_all(&app.db)
+    .await?;
+    let mut outcome = Ok(());
     for subscription in due {
         let stopped: Res<()> = async {
-            stripe::stop_renewal(&app.http, &app.config.stripe, &subscription).await?;
-            sqlx::query("UPDATE platform_subscriptions SET cancel_at_period_end=true,stopped_by_deletion=true,pending_tier=NULL,updated_at=now() WHERE stripe_subscription=$1")
-                .bind(&subscription).execute(&app.db).await?;
+            let mut tx = app.db.begin().await?;
+            // Checked again under the row's lock: the restriction may have been lifted since.
+            let row: Option<(String, i16, chrono::DateTime<chrono::Utc>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT s.user_id,s.tier,s.paid_through,s.stopped_by_restriction FROM platform_subscriptions s WHERE s.stripe_subscription=$2 AND {RESTRICTED} FOR UPDATE OF s"
+            )))
+            .bind(safety::indefinite())
+            .bind(&subscription)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((user, tier, paid_through, told)) = row else {
+                return Ok(());
+            };
+            let ended = stripe::stop_charges(
+                &app.http,
+                &app.config.stripe,
+                &subscription,
+                paid_through,
+            )
+            .await?;
+            mark_stopped(&mut tx, &subscription, ended, false).await?;
+            sqlx::query("UPDATE platform_subscriptions SET stopped_by_restriction=true WHERE user_id=$1")
+                .bind(&user)
+                .execute(&mut *tx)
+                .await?;
+            if !told {
+                let name = if tier == 2 { "Greycloak" } else { "Wolfsworn" };
+                let what = format!("Your {name} membership");
+                let why = support::standing_reason(app);
+                support::stopped_notice(app, &mut tx, &user, &what, &why, paid_through).await?;
+            }
+            tx.commit().await?;
             Ok(())
         }
         .await;
@@ -602,7 +674,8 @@ pub async fn stop_deleted(app: &App) -> Res<()> {
 /// Turns a membership's renewal back on where `stop_deleted` stopped it and the account's deletion
 /// has since been cancelled (as `subs::resume_restored` does for channel subscriptions).
 pub async fn resume_restored(app: &App) -> Res<()> {
-    let due: Vec<String> = sqlx::query_scalar("SELECT p.stripe_subscription FROM platform_subscriptions p JOIN users u ON u.id=p.user_id WHERE u.deleted_at IS NULL AND p.stopped_by_deletion AND p.stripe_subscription IS NOT NULL AND p.paid_through>now()")
+    let due: Vec<String> = sqlx::query_scalar("SELECT p.stripe_subscription FROM platform_subscriptions p JOIN users u ON u.id=p.user_id WHERE u.deleted_at IS NULL AND p.stopped_by_deletion AND p.stripe_subscription IS NOT NULL AND p.paid_through>now() AND NOT EXISTS(SELECT 1 FROM profiles r WHERE r.user_id=p.user_id AND r.restricted_until>=$1)")
+        .bind(safety::indefinite())
         .fetch_all(&app.db)
         .await?;
     // One subscription Stripe refuses must not hold up the rest; it keeps its mark for the next
