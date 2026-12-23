@@ -120,7 +120,7 @@ pub async fn exercise(e: &Env) {
 
     // A chat burst on the small stream: 4 verified chatters in the last minute, none before. Only
     // people actually watching count.
-    e.sql("UPDATE magnet_lanes SET current_since=now()-interval '50 seconds' WHERE id='global'")
+    e.sql("UPDATE magnet_lanes SET current_since=now()-interval '130 seconds' WHERE id='global'")
         .await;
     for author in ["mg-c1", "mg-c2", "mg-c3", "mg-c4"] {
         sqlx::query("INSERT INTO chat_messages(id,channel_id,author_id,body) VALUES(gen_random_uuid()::text,'mg-small',$1,'what a play from '||$1)")
@@ -212,11 +212,11 @@ pub async fn exercise(e: &Env) {
     assert!(!candidate_users.contains(&"MgOptedOut".to_string()));
     assert!(!candidate_users.contains(&"MgCase".to_string()));
     assert!(!candidate_users.contains(&"MgJustLive".to_string()));
-    // Next is a fair turn: no back-to-back moment even with another burst.
+    // Chat from MAGNet's own side on the other stream is no moment, so the turn goes on.
     e.sql("UPDATE magnet_lanes SET current_since=now()-interval '3 minutes' WHERE id='global'")
         .await;
     tick(e, "global").await;
-    assert_eq!(current(e, "global").await.2, None, "alternation holds");
+    assert_eq!(current(e, "global").await.2, None);
 
     // A viewer banned from the featured channel gets the holding card, never the stream.
     e.sql("INSERT INTO channel_restrictions(channel_id,user_id,kind) VALUES('mg-small','mg-banned','ban')").await;
@@ -719,8 +719,8 @@ pub async fn exercise(e: &Env) {
         sqlx::query("INSERT INTO chat_messages(id,channel_id,author_id,body,squad_id) VALUES(gen_random_uuid()::text,'mg-sq-host',$1,'what a play by '||$1,'mg-squad')")
             .bind(author).execute(&e.app.db).await.unwrap();
     }
-    // Outside the 2-minute gap after the earlier moment, so only the cooldown can hold it back.
-    e.sql("UPDATE magnet_lanes SET current_since=now()-interval '50 seconds',last_moment_at=NULL WHERE id='global'")
+    // Past the solo stream's first 2 minutes, so only the squad's rest can hold it back.
+    e.sql("UPDATE magnet_lanes SET current_since=now()-interval '130 seconds',last_moment_at=NULL WHERE id='global'")
         .await;
     tick(e, "global").await;
     assert_eq!(
@@ -740,6 +740,7 @@ pub async fn exercise(e: &Env) {
 
     hardening(e, &admin).await;
     genre_lane(e).await;
+    game_turns(e).await;
     follows(e).await;
 
     e.clear_audit("WHERE actor_id='mg-staff'").await;
@@ -887,7 +888,7 @@ async fn hardening(e: &Env, admin: &str) {
     // in the same tick instead of showing nothing until the next.
     tick(e, "global").await;
     assert_eq!(current(e, "global").await.0.as_deref(), Some("mg-h-a"));
-    e.sql("UPDATE magnet_lanes SET current_since=now()-interval '50 seconds' WHERE id='global'")
+    e.sql("UPDATE magnet_lanes SET current_since=now()-interval '130 seconds' WHERE id='global'")
         .await;
     tick(e, "global").await;
     assert_eq!(current(e, "global").await.2.as_deref(), Some("mg-h-b"));
@@ -1037,7 +1038,7 @@ async fn genre_lane(e: &Env) {
         "first a fair turn"
     );
     // Four verified viewers of the small stream follow it within the minute.
-    e.sql("UPDATE magnet_lanes SET current_since=now()-interval '50 seconds' WHERE id='art'")
+    e.sql("UPDATE magnet_lanes SET current_since=now()-interval '130 seconds' WHERE id='art'")
         .await;
     for follower in ["mg-c1", "mg-c2", "mg-c3", "mg-c4"] {
         watching(e, "mg-g-b", follower).await;
@@ -1054,6 +1055,121 @@ async fn genre_lane(e: &Env) {
     e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test',reconnect_deadline=NULL WHERE id LIKE 'mg-g-%'").await;
     e.sql("UPDATE magnet_features SET ended_at=now() WHERE ended_at IS NULL")
         .await;
+}
+
+/// A final circle on the Global lane: the lane goes to it, stays past the usual 8 minutes, and
+/// moves on once the counter has been off the screen for 30 seconds. A win counts for 90. A signal
+/// that never goes off stops counting, and in a merged co-stream the member playing is shown.
+fn game_turns(e: &Env) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    Box::pin(async move {
+        for (id, name) in [("mg-ta", "MgTurnA"), ("mg-tb", "MgTurnB")] {
+            person(e, id, name, true).await;
+        }
+        live(e, "mg-t-a", "mg-ta", "art", 90).await;
+        live(e, "mg-t-b", "mg-tb", "art", 80).await;
+        e.sql("UPDATE magnet_lanes SET current_broadcast=NULL,current_kind=NULL,current_since=NULL,pending_broadcast=NULL,switch_at=NULL WHERE id='global'").await;
+        let seen = async |title: &str, seconds: i32| {
+            sqlx::query("INSERT INTO game_moments(broadcast_id,title,at) VALUES('mg-t-b',$1,now()-make_interval(secs=>$2))")
+                .bind(title).bind(f64::from(seconds)).execute(&e.app.db).await.unwrap();
+        };
+        let forget = async || {
+            e.sql("DELETE FROM game_moments WHERE broadcast_id='mg-t-b'")
+                .await
+        };
+        let game = async || signals(e, "mg-t-b").await.game;
+        for (title, seconds, counts) in [
+            ("Endgame: 4 players left", 20, true),
+            ("Endgame: 4 players left", 40, false),
+            ("Clutch: 1 vs 3", 40, false),
+            ("Clutch: last one standing", 40, true),
+            ("Victory", 40, true),
+            ("Victory", 100, false),
+        ] {
+            seen(title, seconds).await;
+            assert_eq!(game().await.is_some(), counts, "{title} {seconds}");
+            forget().await;
+        }
+        // Read every minute for 11 minutes: no endgame lasts that long. After a break it may again.
+        for minute in 0..=11 {
+            seen("Endgame: 4 players left", minute * 60).await;
+        }
+        assert_eq!(game().await, None, "a signal that never goes off");
+        e.sql("DELETE FROM game_moments WHERE broadcast_id='mg-t-b' AND at BETWEEN now()-interval '170 seconds' AND now()-interval '10 seconds'").await;
+        assert!(game().await.is_some());
+        forget().await;
+
+        tick(e, "global").await;
+        assert_eq!(current(e, "global").await.0.as_deref(), Some("mg-t-a"));
+        let held = async |seconds: i32| {
+            for sql in [
+                "UPDATE magnet_lanes SET current_since=now()-make_interval(secs=>$1) WHERE id='global'",
+                "UPDATE magnet_features SET started_at=now()-make_interval(secs=>$1) WHERE lane='global' AND ended_at IS NULL",
+            ] {
+                sqlx::query(sql)
+                    .bind(f64::from(seconds))
+                    .execute(&e.app.db)
+                    .await
+                    .unwrap();
+            }
+        };
+        let switch = async || {
+            e.sql("UPDATE magnet_lanes SET switch_at=now()-interval '1 second' WHERE id='global'")
+                .await;
+            tick(e, "global").await;
+        };
+        held(130).await;
+        seen("Endgame: 4 players left", 1).await;
+        tick(e, "global").await;
+        assert_eq!(current(e, "global").await.2.as_deref(), Some("mg-t-b"));
+        switch().await;
+        assert_eq!(
+            current(e, "global").await,
+            (Some("mg-t-b".into()), Some("moment".into()), None)
+        );
+        // Past 8 minutes with the circle still on: it stays, and the page gives no time.
+        held(500).await;
+        tick(e, "global").await;
+        assert_eq!(current(e, "global").await.2, None);
+        let (_, page) = get(e, "/api/magnet/global", None).await;
+        assert_eq!(page["featured"]["moves_on_by"], Value::Null);
+        // A minute in, still on: the page's time is the usual 8 minutes.
+        held(60).await;
+        tick(e, "global").await;
+        assert_eq!(current(e, "global").await.2, None);
+        let (_, page) = get(e, "/api/magnet/global", None).await;
+        assert!(page["featured"]["moves_on_by"].is_string());
+        // The counter is gone: on to the other stream's fair turn.
+        e.sql("UPDATE game_moments SET at=now()-interval '35 seconds' WHERE broadcast_id='mg-t-b'")
+            .await;
+        tick(e, "global").await;
+        assert_eq!(current(e, "global").await.2.as_deref(), Some("mg-t-a"));
+        switch().await;
+        assert_eq!(
+            current(e, "global").await,
+            (Some("mg-t-a".into()), Some("fair".into()), None)
+        );
+
+        // A merged co-stream shows the member in the game moment, not its host.
+        e.sql("INSERT INTO squads(id,host_id,mode) VALUES('mg-t-squad','mg-ta','MERGED')")
+            .await;
+        e.sql("INSERT INTO squad_members(squad_id,user_id,broadcast_id) VALUES('mg-t-squad','mg-ta','mg-t-a'),('mg-t-squad','mg-tb','mg-t-b')").await;
+        let shown = async || {
+            let mut db = e.app.db.acquire().await.unwrap();
+            let found = sver::magnet::candidates(&mut db, "global", &e.app.config.magnet)
+                .await
+                .unwrap();
+            assert_eq!((found.len(), found[0].1.members.len()), (1, 2));
+            found[0].1.broadcast.clone()
+        };
+        assert_eq!(shown().await, "mg-t-a");
+        seen("Endgame: 2 players left", 1).await;
+        assert_eq!(shown().await, "mg-t-b");
+        e.sql("DELETE FROM squads WHERE id='mg-t-squad'").await;
+        forget().await;
+        e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test',reconnect_deadline=NULL WHERE id LIKE 'mg-t-%'").await;
+        e.sql("UPDATE magnet_features SET ended_at=now() WHERE ended_at IS NULL")
+            .await;
+    })
 }
 
 /// Boxed behind a pointer so its socket and server don't widen `exercise`'s stack frame, which
