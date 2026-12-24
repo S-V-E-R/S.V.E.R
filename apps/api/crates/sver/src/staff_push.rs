@@ -7,12 +7,17 @@ use crate::{
 use axum::{Json, Router, extract::State, routing::get};
 use axum_extra::extract::cookie::CookieJar;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, NaiveTime, TimeZone, Utc};
+use chrono_tz::America::New_York;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use web_push_native::{
     Auth, WebPushBuilder, jwt_simple::algorithms::ES256KeyPair, p256::PublicKey,
 };
+
+/// When the daily staff summary goes out, Eastern time.
+const SUMMARY_AT: NaiveTime = NaiveTime::from_hms_opt(9, 0, 0).unwrap();
 
 #[derive(Clone, Default)]
 pub struct Config {
@@ -166,9 +171,112 @@ async fn subscribe(
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }
-pub async fn enqueue(db: &mut PgConnection, user: &str) -> Res<Vec<String>> {
-    Ok(sqlx::query_scalar("INSERT INTO staff_push_jobs(id,subscription_id) SELECT $1||id,id FROM staff_push_subscriptions WHERE user_id=$2 RETURNING id")
-        .bind(new_id()).bind(user).fetch_all(db).await?)
+/// A push to each browser where this staff member turned staff push on. Without a payload it is the
+/// urgent-removal alert, which opens Take It Down.
+pub async fn enqueue(
+    db: &mut PgConnection,
+    user: &str,
+    payload: Option<&Value>,
+) -> Res<Vec<String>> {
+    Ok(sqlx::query_scalar("INSERT INTO staff_push_jobs(id,subscription_id,payload) SELECT $1||id,id,$3 FROM staff_push_subscriptions WHERE user_id=$2 RETURNING id")
+        .bind(new_id()).bind(user).bind(payload).fetch_all(db).await?)
+}
+/// What someone can report that staff hear about at once (Joe, December 23, 2026). Everything else
+/// waits for `daily`.
+pub(crate) fn urgent(target_type: &str) -> Option<&'static str> {
+    match target_type {
+        "live_stream" => Some("live stream"),
+        "dm_message" => Some("private message"),
+        _ => None,
+    }
+}
+/// Staff hear at once, by push and by email (for anyone without push), that a live stream or a
+/// private message was reported. Never who or what: that stays behind the staff sign-in. The person
+/// reported can't act on it, so they aren't told when they are staff.
+pub(crate) async fn reported(
+    app: &App,
+    db: &mut PgConnection,
+    target_type: &str,
+    thing: &str,
+    owner: &str,
+) -> Res<()> {
+    let url = format!("/admin/reports?type={target_type}");
+    let title = format!("New report: {thing}");
+    let body = format!("Someone reported a {thing}. It needs a review now.");
+    let payload = json!({"title": title, "body": body, "url": url});
+    let text = format!(
+        "{body}\n\nSign in first, then review it at {}{url}\n\nYou get this email because you're S.V.E.R staff.",
+        app.config.origin
+    );
+    for user in safety::take_down::staff_ids(db).await? {
+        if user != owner {
+            enqueue(db, &user, Some(&payload)).await?;
+            safety::queue_notice(app, db, &user, &title, &text).await?;
+        }
+    }
+    Ok(())
+}
+/// Once a day from 9:00 Eastern, staff get one push and one email counting what is waiting: open
+/// reports (urgent ones still open included), strike and ban appeals, and viewer integrity cases.
+/// Nothing waiting sends nothing until the next day. The day is recorded with what it queued, so a
+/// restart or a retry never sends it twice.
+pub async fn daily(app: &App, now: DateTime<Utc>) -> Res<()> {
+    let Some(due) = New_York
+        .from_local_datetime(
+            &now.with_timezone(&New_York)
+                .date_naive()
+                .and_time(SUMMARY_AT),
+        )
+        .single()
+        .filter(|due| *due <= now)
+    else {
+        return Ok(());
+    };
+    let mut tx = app.db.begin().await?;
+    let first = sqlx::query(
+        "INSERT INTO support_runs(kind,period) VALUES('staff_summary',$1) ON CONFLICT DO NOTHING",
+    )
+    .bind(due)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if first == 0 {
+        return Ok(());
+    }
+    let (reports, strikes, bans, integrity): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM reports WHERE status='OPEN'),
+            (SELECT count(*) FROM appeals WHERE status='PENDING' AND strike_id IS NOT NULL),
+            (SELECT count(*) FROM appeals WHERE status='PENDING' AND ban_id IS NOT NULL),
+            (SELECT count(*) FROM integrity_cases WHERE status='OPEN')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let waiting: Vec<(String, &str)> = [
+        ("Reports", reports, "/admin/reports"),
+        ("Strike appeals", strikes, "/admin/appeals"),
+        ("Ban appeals", bans, "/admin/bans"),
+        ("Viewer integrity cases", integrity, "/admin/integrity"),
+    ]
+    .into_iter()
+    .filter(|(_, count, _)| *count > 0)
+    .map(|(label, count, url)| (format!("{label}: {count}"), url))
+    .collect();
+    if !waiting.is_empty() {
+        let title = "Waiting for staff review";
+        let counts: Vec<&str> = waiting.iter().map(|(line, _)| line.as_str()).collect();
+        let payload = json!({"title": title, "body": counts.join(", "), "url": "/admin"});
+        let lines: String = waiting
+            .iter()
+            .map(|(line, url)| format!("{line}\n{}{url}\n\n", app.config.origin))
+            .collect();
+        let text = format!("{lines}You get this email because you're S.V.E.R staff.");
+        for user in safety::take_down::staff_ids(&mut tx).await? {
+            enqueue(&mut tx, &user, Some(&payload)).await?;
+            safety::queue_notice(app, &mut tx, &user, title, &text).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
 }
 /// Staff hear, by staff push on each browser they enabled and by email, when a channel goes live
 /// with nobody else live but S.V.E.R Plays, for the first time, or after 30 days away (Discover's
@@ -216,8 +324,7 @@ pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner:
     let staff: Vec<(String, String)> = sqlx::query_as("SELECT s.user_id,u.email FROM staff_roles s JOIN users u ON u.id=s.user_id WHERE s.role='admin' AND u.deleted_at IS NULL AND s.user_id<>$1")
         .bind(owner).fetch_all(&mut *db).await?;
     for (user, email) in staff {
-        sqlx::query("INSERT INTO staff_push_jobs(id,subscription_id,payload) SELECT $1||id,id,$3 FROM staff_push_subscriptions WHERE user_id=$2")
-            .bind(new_id()).bind(&user).bind(&payload).execute(&mut *db).await?;
+        enqueue(&mut *db, &user, Some(&payload)).await?;
         let text = format!(
             "{body}\n\nWatch: {}{url}\n\nYou get this email because you're S.V.E.R staff.",
             app.config.origin
@@ -226,6 +333,37 @@ pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner:
         // A first stream or a return is worth reading later; any other go-live is stale after two hours.
         sqlx::query("INSERT INTO mail_jobs(id,user_id,payload,expires_at) VALUES($1,$2,$3,now()+CASE WHEN $4 THEN interval '1 day' ELSE interval '2 hours' END)")
             .bind(new_id()).bind(&user).bind(sec::seal(app, "mail", &mail.to_string())?).bind(first || returning).execute(&mut *db).await?;
+    }
+    Ok(())
+}
+/// Staff hear, by staff push and by email, that MAGNet can't read a game's counter any more
+/// (`videos::auto::counter_checked`). `owner` is the channel it was just checked on, one of those
+/// with 3 hours.
+pub(crate) async fn counter_lost(
+    app: &App,
+    db: &mut PgConnection,
+    counter: &crate::videos::hud::Counter,
+    owner: &str,
+) -> Res<()> {
+    let username: String = sqlx::query_scalar("SELECT username FROM channel_users WHERE id=$1")
+        .bind(owner)
+        .fetch_one(&mut *db)
+        .await?;
+    let (game, unit) = (counter.game, counter.unit);
+    let title = format!("MAGNet can't read the {unit}-left counter in {game}");
+    let body = format!(
+        "It has checked 3 hours or more of {game} on @{username} without reading it. A game update may have moved or redrawn it."
+    );
+    let url = format!("/{username}/live");
+    let payload = json!({"title": title, "body": body, "url": url});
+    let text = format!(
+        "{body}\n\nIt can also be this streamer's layout, or a mode without the counter, so look at one of their streams first: {}{url}\n\nIf the counter did change, MAGNet can't switch to {game}'s final moments until it's fixed. Everyone's turns carry on as usual. You'll hear again in a week if it still isn't read.\n\nYou get this email because you're S.V.E.R staff.",
+        app.config.origin
+    );
+    for user in safety::take_down::staff_ids(db).await? {
+        sqlx::query("INSERT INTO staff_push_jobs(id,subscription_id,payload) SELECT $1||id,id,$3 FROM staff_push_subscriptions WHERE user_id=$2")
+            .bind(new_id()).bind(&user).bind(&payload).execute(&mut *db).await?;
+        safety::queue_notice(app, db, &user, &title, &text).await?;
     }
     Ok(())
 }

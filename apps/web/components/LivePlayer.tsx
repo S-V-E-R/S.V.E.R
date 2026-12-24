@@ -12,6 +12,7 @@ import { LiveVideoTools } from "./LiveVideoTools";
 import { PlayerSettings, Uptime } from "./PlayerSettings";
 import { CaptionOverlay, type CaptionStyle } from "./CaptionOverlay";
 import { AdBreak } from "./Ads";
+import { MiniBar, useMiniPlayer } from "./MiniPlayer";
 import { PlayerView, WatchViewContext } from "./WatchLayout";
 import { takeSource } from "../lib/view-source";
 import { startPlaying } from "../lib/playback-start";
@@ -159,6 +160,8 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   // On a watch page full screen is theater, so chat can stay: our button replaces the browser's
   // (Chrome and Edge; others don't let a page hide theirs).
   const theater = !!useContext(WatchViewContext)?.canTheater;
+  // Scrolled past, the stream follows in the corner; of a co-stream, only the tile being heard.
+  const { ref: slot, mini, height, back, close } = useMiniPlayer(!muted);
   // During a streamer's ad break the stream keeps playing behind the ad, muted (docs/ADVERTISERS.md).
   const [adOn, setAdOn] = useState(false);
   useEffect(() => {
@@ -207,12 +210,15 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     // A failed load isn't "offline": before anything has loaded it shows an error with a retry.
     setUnreachable(!result.ok);
     if (!result.ok) return;
-    setLive(result.data);
+    const data = result.data;
+    // An ad break that starts while the tab is hidden waits until it's back: a floating stream would
+    // only go silent, with the ad and its note out of sight.
+    setLive(was => document.hidden && data.live ? { ...data, ad_break: was?.live ? was.ad_break : null } : data);
     if (result.data.live) setLastRaid(result.data.raid ?? null);
   }, [path]);
   useLoad(load);
   useEffect(() => {
-    const timer = setInterval(() => { if (!document.hidden) void load(); }, 15000);
+    const timer = setInterval(() => { if (!document.hidden || (video.current && document.pictureInPictureElement === video.current)) void load(); }, 15000);
     return () => clearInterval(timer);
   }, [load]);
   // A saved title or category is pushed over chat; each viewer waits up to 2s so they don't all reload at once.
@@ -377,7 +383,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   const status = live.state === "RECONNECTING" || phase === "reconnecting" ? "Reconnecting…" : phase === "loading" ? "Loading the stream…" : null;
   // The frame (the video and what is drawn over it) is separate from the details under it, so
   // the phone watch page can pin the frame while the rest scrolls (styles/discovery.css).
-  return <div className="live-shell"><div className={`live-player${focused ? " focused" : ""}${adOn ? " ad-on" : ""}`}>
+  return <div className="live-shell"><div ref={slot} className="live-slot" style={{ minHeight: height }}><div className={`live-player${focused ? " focused" : ""}${adOn ? " ad-on" : ""}${mini ? " mini" : ""}`}>
     {/* eslint-disable-next-line jsx-a11y/media-has-caption -- captions ride in the stream (CEA-608) and show through CaptionOverlay; there is no caption file to attach */}
     {rewind ? <RecordedPlayer id={rewind} autoPlay /> : <video ref={video} controls controlsList={theater ? "nofullscreen" : undefined} playsInline muted={muted} onVolumeChange={event => { if (!event.currentTarget.muted) { setAutoMuted(false); onUnmute?.(); } }} onPause={() => setPaused(true)} onPlay={() => setPaused(false)} aria-label={`${live.title}, live`} />}
     {!rewind && <PlayerEffects username={username} video={video} transport={transport} />}
@@ -397,7 +403,8 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     {!rewind && phase === "failed" && <div className="player-action" role="alert"><p>The stream couldn&apos;t be played.</p><button type="button" onClick={() => setAttempt(n => n + 1)}>Retry</button></div>}
     {!rewind && theater && <PlayerView video={video} />}
     {raidBar}
-  </div><div className="live-details">
+    {mini && <MiniBar back={back} close={close} />}
+  </div></div><div className="live-details">
     <LiveVideoTools username={username} signedIn={signedIn || live.is_owner} rewind={!!rewind} onRewind={setRewind} />
     {sitekey && <Turnstile sitekey={sitekey} action="playback" onToken={onToken} size={nested ? "compact" : "normal"} />}
     <div className="live-meta"><span className="live badge">Live</span>{live.mature && <> <span className="chip mature-tag">Mature</span></>} <strong>{live.title}</strong>{live.category && <span className="chip">{live.category}</span>}{tags} <span className="muted">{live.viewers.toLocaleString()} watching · <Uptime since={live.started_at} /></span> {!focused && !nested && <Link href={`/${username}/live`}>Watch with chat</Link>}

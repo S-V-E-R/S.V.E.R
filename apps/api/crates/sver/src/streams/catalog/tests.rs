@@ -261,6 +261,44 @@ fn item(appid: i64, name: &str, tags: &[u64], descriptors: &[i64]) -> Value {
         "tags":tags.iter().enumerate().map(|(i,t)| json!({"tagid":t,"weight":1000-i})).collect::<Vec<_>>()})
 }
 
+/// The picker shows 50 at most, and a short name like "art" is inside far more games than that.
+#[tokio::test]
+async fn category_search_puts_the_closest_names_first() {
+    let (admin, db, schema) = isolated().await;
+    let app = App::new(db.clone(), crate::Config::from_env().unwrap())
+        .await
+        .unwrap();
+    let db2 = db.clone();
+    let result = tokio::spawn(async move {
+        sqlx::query("INSERT INTO game_catalog(source_id,name,suggested_genre) SELECT 'Q'||n,'A'||n||' Earth',(SELECT min(id) FROM faction_genres) FROM generate_series(100,160) n UNION ALL SELECT 'Q200','Art of Rally',min(id) FROM faction_genres")
+            .execute(&app.db).await.unwrap();
+        let names = async |query: &str| -> Vec<String> {
+            choices(&app, query).await["categories"].as_array().unwrap().iter()
+                .map(|c| c["name"].as_str().unwrap().to_owned()).collect()
+        };
+        let found = names("q=%20ART%20").await;
+        assert_eq!(found[..3], ["Art", "Art of Rally", "A100 Earth"], "{found:?}");
+        assert_eq!(found.len(), 50);
+        let kept = names("q=art&include=minecraft").await;
+        assert_eq!(kept[..2], ["Minecraft", "Art"], "the chosen one stays: {kept:?}");
+        // A whole alternative title beats a name that only starts with it.
+        sqlx::query("INSERT INTO game_catalog(source_id,name,aliases,suggested_genre) SELECT 'Q201','Tales of Earth','{Another Name,ToE}'::text[],min(id) FROM faction_genres UNION ALL SELECT 'Q202','Toe Clone','{}',min(id) FROM faction_genres")
+            .execute(&db2).await.unwrap();
+        assert_eq!(names("q=toe").await, ["Tales of Earth", "Toe Clone"]);
+        assert_eq!(names("q=name%20toe").await, ["Tales of Earth"]);
+        // An empty search opens on the eight categories S.V.E.R already has, then the catalog.
+        let open = names("").await;
+        assert_eq!(open[..2], ["Art", "Coding"], "{open:?}");
+        assert_eq!(open[8], "A100 Earth", "{open:?}");
+    }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    result.unwrap();
+}
+
 #[tokio::test]
 async fn steam_games_arrive_classified_and_categories_get_stored_art() {
     let (admin, db, schema) = isolated().await;

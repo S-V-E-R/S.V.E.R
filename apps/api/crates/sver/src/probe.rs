@@ -189,8 +189,9 @@ const CAPTION_SIGNATURE: &[u8] = &[0xb5, 0x00, 0x31, b'G', b'A', b'9', b'4', 0x0
 /// fade or a game's black transition, and a still stays on every card for a minute. The stream
 /// itself is never altered.
 pub async fn snapshot(ts: Vec<u8>) -> Option<Vec<u8>> {
-    let out = first_frame(
+    let out = frames(
         ts,
+        1,
         &[
             "-vf",
             "scale=640:-2,thumbnail=30",
@@ -216,8 +217,9 @@ pub async fn region(ts: Vec<u8>, area: [f32; 4], width: u32, height: u32) -> Opt
         x1 - x0,
         y1 - y0
     );
-    let out = first_frame(
+    let out = frames(
         ts,
+        1,
         &[
             "-vf", &filter, "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
         ],
@@ -225,7 +227,36 @@ pub async fn region(ts: Vec<u8>, area: [f32; 4], width: u32, height: u32) -> Opt
     .await?;
     (out.len() == (width * height * 3) as usize).then_some(out)
 }
-async fn first_frame(ts: Vec<u8>, output: &[&str]) -> Option<Vec<u8>> {
+/// How much of the picture inside `area` changes during a segment, 0 to 1, in the quarter of it
+/// that changes least: a game moves everywhere, while a still picture of one with a webcam, a chat
+/// box or a scrolling strip over it stays still in at least one quarter.
+pub async fn moving(ts: Vec<u8>, area: [f32; 4]) -> Option<f64> {
+    const W: usize = 32;
+    const H: usize = 18;
+    const CELLS: usize = W * H;
+    let [x0, y0, x1, y1] = area;
+    let filter = format!(
+        "crop=iw*{}:ih*{}:iw*{x0}:ih*{y0},fps=2,scale=32:18:flags=area",
+        x1 - x0,
+        y1 - y0
+    );
+    let out = frames(
+        ts,
+        4,
+        &[
+            "-vf", &filter, "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1",
+        ],
+    )
+    .await?;
+    let (first, later) = out.as_chunks::<CELLS>().0.split_first()?;
+    let mut changed = [0u32; 4];
+    for i in (0..CELLS).filter(|&i| later.iter().any(|f| f[i].abs_diff(first[i]) > 6)) {
+        changed[i / W / (H / 2) * 2 + i % W / (W / 2)] += 1;
+    }
+    let least = changed.into_iter().min()?;
+    Some(f64::from(least) / (CELLS / 4) as f64)
+}
+async fn frames(ts: Vec<u8>, count: u32, output: &[&str]) -> Option<Vec<u8>> {
     use tokio::io::AsyncWriteExt;
     let mut child = tokio::process::Command::new("ffmpeg")
         .args([
@@ -235,7 +266,7 @@ async fn first_frame(ts: Vec<u8>, output: &[&str]) -> Option<Vec<u8>> {
             "-i",
             "pipe:0",
             "-frames:v",
-            "1",
+            &count.to_string(),
         ])
         .args(output)
         .stdin(std::process::Stdio::piped())
@@ -245,7 +276,7 @@ async fn first_frame(ts: Vec<u8>, output: &[&str]) -> Option<Vec<u8>> {
         .spawn()
         .ok()?;
     let mut stdin = child.stdin.take()?;
-    // ffmpeg may stop reading after the first frame; a broken pipe then is fine.
+    // ffmpeg may stop reading after the last frame it needs; a broken pipe then is fine.
     let feed = tokio::spawn(async move {
         let _ = stdin.write_all(&ts).await;
     });
@@ -334,6 +365,31 @@ pub async fn sweep_thumbnails(app: &App) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_still_picture_does_not_move() {
+        let segment = |graph: &str| {
+            let out = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-filter_complex", graph, "-t", "2"])
+                .args(["-c:v", "libx264", "-f", "mpegts", "pipe:1"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            out.stdout
+        };
+        const ALL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        let still = "mandelbrot=s=1280x720:r=30,trim=end_frame=1,loop=-1:1,setpts=N/30/TB";
+        let needed = crate::magnet::Tuning::default().moving_share;
+        assert_eq!(moving(segment(still), ALL).await, Some(0.0));
+        // A large webcam and a moving strip over the still don't make it a game.
+        let overlaid = format!(
+            "{still}[a];testsrc2=s=512x288:r=30,hue=H=2*PI*t[b];testsrc2=s=1280x60:r=30,hue=H=2*PI*t[c];[a][b]overlay=0:432:shortest=1[d];[d][c]overlay=0:660:shortest=1"
+        );
+        assert!(moving(segment(&overlaid), ALL).await.unwrap() < needed);
+        let game = "testsrc2=s=1280x720:r=30,hue=H=2*PI*t";
+        assert!(moving(segment(game), ALL).await.unwrap() >= needed);
+        assert_eq!(moving(b"not a segment".to_vec(), ALL).await, None);
+    }
 
     #[tokio::test]
     #[ignore = "requires ffmpeg with libwebp; run explicitly with --ignored"]
