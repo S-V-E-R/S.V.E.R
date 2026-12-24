@@ -12,11 +12,12 @@ export function holders(war: War | null): Map<string, string | null> {
   return new Map((war?.genres ?? []).map(g => [g.id, g.holder]));
 }
 
-function turf(holder: string | null | undefined, viewer: string | null): string {
+function turf(holder: string | null | undefined, viewer: string | null, onBreak: boolean): string {
   if (!holder) return "Unclaimed";
   const f = factionOf(holder);
   if (!viewer) return `Held by ${f?.name ?? holder}`;
-  return holder === viewer ? "Your turf · defend it" : `Enemy turf · held by ${f?.name ?? holder}`;
+  if (holder === viewer) return onBreak ? "Your turf" : "Your turf · defend it";
+  return `Enemy turf · held by ${f?.name ?? holder}`;
 }
 
 /**
@@ -43,7 +44,7 @@ export function TerritoryGrid({ genres, war, viewerFaction, limit, href, shelf }
       {art && <img className="territory-art" src={art} srcSet={Object.entries(c.image!).map(([w, url]) => `${url} ${w}w`).join(", ")} sizes="(max-width: 700px) 45vw, 180px" alt="" loading="lazy" decoding="async" />}
       <span className="territory-crest">{f && <Crest faction={f.slug} initial="" size={30} label={`Held by ${f.name}`} />}</span>
       <h3>{c.name}</h3>
-      <span className="territory-turf">{turf(holder, viewerFaction)}{contested && <strong className="contested-tag">Contested</strong>}</span>
+      <span className="territory-turf">{turf(holder, viewerFaction, !!war?.season?.finished)}{contested && <strong className="contested-tag">Contested</strong>}</span>
       <span className="territory-live">{c.live > 0 && `${c.live} live · `}{g.name}</span>
     </Link></li>;
   })}</ul>;
