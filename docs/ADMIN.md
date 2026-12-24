@@ -57,7 +57,7 @@ One page answering "what needs me right now?":
   - email bounces in the last day
   - storage used by VODs, Highlights, clips and Beacons
   - the deployed version
-- **Reminders:** the DMCA agent renewal ([VODS_CLIPS.md](VODS_CLIPS.md)) and any other dated legal task, 60 days ahead.
+- **Reminders:** the DMCA agent renewal ([VODS_CLIPS.md](VODS_CLIPS.md)) and any other dated legal task, 60 days ahead. *Not built.*
 
 The page only reads. Every action happens on its own page.
 
@@ -70,7 +70,10 @@ The page only reads. Every action happens on its own page.
   - VODs, Highlights and clips
   - Beacons
   - guilds
-  - DMs
+  - DMs. A report shows "Read the reported messages" instead of the message: it opens the saved excerpt (who, when and the text), and each opening is logged (December 23, 2026; [COMMUNITY.md](COMMUNITY.md))
+  - every other kind people can report; the queue's type filter lists them all
+
+  Staff hear at once about a reported live stream or private message, and once a day about everything else waiting ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Staff alerts").
 - **Users page additions** (legacy had these without notes or notice):
   - End all sessions: support and admin only, needs a reason, and the user is told.
   - Resend a verification email.

@@ -64,7 +64,8 @@ This reverses the "paid platform supporter subscription" entry under "Considered
   - The Founder count.
   - The Founders list: number, name and crest, in number order. A Founder can hide their name, and their spot then shows as "Founder #123".
   - It's linked from the footer ("Support S.V.E.R"), About and `/wall`. It never appears in home, the sidebar or MAGNet.
-- **`/wallet`:** the current plan, the next charge, change tier and cancel.
+- **`/wallet`:** the current plan, the next charge, change tier and cancel. A membership past its paid month while Stripe still retries the card shows there too, and cancelling it ends it at once. The app's wallet lists the membership and cancels it (December 23, 2026).
+- **Restricted members:** a ban or restriction with no end date stops the membership renewing, with one email; the member can turn it back on once it is lifted ([SUPPORT.md](SUPPORT.md), "Subscriptions"; Joe, December 23, 2026).
 - **Design:** there's no mockup. It's built from [DESIGN.md](DESIGN.md), reusing Support's tier cards, as `docs/design/README.md` says.
   - The two tier cards use `.frame`.
   - New tokens, the same on every theme: `--wolf` (#D8DEE6), `--wolf-light`, `--wolf-mid` and `--wolf-deep`. The silver name and Founder text pass AA on every theme's surface.

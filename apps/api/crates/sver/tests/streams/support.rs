@@ -148,11 +148,13 @@ pub async fn exercise(e: &Env) {
     let calls = e.fake.lock().unwrap().stripe.len();
     let (status, refused) = setup("WRONGCODE".into()).await;
     assert!(status.is_client_error(), "{refused}");
-    e.sql("UPDATE sessions SET authenticated_at=authenticated_at-interval '1 hour' WHERE user_id='stream-owner'")
-        .await;
+    e.sql(
+        "UPDATE sessions SET authenticated_at=now()-interval '1 hour' WHERE user_id='stream-owner'",
+    )
+    .await;
     let (status, refused) = setup(e.code().await).await;
     assert!(status.is_client_error(), "{refused}");
-    e.sql("UPDATE sessions SET authenticated_at=authenticated_at+interval '1 hour' WHERE user_id='stream-owner'")
+    e.sql("UPDATE sessions SET authenticated_at=now() WHERE user_id='stream-owner'")
         .await;
     assert_eq!(
         e.fake.lock().unwrap().stripe.len(),
