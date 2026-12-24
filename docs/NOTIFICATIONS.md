@@ -89,7 +89,7 @@ Staff alerts use the same system but are a separate group that only staff accoun
 - viewbot integrity cases
 - Plays health alerts ([PLAYS.md](PLAYS.md))
 - the DMCA agent renewal reminder 60 days before it's due ([VODS_CLIPS.md](VODS_CLIPS.md))
-- MAGNet can't read a game's players- or squads-left counter any more, once until it's read again ([MAGNET.md](MAGNET.md), "When a counter stops being read")
+- MAGNet can't read a game's players- or squads-left counter any more, at most once a week for each game ([MAGNET.md](MAGNET.md), "When a counter stops being read")
 
 Staff alerts can't be turned off while someone holds the staff role.
 

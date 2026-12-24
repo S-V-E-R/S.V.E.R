@@ -230,7 +230,8 @@ pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner:
     Ok(())
 }
 /// Staff hear, by staff push and by email, that MAGNet can't read a game's counter any more
-/// (`videos::auto::counter_checked`). `owner` is the channel it was just checked on.
+/// (`videos::auto::counter_checked`). `owner` is the channel it was just checked on, one of those
+/// with 3 hours.
 pub(crate) async fn counter_lost(
     app: &App,
     db: &mut PgConnection,
@@ -244,12 +245,12 @@ pub(crate) async fn counter_lost(
     let (game, unit) = (counter.game, counter.unit);
     let title = format!("MAGNet can't read the {unit}-left counter in {game}");
     let body = format!(
-        "It watched 3 hours of {game} on @{username} without reading it. A game update may have moved or redrawn it."
+        "It has checked 3 hours or more of {game} on @{username} without reading it. A game update may have moved or redrawn it."
     );
     let url = format!("/{username}/live");
     let payload = json!({"title": title, "body": body, "url": url});
     let text = format!(
-        "{body}\n\nIt can also be this stream's layout, or a mode without the counter, so look at the stream first: {}{url}\n\nUntil it's fixed, MAGNet can't switch to {game}'s final moments. Everyone's turns carry on as usual.\n\nYou get this email because you're S.V.E.R staff.",
+        "{body}\n\nIt can also be this streamer's layout, or a mode without the counter, so look at one of their streams first: {}{url}\n\nIf the counter did change, MAGNet can't switch to {game}'s final moments until it's fixed. Everyone's turns carry on as usual. You'll hear again in a week if it still isn't read.\n\nYou get this email because you're S.V.E.R staff.",
         app.config.origin
     );
     for user in safety::take_down::staff_ids(db).await? {

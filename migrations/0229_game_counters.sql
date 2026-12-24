@@ -7,7 +7,7 @@ CREATE TABLE game_counters (
     seconds double precision NOT NULL DEFAULT 0,
     -- When the counter was last read on this channel.
     read_at timestamptz,
-    -- Set on the whole game when staff are told, and cleared by the next read.
+    -- Set on the whole game when staff are told, which happens at most once a week.
     alerted_at timestamptz,
     PRIMARY KEY (game, owner_id)
 );

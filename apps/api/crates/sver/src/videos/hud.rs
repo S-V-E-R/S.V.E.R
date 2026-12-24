@@ -570,10 +570,12 @@ impl Endgame {
                 let top = top.max(count);
                 self.last = Some((count, now, top, since));
                 self.run += 1;
-                // Twenty reads that fell by 3 or more are a match being played: on 10.7 hours of
-                // footage, never more than 15 minutes apart. Stray digits where the counter isn't
-                // (a match timer, another game's screen) line up for 6 now and then, never for 20.
-                self.counted |= self.run >= 20 && top - count >= 3;
+                // Twenty reads over 90 seconds that fell by 3 or more are a match being played. A
+                // match clock falls too, but its seconds start again every minute, and stray digits
+                // don't line up for that long.
+                self.counted |= self.run >= 20
+                    && top - count >= 3
+                    && now.duration_since(since) >= Duration::from_secs(90);
                 // Joined in the endgame: it has to last a minute and fall, which a painted-on
                 // number doesn't.
                 let falling = now.duration_since(since) >= Duration::from_secs(60) && count < top;
@@ -889,7 +891,8 @@ mod tests {
     fn a_counter_works_while_it_is_seen_counting_down() {
         use std::time::{Duration, Instant};
         let t0 = Instant::now();
-        // Reads every 2 seconds, as segments arrive; what each minute reports.
+        // Reads every 2 seconds, as segments arrive; what each minute reports. The first can't
+        // count: a match has to last 90 seconds.
         let minutes = |reads: &dyn Fn(u64) -> Option<u32>| {
             let mut e = Endgame::default();
             (0..100)
@@ -900,19 +903,30 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let all = |counted| vec![(60.0, counted); 3];
-        assert_eq!(minutes(&|i| Some(100 - i as u32 / 3)), all(true), "a match");
-        assert_eq!(minutes(&|_| None), all(false), "no counter");
-        assert_eq!(minutes(&|_| Some(7)), all(false), "a number painted on");
+        let is = |counted: [bool; 3]| counted.map(|c| (60.0, c)).to_vec();
+        let never = is([false; 3]);
         assert_eq!(
-            minutes(&|i| (i % 20 == 0).then_some(40 - i as u32 / 20)),
-            all(false),
+            minutes(&|i| Some(100 - i as u32 / 3)),
+            is([false, true, true]),
+            "a match"
+        );
+        assert_eq!(minutes(&|_| None), never, "no counter");
+        assert_eq!(minutes(&|_| Some(7)), never, "a number painted on");
+        // Every 20 seconds: one run of 10 reads that falls by 9.
+        assert_eq!(
+            minutes(&|i| (i % 10 == 0).then_some(40 - i as u32 / 10)),
+            never,
             "stray digits"
         );
-        // It counted only in the first minute: the later ones don't inherit it.
         assert_eq!(
-            minutes(&|i| (i < 25).then(|| 100 - i as u32)),
-            [(60.0, true), (60.0, false), (60.0, false)]
+            minutes(&|i| Some(59 - (i as u32 * 2) % 60)),
+            never,
+            "a match clock's seconds"
+        );
+        // It counted only in the second minute: the third doesn't inherit it.
+        assert_eq!(
+            minutes(&|i| (i < 50).then(|| 100 - i as u32)),
+            is([false, true, false])
         );
         // A break in the stream isn't footage.
         let mut e = Endgame::default();

@@ -263,7 +263,7 @@ async fn endgame(
     // ponytail: in this process, like loudness baselines; after a restart one read relearns it.
     reads.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(600));
     let (at, state) = reads
-        .entry(video.to_string())
+        .entry(format!("{video} {}", counter.game))
         .or_insert_with(|| (Instant::now(), Endgame::default()));
     *at = Instant::now();
     let left = state.read(count, counter.endgame);
@@ -274,9 +274,9 @@ async fn endgame(
 /// How long a channel streams a game without its counter being read before it counts as evidence.
 const COUNTER_LOST: f64 = 3.0 * 3600.0;
 /// Keeps how long each channel has streamed a game since its counter was last read on anyone's
-/// stream, and tells staff once when it looks lost to a game update: 3 hours on a channel where it
-/// was read before, or on two channels where it never was (one may just cover it, or play a mode
-/// without it). The next read clears it. Public so tests can call it.
+/// stream, and tells staff when it looks lost to a game update: 3 hours on a channel where it was
+/// read before, or on two channels where it never was (one may just cover it, or play a mode without
+/// it). At most once a week for each game, for as long as it goes unread. Public so tests can call it.
 pub async fn counter_checked(
     app: &App,
     counter: &super::hud::Counter,
@@ -291,13 +291,15 @@ pub async fn counter_checked(
         .execute(&mut *tx)
         .await?;
     if read {
-        sqlx::query("UPDATE game_counters SET seconds=0,alerted_at=NULL WHERE game=$1 AND (seconds>0 OR alerted_at IS NOT NULL)")
-            .bind(counter.game).execute(&mut *tx).await?;
+        sqlx::query("UPDATE game_counters SET seconds=0 WHERE game=$1 AND seconds>0")
+            .bind(counter.game)
+            .execute(&mut *tx)
+            .await?;
     }
     sqlx::query("INSERT INTO game_counters(game,owner_id,seconds,read_at) VALUES($1,$2,CASE WHEN $4 THEN 0 ELSE $3 END,CASE WHEN $4 THEN now() END) ON CONFLICT(game,owner_id) DO UPDATE SET seconds=game_counters.seconds+EXCLUDED.seconds,read_at=coalesce(EXCLUDED.read_at,game_counters.read_at)")
         .bind(counter.game).bind(owner).bind(seconds).bind(read).execute(&mut *tx).await?;
-    let lost = sqlx::query("UPDATE game_counters SET alerted_at=now() WHERE game=$1 AND NOT EXISTS(SELECT 1 FROM game_counters WHERE game=$1 AND alerted_at IS NOT NULL) AND (SELECT count(*)>=2 OR coalesce(bool_or(read_at IS NOT NULL),false) FROM game_counters WHERE game=$1 AND seconds>=$2)")
-        .bind(counter.game).bind(COUNTER_LOST).execute(&mut *tx).await?.rows_affected() > 0;
+    let lost = sqlx::query("UPDATE game_counters SET alerted_at=now() WHERE game=$1 AND NOT EXISTS(SELECT 1 FROM game_counters WHERE game=$1 AND alerted_at>now()-interval '7 days') AND (SELECT coalesce(bool_or(owner_id=$3) AND (count(*)>=2 OR bool_or(read_at IS NOT NULL)),false) FROM game_counters WHERE game=$1 AND seconds>=$2)")
+        .bind(counter.game).bind(COUNTER_LOST).bind(owner).execute(&mut *tx).await?.rows_affected() > 0;
     if lost {
         crate::staff_push::counter_lost(app, &mut tx, counter, owner).await?;
     }
