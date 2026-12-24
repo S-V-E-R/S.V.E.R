@@ -108,9 +108,10 @@ pub async fn forget(db: &mut PgConnection, member: &str) -> sqlx::Result<()> {
     .bind(member)
     .execute(&mut *db)
     .await?;
-    // The account's username, when they had the bot use it as their nickname.
+    // The account's username, if the bot made it their nickname. Turning that off leaves the name
+    // there, so the setting doesn't say; `unnamed` looks.
     sqlx::query("INSERT INTO discord_cleanup(path,nick) SELECT '/guilds/'||h.guild_id||'/members/'||$1,u.username FROM discord_home h,discord_members m
-        JOIN identities i ON i.provider='discord' AND i.subject=m.discord_user JOIN users u ON u.id=i.user_id WHERE m.discord_user=$1 AND m.nickname")
+        JOIN identities i ON i.provider='discord' AND i.subject=m.discord_user JOIN users u ON u.id=i.user_id WHERE m.discord_user=$1")
         .bind(member)
         .execute(&mut *db)
         .await?;

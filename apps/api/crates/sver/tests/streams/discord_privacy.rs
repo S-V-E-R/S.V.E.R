@@ -579,7 +579,7 @@ const INSIDE: &[(&str, &str)] = &[
 
 /// One row about $ME in every table, some of them with $OTHER in them too.
 const SEED: &str = r#"
-INSERT INTO discord_members(discord_user,faction,joined_at,onboarded_at,sver_level,nickname) VALUES('$ME','myria',now(),now(),4,true);
+INSERT INTO discord_members(discord_user,faction,joined_at,onboarded_at,sver_level,nickname) VALUES('$ME','myria',now(),now(),4,false);
 INSERT INTO discord_xp(discord_user,total,rank,messages) VALUES('$ME',5000,1,40);
 INSERT INTO discord_points(discord_user,faction,kind,points) VALUES('$ME','myria','chat',12);
 INSERT INTO discord_achievements(discord_user,key) VALUES('$ME','first_message');
@@ -883,7 +883,7 @@ pub async fn erasure(e: &Env) {
     ] {
         find(&c, &[path]);
     }
-    // The deleted account's username was their nickname there.
+    // The deleted account's username was their nickname there, though they had turned the sync off.
     find(&c, &["PATCH /guilds/900/members/970 ", r#"{"nick":null}"#]);
     // They may still be in the server: Community Member stays, and so does everything of others'.
     none(&c, "roles/252");
