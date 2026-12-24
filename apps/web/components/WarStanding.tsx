@@ -44,7 +44,7 @@ export function FrontLine({ war, faction, signedIn, replay }: { war: War | null;
   const total = board.reduce((n, s) => n + s.territories, 0);
   const ranked = [...board].sort((a, b) => b.territories - a.territories);
   const lead = ranked.length > 1 && ranked[0].territories > ranked[1].territories ? ranked[0] : null;
-  const contested = war ? war.genres.filter(g => contest(g).contested).length : 0;
+  const contested = war ? war.genres.filter(g => contest(g, !!war.season?.finished).contested).length : 0;
   const finished = war?.season?.finished && war.season.winners.length ? war.season : null;
   // Weeks run from the season start; the first may be partial.
   const week = war?.season && war.week ? Math.max(1, Math.ceil((Date.parse(war.week.ends_at) - Date.parse(war.season.starts_at)) / (7 * 86_400_000))) : null;
