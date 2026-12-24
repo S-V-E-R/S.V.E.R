@@ -6,7 +6,7 @@ import { BOARD_EVENT, BOARD_TYPES } from "./crowd";
 import { send } from "./api";
 import { useAuth } from "./auth";
 import { factionColor } from "./brand";
-import { CREATOR_TIERS, PLATFORM_NAMES, SUPPORTER_TIERS, mentions, merge, outsideRole, retryDelay, subBadge } from "./chat-rules";
+import { CREATOR_TIERS, PLATFORM_NAMES, SUPPORTER_TIERS, mentions, merge, newStream, outsideRole, retryDelay, subBadge } from "./chat-rules";
 import { cookieHeader } from "./cookies";
 import { canDelete, chatRules, lostRole, modRole, type ChatRules, type ModRole } from "./mod-rules";
 import { ChatModes, MessageActions } from "./mod-tools";
@@ -22,7 +22,7 @@ import { appOrigin, chatSocketUrl } from "./urls";
 import { GetValorSheet } from "./valor";
 
 /** What a chat read and the socket snapshot carry besides the messages (chat.rs `read`). */
-type Room = { messages?: unknown; pinned?: unknown; followers_only_until?: unknown; subs_only?: unknown };
+type Room = { starts_after?: unknown; messages?: unknown; pinned?: unknown; followers_only_until?: unknown; subs_only?: unknown };
 
 const LOADING = ["40%", "75%", "55%", "90%", "65%", "80%"] as const;
 
@@ -66,6 +66,7 @@ export function Chat({ username, squad, host, onRoomGone, active, onUnread, read
   const [unseen, setUnseen] = useState(0);
   const list = useRef<FlatList<ChatMessage>>(null);
   const away = useRef(false);
+  const start = useRef<number | null>(null);
   const buffer = useRef<ChatMessage[]>([]);
   const unread = useRef({ active, onUnread });
   useEffect(() => { unread.current = { active, onUnread }; });
@@ -85,6 +86,9 @@ export function Chat({ username, squad, host, onRoomGone, active, onUnread, read
 
   const apply = useCallback((data: Room) => {
     buffer.current = [];
+    const at = typeof data.starts_after === "number" ? data.starts_after : 0;
+    if (newStream(start.current, at)) { away.current = false; setUnseen(0); }
+    start.current = at;
     setMessages(Array.isArray(data.messages) ? data.messages.filter(isChatMessage).slice(-100) : []);
     setPinned(isChatMessage(data.pinned) ? data.pinned : null);
     setFollowersOnly(typeof data.followers_only_until === "string" ? data.followers_only_until : null);

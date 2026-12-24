@@ -579,7 +579,7 @@ async fn handle(
             )
             .await
             .map_err(retry)?;
-            let mut messages = crate::chat::history(app, &channel, &hidden, None)
+            let (_, mut messages) = crate::chat::history(app, &channel, &hidden, None)
                 .await
                 .map_err(retry)?;
             let extra = messages.len().saturating_sub(50);

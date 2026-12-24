@@ -159,7 +159,7 @@ export default function ChatStudio() {
         <label className="row"><input name="links" type="checkbox" defaultChecked={s.block_links} /> Block links</label>
         <label className="row"><input name="signatures" type="checkbox" defaultChecked={s.allow_signatures ?? true} /> Show other channels&apos; signature emotes in my chat</label>
         <label className="row"><input name="history" type="checkbox" defaultChecked={s.keep_history ?? false} aria-describedby="history-note" /> Keep chat from past streams</label>
-        <small id="history-note" className="muted">Off: each stream starts with an empty chat. On: chat also shows recent messages from streams in the last 7 days. Your pinned message stays either way.</small>
+        <small id="history-note" className="muted">Off: each stream starts with an empty chat. On: chat also shows recent messages from streams in the last 7 days. Your pinned message stays either way. A change shows in open chats after a reload.</small>
         <label className="field narrow"><span>Who can chat (you, your moderators and VIPs always can)</span><select name="loyalty" defaultValue={s.min_loyalty ?? 0}>
           <option value={0}>Everyone</option><option value={1}>Regular and above (200 Engagement Valor earned here)</option><option value={2}>Devoted and above (1,000)</option><option value={3}>Veteran and above (5,000)</option><option value={4}>Legend only (20,000)</option>
         </select></label>

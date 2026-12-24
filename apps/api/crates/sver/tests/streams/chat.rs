@@ -801,12 +801,16 @@ pub async fn fresh_each_stream(e: &Env, key: &str) {
     let (mut open, _) = tokio_tungstenite::connect_async(request).await.unwrap();
     let before = next_json(&mut open).await;
     assert_eq!(bodies(&before), ["from last time", "from Twitch last time"]);
-    assert!(before["fresh"].is_null());
+    assert_eq!(before["starts_after"], 0);
 
     // A new stream clears it, on pages already open too. The pin stays.
     goes_live("fresh-1").await;
     let fresh = next_of(&mut open, "snapshot").await;
-    assert_eq!(fresh["fresh"], true);
+    // Every later load says the same start, so a page that missed this frame clears too.
+    let start = fresh["starts_after"].as_i64().unwrap();
+    assert!(start > 0);
+    let (_, read) = call(e, "GET", "/api/channels/streamer/chat", None, Value::Null).await;
+    assert_eq!(read["starts_after"], start);
     assert_eq!(fresh["messages"], json!([]));
     assert_eq!(fresh["pinned"]["id"], pinned);
     assert!(fresh["emotes"].is_array());
