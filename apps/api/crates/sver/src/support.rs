@@ -111,7 +111,7 @@ pub(crate) async fn stopped_notice(
     }
     Ok(())
 }
-/// Who can earn: verified, authenticator 2FA, Stripe onboarding (with the tax form) finished, and
+/// Who can earn: verified, authenticator 2FA, Stripe onboarding finished, and
 /// not restricted.
 pub async fn can_earn(db: &mut PgConnection, owner: &str) -> Res<bool> {
     if restricted(db, owner).await? {
