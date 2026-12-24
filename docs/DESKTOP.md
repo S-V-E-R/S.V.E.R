@@ -20,7 +20,7 @@ Later parts add the vertical canvas, instant replay, effects, the audio chain an
 
 - **Public API only.** The app signs in with the device flow and asks for `stream:key` ([DEVELOPER_PLATFORM.md](DEVELOPER_PLATFORM.md) §1). The publish hook doesn't change: SRS treats the app like any other encoder.
 - **The server never decodes video.** Everything that looks at pictures or sound runs on the streamer's PC, and only small events leave it, never frames.
-- **No surveillance.** No process lists, keyboard or mouse monitoring, or screenshots sent anywhere. Anything that reports a signal about the stream is opt-in and says so in the app.
+- **No surveillance.** No process lists, keyboard or mouse monitoring, or screenshots sent anywhere. Anything that reports a signal about the stream is opt-in and says so in the app. Game control ([CROWDSYNC.md](CROWDSYNC.md), "Game control in S.V.E.R Desktop") checks on the PC which window is in front, whether its stop key is pressed and whether the key it is about to press is already down; it only runs while the streamer has it on, and none of it is stored or sent.
 - **Sandboxed.** Every webview runs under Tauri's capability system: no Node or file access from web content, and the sandbox is never turned off. TikTok's app runs most windows with Node enabled and isolation off, and turns the sandbox off for the whole app; SVER doesn't.
 - **Design** follows [DESIGN.md](DESIGN.md) (tokens, fonts, motion).
 
@@ -70,6 +70,7 @@ Small API pieces the app needs, built in the main repo before part 1:
 - **Vertical canvas.** A second 1080 × 1920 branch of the compositor. It records locally, and clips upload as Beacons that lead back to the stream ([BEACONS.md](BEACONS.md)).
 - **Instant replay.** A ring buffer in the engine. The hotkey drops a marker through the markers API and plays the replay as a scene.
 - **Effects.** CrowdSync presses, Skills, Surge levels, raids and hotkeys map to an effect, a sound and a scene or source change, built into the app instead of the OBS bridge. They use the existing capture and release protocol ([CROWDSYNC.md](CROWDSYNC.md)).
+- **Game control.** A board press presses a key in the streamer's single-player game. Built December 24, 2026, not in a released version yet; the rules are in [CROWDSYNC.md](CROWDSYNC.md), "Game control in S.V.E.R Desktop".
 - **Audio chain.** Noise suppression (RNNoise or DeepFilterNet), echo cancellation (WebRTC APM), an echo check that plays a test sound, presets stored as data files, and loudness meters (LUFS).
 - **SRT** as an output for bad networks.
 

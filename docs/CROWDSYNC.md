@@ -242,6 +242,24 @@ From a review against MixPlay: the server side holds up, but a developer can't s
 - **Take it down:** Studio → Board → Test and publish takes the published board off the channel and keeps the draft. A pause stays on until someone resumes it, because it also holds Skills; Studio keeps the Resume button. While a game has set the board, "Take it back" is the way instead.
 - **`/crowdsync`** now opens with what a board is and how to use one when watching, streaming or making a game, and shows the starter board. The catalog and its search appear once something is listed.
 
+## Game control in S.V.E.R Desktop
+
+Joe's decision, December 24, 2026: keyboard only, for single-player games, with online games refused. **Built in S.V.E.R Desktop; not in a released version yet.** The server and the board didn't change: this uses the "Game confirms" presses every bridge gets. A game built with the SDKs doesn't need it.
+
+A streamer gives a board button a key, and a viewer's press presses that key in the streamer's game.
+
+- **Setting it up** (Desktop → Settings → Game control): give each button a key, choose the running game, tick that it is single-player, turn it on. A Test button presses the key five seconds later, by the same path as a viewer's press. Only "Game confirms" buttons can have a key, because only those can be refunded. The key choices stay on that PC.
+- **Keys:** letters, digits, Space and the arrows. Never Enter, Escape, Tab, F-keys, Alt, Ctrl, Shift or the Windows key, and nothing a viewer types is ever sent. A key is tapped, or held for half a second or one second at most. A letter or digit in one of the app's own hotkeys is refused.
+- **Only the chosen game:** its window must be the one in front, checked before every key. Losing focus lets go of held keys at once. A key the streamer is holding is left alone, and nothing is pressed while Alt or the Windows key is down.
+- **The crowd's limits:** each key has a wait shared by all viewers (half a second to 30 seconds), and all keys together stop at 8 a second. Presses are never queued.
+- **Refunds:** a press whose key went out is captured. One that was refused (game not in front, too soon, button renamed) is released, so the viewer isn't charged. A key the game ignored still counts as sent. With game control off, nothing answers, and S.V.E.R releases the press after its usual 60 seconds.
+- **Off switches:** a stop key (Ctrl+F12 unless changed), the button in Settings and on the Session card, the tray menu, "Panic: pause", signing out and closing the app. It also turns itself off when the game closes. It is off whenever the app starts, and resuming a paused board doesn't turn it back on. It can't be turned on without a stop key.
+- **Refused:** a list of online games, any game with anti-cheat the app can detect (checked again every 15 seconds), every game while Riot Vanguard is running, games running as administrator, and programs that aren't games (browsers, chat apps, terminals, launchers).
+
+Known limits: the app can't tell a game's own chat box, store or overlay from playing, so the setup text says to press the stop key first. It can't recognise every online game; the single-player tick is the streamer's word. If the app is killed in the middle of a hold, that key can stay down until it is pressed again. Viewers don't yet see on the board whether game control is on. Virtual controllers aren't built: Windows has no way to make one without installing a driver.
+
+Done when: a viewer's press presses the chosen key in the chosen game and nowhere else; every refusal releases the press; each off switch stops it and lets go of held keys; online games, anti-cheat and administrator games are refused; it is off after a restart.
+
 ## Not in this module
 
 - Quests, achievements, XP and levels (Progression, Phase 2).
