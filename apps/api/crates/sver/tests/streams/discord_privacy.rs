@@ -12,6 +12,12 @@ struct Fake {
     calls: Vec<String>,
     /// Discord answers 500 to every DELETE and PATCH.
     down: bool,
+    /// Discord won't take the restricted role off.
+    stuck: bool,
+    /// Discord refuses posts in the mod log.
+    silent: bool,
+    /// 961 opened their DMs.
+    open: bool,
 }
 type Shared = Arc<Mutex<Fake>>;
 
@@ -30,9 +36,15 @@ async fn fake(
         ("DELETE" | "PATCH", _) if s.down => {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
         }
+        ("DELETE", ["guilds", _, "members", _, "roles", "51"]) if s.stuck => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+        }
+        ("POST", ["channels", "10", "messages"]) if s.silent => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+        }
         ("POST", ["users", "@me", "channels"]) => {
             let to: Value = serde_json::from_str(&body).unwrap();
-            if to["recipient_id"] == "961" {
+            if to["recipient_id"] == "961" && !s.open {
                 return (StatusCode::FORBIDDEN, Json(json!({"code": 50007})));
             }
             json!({"id": format!("dm-{}", to["recipient_id"].as_str().unwrap())})
@@ -236,6 +248,79 @@ pub async fn newcomers(e: &Env) {
     find(&c, &["DELETE /channels/30/messages/8005"]);
     untouched(e, &c, &fresh).await;
 
+    // Doing what the note says works, however soon and however often: with their DMs on, the same
+    // picture brings the steps, and once they have the role it stays up. None of it is a strike, not
+    // for repeating the caption nor for its capitals.
+    e.sql(r#"UPDATE discord_home SET settings=settings||'{"dupes_count": 3, "dupes_seconds": 600, "caps_percent": 70, "caps_length": 8}'"#)
+        .await;
+    let post = async |id: &str, user: &str, roles: Value, content: &str| {
+        dispatch(
+            &e.app,
+            "MESSAGE_CREATE",
+            picture(id, user, roles, LONG_AGO, content),
+        )
+        .await;
+        taken(&state)
+    };
+    let c = post("8011", "961", json!([]), "MY NEW SETUP").await;
+    find(&c, &["DELETE /channels/30/messages/8011"]);
+    none(&c, "POST /channels/30/messages");
+    state.lock().unwrap().open = true;
+    let c = post("8012", "961", json!([]), "MY NEW SETUP").await;
+    find(&c, &["DELETE /channels/30/messages/8012"]);
+    find(&c, &["POST /channels/dm-961/messages", "onb:rules"]);
+    let c = post("8013", "961", json!([]), "MY NEW SETUP").await;
+    find(&c, &["DELETE /channels/30/messages/8013"]);
+    none(&c, "dm-961");
+    let c = post("8014", "961", json!(["252"]), "MY NEW SETUP").await;
+    none(&c, "DELETE");
+    untouched(e, &c, "961").await;
+    for id in ["8021", "8022", "8023"] {
+        let c = post(id, "964", json!([]), "my dog").await;
+        find(&c, &[&format!("DELETE /channels/30/messages/{id}")]);
+        untouched(e, &c, "964").await;
+    }
+    let c = post("8024", "964", json!(["252"]), "my dog").await;
+    none(&c, "DELETE");
+    untouched(e, &c, "964").await;
+    // Only those are left out: the same post over and over still counts for a member.
+    post("8025", "964", json!(["252"]), "my dog").await;
+    let c = post("8026", "964", json!(["252"]), "my dog").await;
+    find(&c, &["Duplicate messages", "**Strikes:** 1"]);
+
+    // Done with the steps but without the role: waiting won't help, so the DM doesn't say it will.
+    e.sql("INSERT INTO discord_members(discord_user,onboarded_at) VALUES('967',now())")
+        .await;
+    let c = post("8027", "967", json!([]), "").await;
+    let told = find(
+        &c,
+        &["dm-967", "need the Community Member role", "Reply here"],
+    );
+    assert!(!told.contains("again later"), "{told}");
+    // Without tickets a reply goes nowhere, so it isn't offered.
+    e.sql("UPDATE discord_home SET settings=settings-'tickets'")
+        .await;
+    e.sql("INSERT INTO discord_members(discord_user,onboarded_at) VALUES('968',now())")
+        .await;
+    let c = post("8028", "968", json!([]), "").await;
+    let told = find(&c, &["dm-968", "A moderator can help"]);
+    assert!(!told.contains("Reply here"), "{told}");
+
+    // Held until staff decide: no welcome steps to walk in by.
+    e.sql("INSERT INTO discord_members(discord_user,restricted_at) VALUES('965',now())")
+        .await;
+    let c = post("8029", "965", json!([]), "").await;
+    let told = find(&c, &["dm-965", "still reviewing your access"]);
+    assert!(!told.contains("onb:"), "{told}");
+    assert_eq!(
+        count(
+            e,
+            "SELECT count(*) FROM discord_members WHERE discord_user='965' AND onboarding IS NULL"
+        )
+        .await,
+        1
+    );
+
     // The other checks are as strict with newcomers as with anyone: a banned word is still a strike.
     dispatch(
         &e.app,
@@ -306,6 +391,103 @@ pub async fn restrictions(e: &Env) {
         )
         .await,
         0
+    );
+
+    // The bot's application, which the answers to a command or button go through.
+    e.sql("INSERT INTO discord_gateway(application_id) VALUES('app') ON CONFLICT(singleton) DO UPDATE SET application_id='app'")
+        .await;
+    // Lifting it twice, or for someone who never was: said so, and nothing else happens. 963 has no
+    // role yet, so a lift would have welcomed them.
+    let lift = |user: &str| json!({"name": "mod", "options": [{"type": 1, "name": "unrestrict", "options": [{"name": "user", "value": user}]}]});
+    for (id, user) in [("a3", "962"), ("a4", "963")] {
+        interaction(&e.app, moderator(id, 2, lift(user))).await;
+        let c = taken(&state);
+        find(&c, &["@original", &format!("<@{user}> isn't restricted.")]);
+        none(&c, "DELETE");
+        none(&c, "/channels/");
+    }
+
+    // Discord won't take the role off: staff are told, and everything stays for another try.
+    let open =
+        "SELECT count(*) FROM discord_escalations WHERE user_id='962' AND resolved_at IS NULL";
+    let press = |id: String| json!({"custom_id": id, "component_type": 2});
+    dispatch(&e.app, "MESSAGE_CREATE", nsfw("8009")).await;
+    let escalation = count(e, "SELECT max(id) FROM discord_escalations").await;
+    taken(&state);
+    state.lock().unwrap().stuck = true;
+    // A private answer: the command's own, or a new message beside the post, whose buttons stay.
+    let beside = "POST /webhooks/";
+    for (id, kind, data, answer) in [
+        ("a5", 2, lift("962"), "@original"),
+        ("a6", 3, press("mod:new:approve:962".into()), beside),
+        (
+            "a7",
+            3,
+            press(format!("mod:esc:dismiss:{escalation}")),
+            beside,
+        ),
+    ] {
+        interaction(&e.app, moderator(id, kind, data)).await;
+        let c = taken(&state);
+        find(&c, &[answer, "still restricted", r#""flags":64"#]);
+        none(&c, "/channels/");
+        assert_eq!(
+            (count(e, restricted).await, count(e, open).await),
+            (1, 1),
+            "{id}"
+        );
+    }
+    // Approved: the mute is done and isn't offered again, only the restriction is.
+    let approve = press(format!("mod:esc:approve:{escalation}"));
+    interaction(&e.app, moderator("a8", 3, approve)).await;
+    let c = taken(&state);
+    find(
+        &c,
+        &[
+            "PATCH /guilds/900/members/962",
+            "communication_disabled_until",
+        ],
+    );
+    find(
+        &c,
+        &[
+            "@original",
+            "**mute** approved",
+            "still restricted",
+            "mod:new:approve:962",
+        ],
+    );
+    assert_eq!((count(e, restricted).await, count(e, open).await), (1, 0));
+    state.lock().unwrap().stuck = false;
+    interaction(
+        &e.app,
+        moderator("a9", 3, press("mod:new:approve:962".into())),
+    )
+    .await;
+    find(&taken(&state), &["DELETE /guilds/900/members/962/roles/51"]);
+    assert_eq!(count(e, restricted).await, 0);
+
+    // The proposal's post never reached the mod log: the next hit asks with buttons of its own, and
+    // the 30-minute reminder posts the proposal again.
+    state.lock().unwrap().silent = true;
+    dispatch(&e.app, "MESSAGE_CREATE", nsfw("8010")).await;
+    state.lock().unwrap().silent = false;
+    taken(&state);
+    dispatch(&e.app, "MESSAGE_CREATE", nsfw("8011")).await;
+    find(
+        &taken(&state),
+        &["Restricted by automod", "mod:new:approve:962"],
+    );
+    e.sql("UPDATE discord_escalations SET created_at=now()-interval '31 minutes' WHERE resolved_at IS NULL").await;
+    tick(&e.app).await.unwrap();
+    let c = taken(&state);
+    find(&c, &["Escalation: approval needed", "mod:esc:approve:"]);
+    find(
+        &c,
+        &[
+            "waited 30 minutes",
+            "https://discord.com/channels/900/10/sent-10",
+        ],
     );
 }
 

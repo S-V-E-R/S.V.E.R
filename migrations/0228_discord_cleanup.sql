@@ -19,3 +19,6 @@ CREATE TABLE discord_cleanup (
     CHECK (nick IS NULL OR ticket_id IS NULL)
 );
 CREATE INDEX discord_cleanup_due ON discord_cleanup(available_at);
+
+-- A newcomer's file that was only removed: posting it again never counts as a duplicate.
+ALTER TABLE discord_messages ADD COLUMN newcomer_file boolean NOT NULL DEFAULT false;

@@ -14,7 +14,9 @@ pub mod tools;
 
 use super::{
     commands::{ANSWERED, Interaction, MANAGE_GUILD, finish, private, respond},
-    dm, factions, home, levels, quests, role, send,
+    dm, factions, home, levels,
+    moderation::restricted,
+    quests, role, send,
     streamers::{answer, later, platform_name},
     sync,
 };
@@ -105,12 +107,14 @@ pub(super) fn name_of(i: &Interaction) -> String {
 // ---- Welcome and onboarding ----
 
 const STEPS: usize = 5;
+// Each step sets an empty `content`: one message moves through them, and a line shown on the last
+// step would stay.
 fn step_embed(n: usize, title: &str, description: String, color: u32) -> Value {
     json!({"title": title, "description": description, "color": color,
         "footer": {"text": format!("S.V.E.R bot • Step {n} of {STEPS}")}})
 }
 fn rules() -> Value {
-    json!({"embeds": [step_embed(1, "Welcome to S.V.E.R!", "Before you get the whole server, please read and accept the community rules:\n\n\
+    json!({"content": "", "embeds": [step_embed(1, "Welcome to S.V.E.R!", "Before you get the whole server, please read and accept the community rules:\n\n\
         1. **Be respectful.** No harassment, hate speech or personal attacks.\n\
         2. **No spam.** Keep channels on topic and self-promotion in its channels.\n\
         3. **Follow Discord's Terms of Service.**\n\
@@ -120,7 +124,7 @@ fn rules() -> Value {
 }
 fn faction_step() -> Value {
     let pick = |f: &str, style: u8| json!({"type": 2, "style": style, "label": factions::title(f), "emoji": {"name": levels::emoji(Some(f))}, "custom_id": format!("onb:faction:{f}")});
-    json!({"embeds": [step_embed(2, "Choose your faction", format!(
+    json!({"content": "", "embeds": [step_embed(2, "Choose your faction", format!(
         "Three factions fight a seasonal war on S.V.E.R. Yours sets your rank names, your team and the territory you fight for.\n\n\
         {} **Myria**: bold, fiery, always on the attack\n{} **Aetheron**: disciplined guardians, calculated and steady\n{} **Glint**: creative, unconventional, brilliant",
         levels::emoji(Some("myria")), levels::emoji(Some("aetheron")), levels::emoji(Some("glint"))), 0x58_65f2)],
@@ -131,7 +135,7 @@ fn platforms_step(faction: Option<&str>) -> Value {
         .iter()
         .map(|p| json!({"label": platform_name(p), "value": p}))
         .collect();
-    json!({"embeds": [step_embed(3, "Where do you stream?", "Pick every platform you stream on, so we can connect you with the right people.".into(), levels::color(faction))],
+    json!({"content": "", "embeds": [step_embed(3, "Where do you stream?", "Pick every platform you stream on, so we can connect you with the right people.".into(), levels::color(faction))],
         "components": [
             {"type": 1, "components": [{"type": 3, "custom_id": "onb:platforms", "placeholder": "Your platforms", "min_values": 1, "max_values": 3, "options": options}]},
             row(vec![button("I don't stream", 2, "onb:platforms:none".into())])]})
@@ -154,12 +158,12 @@ async fn link_step(app: &App, user: &str, faction: Option<&str>) -> Res<Value> {
     };
     buttons.push(button("Continue", 1, "onb:link".into()));
     Ok(
-        json!({"embeds": [step_embed(4, "Your S.V.E.R account", description, levels::color(faction))],
+        json!({"content": "", "embeds": [step_embed(4, "Your S.V.E.R account", description, levels::color(faction))],
         "components": [row(buttons)]}),
     )
 }
 fn birthday_step() -> Value {
-    json!({"embeds": [step_embed(5, "🎂 When's your birthday?", "Set it for a shout-out and **2× XP** on your day, in your own time zone.\n\nYou can always set it later with `/birthday set` or on the role-select panel.".into(), 0xff_69b4)],
+    json!({"content": "", "embeds": [step_embed(5, "🎂 When's your birthday?", "Set it for a shout-out and **2× XP** on your day, in your own time zone.\n\nYou can always set it later with `/birthday set` or on the role-select panel.".into(), 0xff_69b4)],
         "components": [row(vec![button("Set my birthday", 1, "bday:open:onb".into()), button("Skip", 2, "onb:skip".into())])]})
 }
 
@@ -228,9 +232,9 @@ pub(crate) async fn welcome(app: &App, user: &Value) -> Res<()> {
 }
 
 /// The onboarding step a member is on, to send them again: from the start for one who never had it.
-/// None when they finished it, or when staff turned the DM steps off.
+/// None when they finished it, while staff are still deciding about them, or when the DM steps are off.
 pub(crate) async fn resume(app: &App, user: &str) -> Res<Option<Value>> {
-    if !home::on(&home::settings(app).await, "welcome_dm") {
+    if !home::on(&home::settings(app).await, "welcome_dm") || restricted(app, user).await? {
         return Ok(None);
     }
     let (step, faction): (Option<String>, Option<String>) = sqlx::query_as("INSERT INTO discord_members(discord_user,onboarding) VALUES($1,'rules')
@@ -313,12 +317,18 @@ pub async fn left(app: &App, d: &Value) -> Res<()> {
 }
 
 /// Moves onboarding from one step to the next (None: done); false when the member isn't on `from`
-/// (a button pressed twice, or an old message).
+/// (a button pressed twice, or an old message) or is restricted until staff decide.
 async fn advance(app: &App, user: &str, from: &str, to: Option<&str>) -> Res<bool> {
-    Ok(sqlx::query("UPDATE discord_members SET onboarding=$3,onboarded_at=CASE WHEN $3::text IS NULL THEN now() ELSE onboarded_at END WHERE discord_user=$1 AND onboarding=$2")
+    Ok(sqlx::query("UPDATE discord_members SET onboarding=$3,onboarded_at=CASE WHEN $3::text IS NULL THEN now() ELSE onboarded_at END WHERE discord_user=$1 AND onboarding=$2 AND restricted_at IS NULL")
         .bind(user).bind(from).bind(to).execute(&app.db).await?.rows_affected() == 1)
 }
 async fn stale(app: &App, user: &str) -> Res<Value> {
+    // Only the text changes: the step and its buttons stay, for when they're let in.
+    if restricted(app, user).await? {
+        return Ok(update(
+            json!({"content": "A moderator is still reviewing your access. You can go on with this step once they've let you in."}),
+        ));
+    }
     // On no step and never finished: their data was deleted while they were in the middle of it, so
     // the steps start over (`resume`).
     let lost: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM discord_members WHERE discord_user=$1 AND (onboarding IS NOT NULL OR onboarded_at IS NOT NULL))")

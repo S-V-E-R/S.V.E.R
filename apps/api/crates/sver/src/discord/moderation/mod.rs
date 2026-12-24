@@ -10,6 +10,7 @@
 mod actions;
 mod automod;
 mod tickets;
+pub(super) use actions::restricted;
 
 use super::{
     api, bot_token, call,

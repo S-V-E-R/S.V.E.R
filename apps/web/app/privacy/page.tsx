@@ -62,7 +62,7 @@ export default function PrivacyPage() {
       <ul>
         <li><strong>Activity:</strong> when you joined, your XP, rank, faction, points, quests and achievements, and totals such as messages sent and minutes in voice. While you&apos;re in a voice channel, which one.</li>
         <li><strong>What you give it:</strong> your birthday and time zone, streamer profile, linked channels, schedule, World of Warcraft character and runs, reminders and mentoring, and your part in events, polls, giveaways and collabs.</li>
-        <li><strong>Messages:</strong> a copy of each message for 1 day, or for 30 days if it&apos;s deleted, so staff can act on abuse. Signs of spam or abuse, and which messages were support questions, are kept 30 days.</li>
+        <li><strong>Messages:</strong> a copy of each message for 1 day, or for 30 days if it&apos;s deleted, so staff can act on abuse. If you edit or delete it, or the bot removes it, its text also goes in the staff log below. Signs of spam or abuse, and which messages were support questions, are kept 30 days.</li>
         <li><strong>Tickets:</strong> the messages for 30 days after the ticket closes. A record of the ticket and a transcript in a private staff channel stay after that.</li>
         <li><strong>Moderation records:</strong> warnings, mutes, kicks, bans, open restrictions and staff notes, with no set end date.</li>
         <li><strong>Staff log:</strong> a private channel only staff can see. With your user ID, the bot posts the text of messages you edit or delete and of posts it removes, when you join or leave, when a ticket opens or closes, and moderation actions and alerts. These posts have no set end date.</li>
@@ -74,7 +74,7 @@ export default function PrivacyPage() {
         <li>Events, polls and giveaways you started, for the people in them, without your ID.</li>
         <li>What you did as staff, and that you added the bot to a server another channel uses.</li>
       </ul>
-      <p>Other messages in the server&apos;s channels, yours and the bot&apos;s, are on Discord and stay there. You can delete your own; the staff log keeps the text of one you delete.</p>
+      <p>Other posts in the server&apos;s channels stay on Discord, including the bot&apos;s posts that name you, such as welcomes, rank-ups, achievements and birthdays. You can delete your own; the staff log keeps the text of one you delete.</p>
       <p>Not linked, or no S.V.E.R account? Email <a href="mailto:privacy@sver.tv">privacy@sver.tv</a> with your Discord user ID and we&apos;ll delete the same things once you&apos;ve shown the account is yours.</p>
     </> },
     { title: "Your choices and requests", content: <>
