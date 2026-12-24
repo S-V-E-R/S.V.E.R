@@ -31,8 +31,10 @@ pub struct Tuning {
     pub moment_max_seconds: i64,
     /// A turn without a game moment lasts at least this long before a moment may end it.
     pub quiet_seconds: i64,
-    /// Moment switches in a row before a fair turn is owed.
+    /// A fair turn is owed after this many moment switches in a row, or once they add up to this
+    /// long: without the time limit, a few busy streams could double everyone else's wait.
     pub moments_in_a_row: i64,
+    pub moments_run_seconds: i64,
     /// A stream gets a moment only this long after it was last on the lane, and while its moments
     /// there in the past hour add up to less than this.
     pub moment_rest_seconds: i64,
@@ -53,6 +55,9 @@ pub struct Tuning {
     pub win_score: f64,
     /// A game signal on for longer than this is no longer a moment until it has gone off.
     pub game_max_seconds: i64,
+    /// Smallest share of every quarter of the picture that must change within a segment for its
+    /// game moment to count (`probe::moving`), so a still picture of a win isn't one.
+    pub moving_share: f64,
     /// Fewest viewers pressing board controls or voting in polls that counts.
     pub min_crowd: f64,
     /// The streamer's flag adds this, only alongside another signal at least `flag_elevated`.
@@ -80,6 +85,7 @@ impl Default for Tuning {
             moment_max_seconds: 720,
             quiet_seconds: 120,
             moments_in_a_row: 3,
+            moments_run_seconds: 240,
             moment_rest_seconds: 300,
             moment_hour_seconds: 600,
             cooldown_seconds: 1800,
@@ -92,6 +98,7 @@ impl Default for Tuning {
             raid_score: 10.0,
             win_score: 6.0,
             game_max_seconds: 600,
+            moving_share: 0.03,
             min_crowd: 3.0,
             flag_bonus: 1.0,
             flag_elevated: 1.5,
@@ -204,8 +211,9 @@ pub struct Candidate {
     /// When it was last featured on this lane (still running counts as now). For a merged
     /// co-stream, the longest wait among its members. Orders fair turns.
     pub last_featured: Option<DateTime<Utc>>,
-    /// Its most recent feature on this lane, for the cooldown and the rest between moments. For a merged co-stream, any member's
-    /// latest, so a squad can't take repeated turns through a member who hasn't been featured.
+    /// Its most recent feature on this lane, for the cooldown and the rest between moments. For a
+    /// merged co-stream, any member's latest, so a squad can't take repeated turns through a member
+    /// who hasn't been featured.
     pub recent: Option<DateTime<Utc>>,
 }
 impl Candidate {
@@ -220,8 +228,11 @@ pub struct LaneState {
     pub since: Option<DateTime<Utc>>,
     /// The current turn is a moment switch to a game moment, so it ends when that moment does.
     pub game_turn: bool,
-    /// Moment switches since the last fair turn.
+    /// Moment switches since the last fair turn, and seconds since the first of them.
     pub moments: i64,
+    pub moments_seconds: i64,
+    /// The current stream had the lane to itself during this turn.
+    pub alone: bool,
     pub forced: Option<String>,
 }
 
@@ -320,13 +331,16 @@ pub fn decide(lane: &LaneState, cands: &[Candidate], now: DateTime<Utc>, t: &Tun
     if cands.len() == 1 || held < Duration::seconds(t.hold_seconds) {
         return Decision::Hold;
     }
-    // Stay through a final circle or a clutch: nothing pulls the lane away before it ends.
-    if current.in_game && held < Duration::seconds(t.moment_max_seconds) {
+    // Stay through a final circle or a clutch: nothing pulls the lane away before it ends. A
+    // stream that was alone here may be hours into its turn when another goes live, so only the
+    // signal's own limit (`game_max_seconds`) applies to it.
+    if current.in_game && (lane.alone || held < Duration::seconds(t.moment_max_seconds)) {
         return Decision::Hold;
     }
-    // The game moment the lane came for is over.
-    let over = lane.game_turn;
-    if lane.moments < t.moments_in_a_row && (over || held >= Duration::seconds(t.quiet_seconds)) {
+    // The game moment the lane came for is over, or has had all the time it gets.
+    let over = lane.game_turn || current.in_game;
+    let owed = lane.moments >= t.moments_in_a_row || lane.moments_seconds >= t.moments_run_seconds;
+    if !owed && (over || held >= Duration::seconds(t.quiet_seconds)) {
         let rested = |c: &&Candidate| {
             c.moment_seconds < t.moment_hour_seconds
                 && c.recent
@@ -336,7 +350,10 @@ pub fn decide(lane: &LaneState, cands: &[Candidate], now: DateTime<Utc>, t: &Tun
             .iter()
             .filter(|c| !c.has(&current.broadcast) && c.moment.is_some())
             .filter(rested)
-            .filter(|c| c.score >= t.moment_ratio && c.score >= current.score * t.beat_factor)
+            // Only a turn still running has to be clearly beaten.
+            .filter(|c| {
+                c.score >= t.moment_ratio && (over || c.score >= current.score * t.beat_factor)
+            })
             // Game moments all score the same: the stream that has waited longest goes first.
             .max_by(|a, b| {
                 a.score.total_cmp(&b.score).then_with(|| {
@@ -618,15 +635,27 @@ type LaneRow = (
     Option<DateTime<Utc>>,
     bool,
     i64,
+    i64,
+    bool,
 );
+/// SQL: lane `l`'s current turn came for a game moment, so it ends when that does. Its reason is
+/// then one the detector read (as `Signals::score` words it): a chat burst or a raid right after a
+/// match is an ordinary turn.
+macro_rules! game_turn {
+    () => {
+        "EXISTS(SELECT 1 FROM magnet_features f JOIN game_moments g ON g.broadcast_id=f.broadcast_id AND g.at>f.started_at-interval '2 minutes' WHERE f.lane=l.id AND f.ended_at IS NULL AND f.kind='moment'
+            AND f.reason=CASE g.title WHEN 'Victory' THEN 'Just won the match' WHEN 'Round win' THEN 'Just won a round' ELSE g.title END)"
+    };
+}
 /// One lane's tick. Public so tests can drive the engine without waiting for the timer.
 pub async fn tick_lane(app: &App, lane: &str) -> Res<()> {
     let t = &app.config.magnet;
     let mut tx = app.db.begin().await?;
-    let row: Option<LaneRow> = sqlx::query_as("SELECT enabled,current_broadcast,current_since,forced_broadcast,pending_broadcast,pending_kind,pending_reason,switch_at,
-          current_kind IS NOT DISTINCT FROM 'moment' AND EXISTS(SELECT 1 FROM magnet_features f JOIN game_moments g ON g.broadcast_id=f.broadcast_id AND g.at>f.started_at-interval '90 seconds' WHERE f.lane=l.id AND f.ended_at IS NULL),
-          (SELECT count(DISTINCT f.started_at) FROM magnet_features f WHERE f.lane=l.id AND f.kind='moment' AND f.started_at>coalesce((SELECT max(p.started_at) FROM magnet_features p WHERE p.lane=l.id AND p.kind IN ('fair','only','fallback')),'-infinity'))
-         FROM magnet_lanes l WHERE id=$1 FOR UPDATE SKIP LOCKED")
+    let row: Option<LaneRow> = sqlx::query_as(concat!("SELECT enabled,current_broadcast,current_since,forced_broadcast,pending_broadcast,pending_kind,pending_reason,switch_at,
+          ",game_turn!(),",
+          r.moments,r.seconds,current_kind IS NOT DISTINCT FROM 'only'
+         FROM magnet_lanes l CROSS JOIN LATERAL (SELECT count(DISTINCT f.started_at) AS moments,coalesce(extract(epoch FROM now()-min(f.started_at)),0)::bigint AS seconds FROM magnet_features f WHERE f.lane=l.id AND f.kind='moment' AND f.started_at>coalesce((SELECT max(p.started_at) FROM magnet_features p WHERE p.lane=l.id AND p.kind IN ('fair','only','fallback')),'-infinity')) r
+         WHERE l.id=$1 FOR UPDATE OF l SKIP LOCKED"))
         .bind(lane)
         .fetch_optional(&mut *tx)
         .await?;
@@ -641,6 +670,8 @@ pub async fn tick_lane(app: &App, lane: &str) -> Res<()> {
         switch_at,
         game_turn,
         moments,
+        moments_seconds,
+        alone,
     )) = row
     else {
         return Ok(());
@@ -716,6 +747,8 @@ pub async fn tick_lane(app: &App, lane: &str) -> Res<()> {
         since,
         game_turn,
         moments,
+        moments_seconds,
+        alone,
         forced,
     };
     let decision = decide(&state, &cands, now, t);
@@ -728,6 +761,27 @@ pub async fn tick_lane(app: &App, lane: &str) -> Res<()> {
     let mut switched = true;
     match &decision {
         Decision::Hold => {
+            // The turn no longer has an end to show (`moves_on_by`), whatever it began as.
+            let held = if state
+                .forced
+                .as_deref()
+                .is_some_and(|id| cands.iter().any(|c| c.has(id)))
+            {
+                Some("forced")
+            } else if cands.len() == 1 {
+                Some("only")
+            } else {
+                None
+            };
+            if let Some(held) = held {
+                sqlx::query(
+                    "UPDATE magnet_lanes SET current_kind=$2 WHERE id=$1 AND current_kind<>$2",
+                )
+                .bind(lane)
+                .bind(held)
+                .execute(&mut *tx)
+                .await?;
+            }
             tx.commit().await?;
             follow(app, lane, false).await;
             return Ok(());
@@ -879,6 +933,7 @@ type LaneView = (
     Option<String>,
     Option<String>,
     Option<DateTime<Utc>>,
+    bool,
 );
 /// GET /api/magnet/{lane}: the featured stream, any countdown, and for a viewer who can't watch
 /// the featured channel (banned, timed out or blocked), a holding card instead.
@@ -890,8 +945,8 @@ async fn lane(
     let now = Utc::now();
     let mut db = app.db.acquire().await?;
     let name = lane_name(&mut db, &lane).await?.ok_or_else(Fail::missing)?;
-    let (enabled, current, kind, reason, since, pending, pending_reason, switch_at): LaneView = sqlx::query_as(
-        "SELECT enabled,current_broadcast,current_kind,current_reason,current_since,pending_broadcast,pending_reason,switch_at FROM magnet_lanes WHERE id=$1")
+    let (enabled, current, kind, reason, since, pending, pending_reason, switch_at, game_turn): LaneView = sqlx::query_as(concat!(
+        "SELECT enabled,current_broadcast,current_kind,current_reason,current_since,pending_broadcast,pending_reason,switch_at,",game_turn!()," FROM magnet_lanes l WHERE id=$1"))
         .bind(&lane).fetch_one(&mut *db).await?;
     let streams = discovery::live_streams(&mut db).await?;
     let find = |id: &Option<String>| {
@@ -960,11 +1015,13 @@ async fn lane(
                 .bind(&owners).bind(&v.id).bind(squad_id.as_deref()).fetch_one(&mut *db).await?,
             None => false,
         };
-        // Unknown for the only stream live, a staff pick, and a turn running on (through a game
-        // moment, or with nowhere to go): the page then gives no time rather than a wrong one.
+        // No time for the only stream live, a staff pick, a turn that ends when its game moment
+        // does, or a turn running on through one: the page then says so rather than a wrong time.
+        let stays = matches!(kind.as_deref(), Some("only" | "forced"));
+        let until_moment_ends = game_turn && !stays;
         let moves_on_by = since
             .map(|at| at + Duration::seconds(app.config.magnet.max_seconds))
-            .filter(|at| *at > now && !matches!(kind.as_deref(), Some("only" | "forced")));
+            .filter(|at| *at > now && !stays && !game_turn);
         // Charity streams say so in MAGNet's reason (Shine); it never changes scoring.
         let reason = match (&s.charity, reason.clone()) {
             (Some(_), Some(r)) => Some(format!("{r} · Charity stream")),
@@ -972,7 +1029,7 @@ async fn lane(
             (None, r) => r,
         };
         featured = json!({"stream":card,"kind":kind,"reason":reason,"since":since,
-            "moves_on_by":moves_on_by,"holding":holding,"squad":squad});
+            "moves_on_by":moves_on_by,"until_moment_ends":until_moment_ends,"holding":holding,"squad":squad});
     }
     let next = find(&pending).filter(visible).map(|s| {
         json!({"stream":discovery::card(&app, s, now),"reason":pending_reason,"switch_at":switch_at})
@@ -1526,9 +1583,32 @@ mod tests {
             switched(&decide(&over, &quiet, now, &t)),
             Some(("d", "fair"))
         );
+        // The finished stream's own chat going off doesn't stand in the way of either, and at the
+        // 12 minutes neither does its circle.
+        let lively = [c("a", 4.5, Some(0), now), g("x", Some(20), now)];
+        assert_eq!(
+            switched(&decide(&over, &lively, now, &t)),
+            Some(("x", "moment"))
+        );
+        let both = [g("a", Some(0), now), g("x", Some(20), now)];
+        assert_eq!(
+            switched(&decide(&turn, &both, now, &t)),
+            Some(("x", "moment"))
+        );
         // Not before 45 seconds, so a glimpse is never all a stream gets.
         over.since = Some(now - Duration::seconds(40));
         assert_eq!(decide(&over, &next, now, &t), Decision::Hold);
+        // Live alone for an hour, then a second stream starts during its final circle: the lane
+        // stays to the end, then moves on.
+        let mut alone = lane("a", 3600, now);
+        alone.alone = true;
+        let joined = [g("a", Some(0), now), c("new", 0.0, None, now)];
+        assert_eq!(decide(&alone, &joined, now, &t), Decision::Hold);
+        let ended = [c("a", 0.0, Some(0), now), c("new", 0.0, None, now)];
+        assert_eq!(
+            switched(&decide(&alone, &ended, now, &t)),
+            Some(("new", "fair"))
+        );
     }
 
     #[test]
@@ -1560,8 +1640,16 @@ mod tests {
             switched(&decide(&over, &rested(&g("just", Some(4), now)), now, &t)),
             Some(("d", "fair"))
         );
-        // After three moments in a row a fair turn comes first, whatever else is on.
-        over.moments = 3;
+        // After three moments in a row, or four minutes of them, a fair turn comes first, whatever
+        // else is on.
+        (over.moments, over.moments_seconds) = (2, 230);
+        assert_eq!(
+            switched(&decide(&over, &two, now, &t)),
+            Some(("z", "moment"))
+        );
+        over.moments_seconds = 240;
+        assert_eq!(switched(&decide(&over, &two, now, &t)), Some(("z", "fair")));
+        (over.moments, over.moments_seconds) = (3, 150);
         assert_eq!(switched(&decide(&over, &two, now, &t)), Some(("z", "fair")));
     }
 
@@ -1662,6 +1750,7 @@ mod tests {
         // When each stream was on screen for a moment, a tick at a time.
         let mut moments: HashMap<String, Vec<DateTime<Utc>>> = HashMap::new();
         let mut state = LaneState::default();
+        let mut run = start;
         let (mut ends, mut shown, mut longest) = (0, 0, 0.0f64);
         for tick in 0..24 * 360 {
             let now = start + Duration::seconds(tick * 10);
@@ -1685,12 +1774,20 @@ mod tests {
                     one
                 })
                 .collect();
+            state.moments_seconds = if state.moments > 0 {
+                (now - run).num_seconds()
+            } else {
+                0
+            };
             if let Decision::Switch {
                 broadcast, kind, ..
             } = decide(&state, &cands, now, &t)
             {
                 state.game_turn = kind == "moment";
                 if kind == "moment" {
+                    if state.moments == 0 {
+                        run = now;
+                    }
                     state.moments += 1;
                 } else {
                     state.moments = 0;
@@ -1738,14 +1835,19 @@ mod tests {
                     "{n} live, {playing} playing: {wait} min"
                 );
             }
-            // Even with everyone in a moment all day, a stream waits at most 12 minutes for each
-            // one live.
-            let (_, wait) = day(n, |_, _| true);
-            assert!(wait <= 12.0 * n as f64, "{n} live: {wait} min");
+        }
+        // The worst days: some streams in back-to-back long moments (10 minutes on, 100 seconds
+        // off), the rest quiet. Without `moments_run_seconds` 5 of 20 breaks this.
+        for (n, busy) in [(4usize, 3usize), (8, 4), (8, 8), (20, 1), (20, 5)] {
+            let long = |i: usize, minute: f64| {
+                i < busy && (minute + i as f64 * 4.3).rem_euclid(11.7) < 10.0
+            };
+            let (_, wait) = day(n, long);
+            assert!(wait <= 10.0 * n as f64, "{n} live, {busy} busy: {wait} min");
         }
         // One stream faking moments, 10 minutes on and 2 off all day: seven quiet ones still get
         // their turns.
         let (_, wait) = day(8, |i, minute| i == 0 && minute.rem_euclid(12.0) < 10.0);
-        assert!(wait <= 12.0 * 8.0, "{wait} min");
+        assert!(wait <= 10.0 * 8.0, "{wait} min");
     }
 }

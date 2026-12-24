@@ -137,8 +137,8 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
 }
 
 /// Records what a detector read as a MAGNet moment, unless the picture isn't moving: a screenshot
-/// of a win or a final circle isn't one.
-async fn game(
+/// of a win or a final circle isn't one. Public so tests can check the guard is in the way.
+pub async fn game(
     app: &App,
     broadcast: &str,
     title: &str,
@@ -146,7 +146,8 @@ async fn game(
     area: Option<&[f32]>,
 ) -> Res<()> {
     let area = within(area, [0.0, 0.0, 1.0, 1.0]);
-    if crate::probe::moving(bytes.to_vec(), area).await == Some(true) {
+    let share = crate::probe::moving(bytes.to_vec(), area).await;
+    if share.is_some_and(|s| s >= app.config.magnet.moving_share) {
         crate::magnet::game_moment(app, broadcast, title).await?;
     }
     Ok(())

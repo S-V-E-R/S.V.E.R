@@ -12,7 +12,7 @@ import { LiveThumbnail } from "./LiveThumbnail";
 import { Crest } from "./Crest";
 import { factionOf } from "../lib/factions";
 
-type Featured = { stream: LiveCard; kind: string; reason: string | null; since: string; moves_on_by: string | null; holding: boolean; squad: { mode: "MERGED" | "SEPARATE"; members: LiveCard[] } | null };
+type Featured = { stream: LiveCard; kind: string; reason: string | null; since: string; moves_on_by: string | null; until_moment_ends?: boolean; holding: boolean; squad: { mode: "MERGED" | "SEPARATE"; members: LiveCard[] } | null };
 type Lane = { id: string; name: string; enabled: boolean; featured: Featured | null; next: { stream: LiveCard; reason: string | null; switch_at: string } | null; previous: Previous | null; others: LiveCard[] };
 type LaneLink = { id: string; name: string; enabled: boolean; featuring: string | null };
 
@@ -62,8 +62,8 @@ export function MagnetHype({ lane, account, viewerFaction }: { lane: string; acc
     && previous.members.some(m => seen.includes(m.username))
     && previous.members.every(m => m.username !== shown?.username) ? previous : null;
   const minutes = featured?.moves_on_by ? Math.max(1, Math.ceil((Date.parse(featured.moves_on_by) - now) / 60000)) : null;
-  // No time is known for the only stream live, or for a turn running on through a big moment.
-  const movesOn = minutes ? `in about ${minutes} minute${minutes === 1 ? "" : "s"}` : "when it's another stream's turn";
+  // No time is known for the only stream live, or for a turn that lasts as long as a big moment.
+  const movesOn = minutes ? `in about ${minutes} minute${minutes === 1 ? "" : "s"}` : featured?.until_moment_ends ? "when this moment ends" : "when it's another stream's turn";
   // Lanes: the sides (Global and the three factions) and the genres.
   const open = lanes.filter(l => l.enabled);
   const sides = open.filter(l => l.id === "global" || factionOf(l.id));
@@ -79,13 +79,13 @@ export function MagnetHype({ lane, account, viewerFaction }: { lane: string; acc
     {state?.enabled && !featured && <div className="empty-live panel"><p><strong>Nothing is live in this lane right now.</strong> MAGNet starts the moment someone goes live.</p><p><Link href="/browse" className="button quiet">Browse</Link> <Link href="/war-map" className="button quiet">War map</Link></p></div>}
     {featured && <>
       {featured.holding
-        ? <div className="magnet-holding panel" role="status">
-          <p><strong>This stream isn&apos;t available to you.</strong> MAGNet moves on {movesOn}. Chat resumes when MAGNet moves on.</p>
+        ? <div className="magnet-holding panel">
+          <p><strong role="status">This stream isn&apos;t available to you.</strong> MAGNet moves on {movesOn}. Chat resumes when MAGNet moves on.</p>
           {state!.others.length > 0 && <><p>Other live streams in this lane:</p><div className="stream-grid">{state!.others.map(s => <StreamCard key={s.username} s={s} viewerFaction={viewerFaction} />)}</div></>}
         </div>
         : <div className="watch-player"><LivePlayer key={shown!.broadcast_id} username={shown!.username} focused signedIn={signedIn} magnetLane={lane} /></div>}
       {merged.length > 1 && <div className="board-screens" role="tablist" aria-label="Co-stream members">{merged.map(m => <button key={m.username} type="button" role="tab" aria-selected={m.username === shown!.username} className={m.username === shown!.username ? "small" : "small quiet"} onClick={() => setTab({ of: featured.since, username: m.username })}>{m.display_name}</button>)}</div>}
-      {turn !== null && !featured.holding && <div className="magnet-turn" role="img" aria-label={`MAGNet moves on ${movesOn}`}><span style={{ width: `${Math.round(turn * 100)}%` }} /></div>}
+      {turn !== null && !state!.next && !featured.holding && <div className="magnet-turn" role="img" aria-label={`MAGNet moves on ${movesOn}`}><span style={{ width: `${Math.round(turn * 100)}%` }} /></div>}
       <p className="magnet-why"><span className="magnet-mark-inline" aria-hidden="true">MAGNet</span> <Link href={`/${shown!.username}/live`}><strong>{shown!.display_name}</strong></Link> · {shown!.title}{shown!.category && <span className="muted"> · {shown!.category}</span>}{shown!.label && <span className="tag-label">{shown!.label}</span>}<br /><span className="muted">{featured.reason}</span>
         {featured.squad?.mode === "SEPARATE" && featured.squad.members.length > 0 && <><br /><span className="muted">Co-streaming with {featured.squad.members.map((m, i) => <span key={m.username}>{i > 0 && ", "}<Link href={`/${m.username}/live`}>{m.display_name}</Link></span>)}</span></>}</p>
       {justWatched && <JustWatched key={justWatched.ended_at} previous={justWatched} signedIn={signedIn} onDismiss={() => setDismissed(justWatched.ended_at)} />}
@@ -94,7 +94,7 @@ export function MagnetHype({ lane, account, viewerFaction }: { lane: string; acc
         <p>Up next<span aria-hidden="true"> in <strong>{left}</strong></span>:<strong>{state!.next.stream.display_name}</strong> · {state!.next.reason}</p>
         <Link className="button small" href={`/${shown!.username}/live`}>Stay with {shown!.display_name}</Link>
       </div>}
-      {!featured.holding && <p className="magnet-actions"><Link className="button quiet small" href={`/${shown!.username}`}>Open channel</Link> <span className="muted small">Moves on {movesOn}{minutes && ". A big moment can change that"}.</span></p>}
+      {!featured.holding && <p className="magnet-actions"><Link className="button quiet small" href={`/${shown!.username}`}>Open channel</Link>{!state!.next && <> <span className="muted small">Moves on {movesOn}{minutes && ". A big moment can change that"}.</span></>}</p>}
       {!featured.holding && state!.others.length > 0 && <section className="magnet-also" aria-labelledby="magnet-also-h"><h2 id="magnet-also-h" className="eyebrow">Also live in this lane</h2><div className="stream-grid shelf">{state!.others.map(s => <StreamCard key={s.username} s={s} viewerFaction={viewerFaction} />)}</div></section>}
     </>}
   </div>

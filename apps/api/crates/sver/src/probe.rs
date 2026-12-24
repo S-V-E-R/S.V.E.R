@@ -227,11 +227,13 @@ pub async fn region(ts: Vec<u8>, area: [f32; 4], width: u32, height: u32) -> Opt
     .await?;
     (out.len() == (width * height * 3) as usize).then_some(out)
 }
-/// Whether the picture inside `area` moves during a segment. A still picture of a game doesn't, not
-/// even with a webcam in a corner: in 13 real segments of six games at least 19% of the cells below
-/// changed by more than 6 levels of 255, and in stills cut from the same segments none did.
-pub async fn moving(ts: Vec<u8>, area: [f32; 4]) -> Option<bool> {
-    const CELLS: usize = 32 * 18;
+/// How much of the picture inside `area` changes during a segment, 0 to 1, in the quarter of it
+/// that changes least: a game moves everywhere, while a still picture of one with a webcam, a chat
+/// box or a scrolling strip over it stays still in at least one quarter.
+pub async fn moving(ts: Vec<u8>, area: [f32; 4]) -> Option<f64> {
+    const W: usize = 32;
+    const H: usize = 18;
+    const CELLS: usize = W * H;
     let [x0, y0, x1, y1] = area;
     let filter = format!(
         "crop=iw*{}:ih*{}:iw*{x0}:ih*{y0},fps=2,scale=32:18:flags=area",
@@ -247,10 +249,12 @@ pub async fn moving(ts: Vec<u8>, area: [f32; 4]) -> Option<bool> {
     )
     .await?;
     let (first, later) = out.as_chunks::<CELLS>().0.split_first()?;
-    let changed = (0..CELLS)
-        .filter(|&i| later.iter().any(|f| f[i].abs_diff(first[i]) > 6))
-        .count();
-    Some(changed * 10 >= CELLS)
+    let mut changed = [0u32; 4];
+    for i in (0..CELLS).filter(|&i| later.iter().any(|f| f[i].abs_diff(first[i]) > 6)) {
+        changed[i / W / (H / 2) * 2 + i % W / (W / 2)] += 1;
+    }
+    let least = changed.into_iter().min()?;
+    Some(f64::from(least) / (CELLS / 4) as f64)
 }
 async fn frames(ts: Vec<u8>, count: u32, output: &[&str]) -> Option<Vec<u8>> {
     use tokio::io::AsyncWriteExt;
@@ -363,7 +367,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    #[ignore = "requires ffmpeg; run explicitly with --ignored"]
     async fn a_still_picture_does_not_move() {
         let segment = |graph: &str| {
             let out = std::process::Command::new("ffmpeg")
@@ -376,14 +379,15 @@ mod tests {
         };
         const ALL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
         let still = "mandelbrot=s=1280x720:r=30,trim=end_frame=1,loop=-1:1,setpts=N/30/TB";
-        assert_eq!(moving(segment(still), ALL).await, Some(false));
-        // A webcam moving over the still is still a still; a game moves all over.
-        let webcam = format!(
-            "{still}[a];testsrc2=s=320x180:r=30,hue=H=2*PI*t[b];[a][b]overlay=0:540:shortest=1"
+        let needed = crate::magnet::Tuning::default().moving_share;
+        assert_eq!(moving(segment(still), ALL).await, Some(0.0));
+        // A large webcam and a moving strip over the still don't make it a game.
+        let overlaid = format!(
+            "{still}[a];testsrc2=s=512x288:r=30,hue=H=2*PI*t[b];testsrc2=s=1280x60:r=30,hue=H=2*PI*t[c];[a][b]overlay=0:432:shortest=1[d];[d][c]overlay=0:660:shortest=1"
         );
-        assert_eq!(moving(segment(&webcam), ALL).await, Some(false));
+        assert!(moving(segment(&overlaid), ALL).await.unwrap() < needed);
         let game = "testsrc2=s=1280x720:r=30,hue=H=2*PI*t";
-        assert_eq!(moving(segment(game), ALL).await, Some(true));
+        assert!(moving(segment(game), ALL).await.unwrap() >= needed);
         assert_eq!(moving(b"not a segment".to_vec(), ALL).await, None);
     }
 

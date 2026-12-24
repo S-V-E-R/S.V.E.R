@@ -214,6 +214,13 @@ const position = (html, id) => html.indexOf(`id="${id}"`);
   await switchTo({ ...view, featured: solo(first) });
   assert.match(moves(), /Moves on when it's another stream's turn\.$/);
   assert.equal(bar(), null);
+  await switchTo({ ...view, featured: { ...solo(first), until_moment_ends: true } });
+  assert.match(moves(), /Moves on when this moment ends\.$/);
+  // The countdown says when, so nothing else does.
+  await switchTo({ ...view, featured: { ...solo(first), moves_on_by: "2026-10-07T12:08:00Z" }, next: { stream: second, reason: "Fair turn", switch_at: "2026-10-07T12:06:05Z" } });
+  assert.match(document.querySelector(".magnet-countdown").textContent, /Up next/);
+  assert.doesNotMatch(moves(), /Moves on/);
+  assert.equal(bar(), null);
   Object.defineProperty(document, "hidden", { value: true, configurable: true });
   await switchTo({ ...view, featured: solo(second) });
   assert.equal(document.querySelector(".player").textContent, "Second", "a background tab follows the switch");
