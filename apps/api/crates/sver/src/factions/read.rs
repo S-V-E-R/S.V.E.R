@@ -27,6 +27,14 @@ pub(super) async fn war_data(db: &mut PgConnection, app: &App, at: DateTime<Utc>
     .fetch_optional(&mut *db)
     .await?;
     let mut data = match &week {
+        // In the break, the last battle's recorded result: scores divide by each side's active
+        // members, and members can switch sides then.
+        Some(w) if w.completed_at.is_some() => {
+            sqlx::query_scalar("SELECT result FROM faction_weeks WHERE id=$1")
+                .bind(w.id)
+                .fetch_one(&mut *db)
+                .await?
+        }
         Some(w) => engine::standings(db, &app.config.factions, w, at.min(w.ends_at)).await?,
         None => json!({"genres":[],"factions":[]}),
     };

@@ -41,7 +41,7 @@ const { FactionCommunity } = compile("apps/web/components/FactionCommunity.tsx",
 });
 const crest = { Crest: () => null };
 const { TerritoryGrid } = compile("apps/web/components/Territories.tsx", { "next/link": link, "./Crest": crest, "../lib/factions": factions, "../lib/war": war });
-const { TerritoryMap } = compile("apps/web/components/TerritoryMap.tsx", { "../lib/factions": factions, "../lib/lore": compile("apps/web/lib/lore.ts", { "./factions": factions }), "../lib/war": war, "../lib/warmap": compile("apps/web/lib/warmap.ts") });
+const { TerritoryMap } = compile("apps/web/components/TerritoryMap.tsx", { "../lib/factions": factions, "../lib/lore": compile("apps/web/lib/lore.ts", { "./factions": factions }), "../lib/war": war, "../lib/warmap": compile("apps/web/lib/warmap.ts"), "./WarStanding": standings });
 const { TurfStrip } = compile("apps/web/components/TurfStrip.tsx", { "next/link": link, "./Crest": crest, "../lib/factions": factions });
 let standing;
 const { Onboarding } = compile("apps/web/app/welcome/Onboarding.tsx", {
@@ -123,6 +123,16 @@ const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote
   assert.equal(document.querySelectorAll(".hatch, .hatched, .contested").length, 0, "no hatching or map key either");
   assert.doesNotMatch(await map(fought, true), /3% lead/, "Myria's lead isn't printed on ground Glint holds");
   assert.match(await map([{ ...fought[0], holder: "myria" }], true), /3% lead/);
+  // How the last battle ended is told in the past, on the map's panel and the genre board.
+  const [, board, plate] = await everywhere(over(["glint"]));
+  for (const text of [board, plate]) { assert.match(text, /Held by Glint.*Myria led the last battle by 3\.0%\./); assert.doesNotMatch(text, /leads|this week/i); }
+  const hint = onBreak => show(h(TerritoryMap, { genres: fought, onBreak, selected: null, onSelect() {}, season: 1 }));
+  assert.match(await hint(true), /Hover a territory to see how the last battle ended\./);
+  assert.match(await hint(false), /Hover a territory for this week’s standings\./);
+  for (const text of (await everywhere(last)).slice(1)) assert.match(text, /Myria leads/);
+  const quiet = (a, b) => [{ ...fought[0], scores: fought[0].scores.map((s, n) => ({ ...s, score: [a, b, 0][n] })) }];
+  assert.match(await map(quiet(0, 0), true), /No influence in the last battle\./);
+  assert.match(await map(quiet(5, 5), true), /The last battle was a tie\./);
   await act(async () => root.unmount());
   console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open, the switching page, and turf and contested ground in the break.");
   process.exit(0);

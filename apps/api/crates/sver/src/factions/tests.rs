@@ -1083,8 +1083,35 @@ async fn exercise(app: App) {
         "UPDATE profiles SET restricted_until=now()+interval '1 day' WHERE user_id='faction-gone'",
     )
     .await;
+    // The last battle: 30 Aetheron members score 300 on ground their side already holds.
+    let last_day = season.ends_at - Duration::hours(1);
+    advance(&app, last_day).await;
+    sql(&app.db, "INSERT INTO users(id,email,username,email_verified,date_of_birth) SELECT 'crowd-'||n,'crowd'||n||'@example.test','Crowd'||n,true,'1990-01-01' FROM generate_series(1,30) n").await;
+    sql(&app.db, "INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) SELECT 'crowd-'||n,'aetheron',now(),now() FROM generate_series(1,30) n").await;
+    let held: String = sqlx::query_scalar("SELECT genre FROM faction_territories WHERE season_id=$1 AND holder='aetheron' ORDER BY genre LIMIT 1")
+        .bind(season.id).fetch_one(&app.db).await.unwrap();
+    sqlx::query("INSERT INTO faction_influence(event_key,user_id,faction,week_id,genre,source,points,happened_at) SELECT 'crowd-'||n,'crowd-'||n,'aetheron',(SELECT id FROM faction_weeks WHERE completed_at IS NULL),$1,'stream',10,$2 FROM generate_series(1,30) n")
+        .bind(&held).bind(last_day).execute(&app.db).await.unwrap();
     advance(&app, season.ends_at).await;
+    // Switching sides in the break doesn't rewrite how that battle ended.
+    sql(&app.db, "UPDATE faction_members SET faction='glint' WHERE user_id LIKE 'crowd-%' AND user_id>'crowd-2'").await;
     let mut db = app.db.acquire().await.unwrap();
+    let war = read::war_data(&mut db, &app, season.ends_at + Duration::days(1))
+        .await
+        .unwrap();
+    let ground = war["genres"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == held.as_str())
+        .unwrap();
+    assert_eq!(ground["holder"], "aetheron");
+    assert_eq!(ground["scores"][1]["faction"], "aetheron");
+    assert_eq!(
+        ground["scores"][1]["score"],
+        json!(10.0),
+        "300 points over 30 members"
+    );
     let ended = engine::latest(&mut db).await.unwrap().unwrap();
     assert!(ended.finished_at.is_some());
     assert_eq!(
