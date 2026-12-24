@@ -293,7 +293,7 @@ Migration numbers are picked at build time, above the ranges other branches hold
 
 ## Tax
 
-- **Who files 1099s:** our docs say Stripe handles streamers' tax forms ([SUPPORT.md](SUPPORT.md), [ADMIN.md](ADMIN.md), `/studio/payouts`). Stripe's Connect docs say Stripe files 1099-K only where it controls pricing; otherwise, as with our Express accounts, the platform files them. This already applies to subscriptions and tributes. Ask Stripe and an accountant.
+- **Who files 1099s:** Stripe's Connect docs say Stripe files 1099-K only where it controls pricing; otherwise, as with our Express accounts, the platform files them. This already applies to subscriptions and tributes ([SUPPORT.md](SUPPORT.md), "Taxes"). Ask Stripe and an accountant.
 - **Forms:** royalties go on 1099-MISC box 2 from $10. Services go on 1099-NEC from $2,000 for 2026. Commissions look like services; digital goods may be sales of copies rather than royalties. An accountant decides.
 - **International sellers:** withholding only applies to US-source royalties, and S.V.E.R would be the withholding agent filing 1042 and 1042-S itself, because Stripe doesn't. That reverses SUPPORT.md's "S.V.E.R doesn't withhold taxes". Launch with US sellers only.
 - **Sales tax:** many states make a marketplace facilitator collect sales tax on digital goods it sells, so S.V.E.R tracks thresholds from the first sale.

@@ -42,7 +42,7 @@
 /* Upright phones and tablets: the video stays pinned while the page scrolls under it. The player's
    shell dissolves into the page grid so the frame can stick for the page's whole height. Sideways,
    the video would fill the screen, so it scrolls. */
-@media(max-width:959px) and (orientation:portrait){.watch-player:has(>.live-shell),.watch-player>.live-shell{display:contents}.channel.watch{grid-template-areas:"turf" "player" "details" "switch" "interact" "chat" "streamer" "next"}.watch .live-shell>.live-player{grid-area:player;min-width:0;position:sticky;top:0;z-index:5}.watch .live-shell>.live-details{grid-area:details;min-width:0}}
+@media(max-width:959px) and (orientation:portrait){.watch-player:has(>.live-shell),.watch-player>.live-shell{display:contents}.channel.watch{grid-template-areas:"turf" "player" "details" "switch" "interact" "chat" "streamer" "next"}.watch .live-shell>.live-slot{grid-area:player;min-width:0;position:sticky;top:0;z-index:5}.watch .live-shell>.live-details{grid-area:details;min-width:0}}
 /* Wider screens: the player's shell dissolves into the stage so the war note can sit under the
    streamer bar, keeping the channel's name and Follow next to the video. */
 @media(min-width:960px){.watch-stage{display:flex;flex-direction:column}.watch-stage>.watch-player:has(>.live-shell),.watch-stage>.watch-player>.live-shell,.watch-stage>.watch-player>.live-shell>.live-details{display:contents}.watch-stage .war-activity{order:1}}

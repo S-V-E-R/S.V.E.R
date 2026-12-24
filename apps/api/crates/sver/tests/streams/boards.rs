@@ -577,8 +577,15 @@ pub async fn exercise(e: &Env) {
     let (mut obs, _) = open(format!("/api/boards/overlay/ws?token={token}"))
         .await
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let (_, viewing) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
+    // The overlay counts once its socket has checked in, a moment after it opens.
+    let mut viewing = Value::Null;
+    for _ in 0..50 {
+        viewing = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await.1;
+        if viewing["overlay"] == true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     assert_eq!(viewing["overlay"], true, "{viewing}");
     assert_eq!(viewing["goals"]["goal"], 25);
     e.sql("DELETE FROM board_presses WHERE control_id='subs'")

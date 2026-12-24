@@ -431,7 +431,7 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
     {
         return Error::denied("Invalid request origin.").into_response();
     }
-    // A banned account keeps only security, standing and appeal writes (bans::blocked_write).
+    // A banned account keeps only security, standing, appeal and cancel writes (bans::blocked_write).
     if !media_hook
         && !matches!(
             *req.method(),
@@ -445,7 +445,7 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
         .await
     {
         return Error::denied(
-            "Your account is banned. You can still manage account security, view your standing and appeal.",
+            "Your account is banned. You can still manage account security, view your standing, appeal and cancel subscriptions in your wallet.",
         )
         .into_response();
     }

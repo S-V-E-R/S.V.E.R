@@ -57,7 +57,7 @@ One page answering "what needs me right now?":
   - email bounces in the last day
   - storage used by VODs, Highlights, clips and Beacons
   - the deployed version
-- **Reminders:** the DMCA agent renewal ([VODS_CLIPS.md](VODS_CLIPS.md)) and any other dated legal task, 60 days ahead.
+- **Reminders:** the DMCA agent renewal ([VODS_CLIPS.md](VODS_CLIPS.md)) and any other dated legal task, 60 days ahead. *Not built.*
 
 The page only reads. Every action happens on its own page.
 
@@ -70,7 +70,10 @@ The page only reads. Every action happens on its own page.
   - VODs, Highlights and clips
   - Beacons
   - guilds
-  - DMs
+  - DMs. A report shows "Read the reported messages" instead of the message: it opens the saved excerpt (who, when and the text), and each opening is logged (December 23, 2026; [COMMUNITY.md](COMMUNITY.md))
+  - every other kind people can report; the queue's type filter lists them all
+
+  Staff hear at once about a reported live stream or private message, and once a day about everything else waiting ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Staff alerts").
 - **Users page additions** (legacy had these without notes or notice):
   - End all sessions: support and admin only, needs a reason, and the user is told.
   - Resend a verification email.
@@ -111,11 +114,11 @@ The page only reads. Every action happens on its own page.
 
 - **Read-only views** of payments, subscriptions, tributes, payouts and Early Pay, refunds and chargebacks, negative balances, and accounts waiting for guardian approval ([SUPPORT.md](SUPPORT.md)). Stripe stays the source of truth for card and bank details, which never show here.
 - **Good Works badges:** review the amount a streamer reports raising for charity, with its proof, and award or decline the badge ([SUPPORT.md](SUPPORT.md)).
-- **Tax forms:** Stripe collects streamers' tax information and issues their tax forms. This page shows only whether each streamer's tax information is complete. S.V.E.R doesn't collect W-9s itself.
+- **Tax forms:** Stripe holds streamers' tax information. Stripe doesn't file 1099s for S.V.E.R's Express accounts; filing any that are required is S.V.E.R's responsibility (SUPPORT.md, "Taxes"). This page shows only whether each streamer has finished Stripe setup, which doesn't prove a full tax ID is on file; the Stripe dashboard shows that. S.V.E.R doesn't collect W-9s itself.
 - **Refunds** go through Stripe from this page and post reversing ledger entries.
 - **Valor adjustments** are double-entry ledger rows with a reason. Any adjustment above a cap (in the private tuning config) needs a second staff member's approval once there's more than one person who can approve. Legacy allowed one admin to grant any amount. They are never edits to a balance.
 
-*Money as built (October 10, 2026; `money.rs`):* `/admin/money` shows the latest 50 payments, subscription invoices, tributes, payouts and Early Pay, refunds and chargebacks; active subscription counts; negative Valor and earnings balances by username; payout accounts with tax-information and guardian status. "Refund" sends a full refund to Stripe for a payment S.V.E.R took (the `charge.refunded` webhook posts the reversal). "Adjust Valor" posts a balanced `valor_adjustment` against `valor:adjustments` (up to 100,000 either way, never on the staff member's own account). Every action has a note and an audit row. The second approval above a private cap waits until someone besides Joe can approve.
+*Money as built (October 10, 2026; `money.rs`):* `/admin/money` shows the latest 50 payments, subscription invoices, tributes, payouts and Early Pay, refunds and chargebacks; active subscription counts; negative Valor and earnings balances by username; payout accounts with Stripe-setup and guardian status. "Refund" sends a full refund to Stripe for a payment S.V.E.R took (the `charge.refunded` webhook posts the reversal). "Adjust Valor" posts a balanced `valor_adjustment` against `valor:adjustments` (up to 100,000 either way, never on the staff member's own account). Every action has a note and an audit row. The second approval above a private cap waits until someone besides Joe can approve.
 
 **Operations**
 

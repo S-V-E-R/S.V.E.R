@@ -108,6 +108,8 @@ mod raids;
 mod ravens_eye;
 #[path = "streams/real_media.rs"]
 mod real_media;
+#[path = "streams/renewal_stops.rs"]
+mod renewal_stops;
 #[path = "streams/reports.rs"]
 mod reports;
 #[path = "streams/resets.rs"]
@@ -118,6 +120,8 @@ mod rest;
 mod restream;
 #[path = "streams/skirmish.rs"]
 mod skirmish;
+#[path = "streams/staff_alerts.rs"]
+mod staff_alerts;
 #[path = "streams/staff_streams.rs"]
 mod staff_streams;
 #[path = "streams/staff_window.rs"]
@@ -157,7 +161,9 @@ struct Media {
     account: Value,
     /// What GET /v1/checkout/sessions/{id} returns.
     session: Value,
-    /// POSTs to this path are declined (402), and every POST's idempotency key is kept.
+    /// Subscriptions ended with DELETE.
+    deleted: Vec<String>,
+    /// POSTs and DELETEs to this path are declined (402), and every POST's idempotency key is kept.
     decline: Option<String>,
     keys: Vec<String>,
     /// Board webhooks received: (signature header, body); `hook_fail` answers 500.
@@ -249,15 +255,17 @@ async fn stripe(
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
         m.keys.push(key.to_owned());
-        if m.decline.as_deref() == Some(path.as_str()) {
-            return (
-                StatusCode::PAYMENT_REQUIRED,
-                Json(
-                    json!({"error": {"type": "card_error", "message": "Your card was declined."}}),
-                ),
-            )
-                .into_response();
-        }
+    }
+    if method != axum::http::Method::GET && m.decline.as_deref() == Some(path.as_str()) {
+        return (
+            StatusCode::PAYMENT_REQUIRED,
+            Json(json!({"error": {"type": "card_error", "message": "Your card was declined."}})),
+        )
+            .into_response();
+    }
+    if method == axum::http::Method::DELETE {
+        let subscription = path.trim_start_matches("/v1/subscriptions/").to_owned();
+        m.deleted.push(subscription);
     }
     // Only calls that create something are logged (and number the synthetic ids).
     if method == axum::http::Method::POST {
@@ -301,10 +309,14 @@ async fn stripe(
             // sub_sb_keep is still in its trial (tests/streams/subs.rs).
             let status = if p.ends_with("/sub_sb_keep") {
                 "trialing"
+            } else if p.ends_with("-owing") {
+                "past_due"
             } else {
                 "active"
             };
-            json!({"status": status, "items": {"data": [{"id": "si_test", "price": {"product": "prod_test"}}]}})
+            // A subscriber named `-owing` has a renewal Stripe is still collecting.
+            let invoice = if p.ends_with("-owing") { "open" } else { "paid" };
+            json!({"status": status, "latest_invoice": {"status": invoice}, "items": {"data": [{"id": "si_test", "price": {"product": "prod_test"}}]}})
         }
         p if p.starts_with("/v1/checkout/sessions/") => m.session.clone(),
         _ => m.account.clone(),
@@ -941,15 +953,20 @@ async fn guilds_and_squads() {
     std::fs::remove_dir_all(media_dir).unwrap();
     result.unwrap();
 }
-/// Paid support earning faction influence (tests/streams/subs.rs), against the synthetic Stripe.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn support_influence() {
+/// Runs `test` in its own database against the synthetic Stripe.
+async fn with_stripe<T>(test: impl FnOnce(Env) -> T)
+where
+    T: Future<Output = ()> + Send + 'static,
+{
     let (admin, db, schema) = isolated_database().await;
     let fake: Fake = Arc::new(Mutex::new(Media::default()));
     let api = Router::new()
         .route("/v1/checkout/sessions", post(stripe))
         .route("/v1/invoice_payments", get(stripe))
-        .route("/v1/subscriptions/{id}", get(stripe).post(stripe))
+        .route(
+            "/v1/subscriptions/{id}",
+            get(stripe).post(stripe).delete(stripe),
+        )
         .with_state(fake.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -963,7 +980,7 @@ async fn support_influence() {
     };
     let app = App::new(db.clone(), config).await.unwrap();
     let env = synthetic_owner(app, fake).await;
-    let result = tokio::spawn(async move { subs::influence(&env).await }).await;
+    let result = tokio::spawn(test(env)).await;
     upstream.abort();
     db.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
@@ -972,6 +989,46 @@ async fn support_influence() {
         .unwrap();
     admin.close().await;
     result.unwrap();
+}
+/// Reports, appeals and integrity cases reaching staff (tests/streams/staff_alerts.rs), alone in its
+/// database so nothing else is waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn staff_hear_about_reports() {
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    config.staff_push = Default::default();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { staff_alerts::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+/// Paid support earning faction influence (tests/streams/subs.rs), against the synthetic Stripe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn support_influence() {
+    with_stripe(|e| async move { subs::influence(&e).await }).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn banned_member_cancels() {
+    with_stripe(|e| async move { renewal_stops::banned_member(&e).await }).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wallet_cancels_any_card_subscription() {
+    with_stripe(|e| async move { renewal_stops::from_the_wallet(&e).await }).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn suspended_streamer_stops_renewals() {
+    with_stripe(|e| async move { renewal_stops::streamer(&e).await }).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn banned_member_stops_renewals() {
+    with_stripe(|e| async move { renewal_stops::member(&e).await }).await;
 }
 async fn exercise(e: &Env) {
     health::exercise(e).await;
