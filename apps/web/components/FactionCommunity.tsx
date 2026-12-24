@@ -71,7 +71,7 @@ export function FactionObjective({ faction, genres, votingOpen, lastBattle }: { 
   }, [faction, votingOpen]);
   useLoad(load);
   useEffect(() => { const timer = setInterval(() => { if (!document.hidden) void load(); }, 30_000); return () => clearInterval(timer); }, [load]);
-  return <section className="panel" id="objective" aria-labelledby="objective-h"><h2 id="objective-h">This week&apos;s objective</h2>
+  return <section className="panel" id="objective" aria-labelledby="objective-h"><h2 id="objective-h">{votingOpen ? "This week's objective" : "Faction objective"}</h2>
     {!votingOpen ? <p>Voting opens when the season is running. The war map still shows who holds each genre.</p>
       : problem === "private" ? <p>This week&apos;s target is only for members of this faction.</p>
         : problem === "error" ? <p>The target could not be loaded. Public standings on the war map are unchanged.</p>
