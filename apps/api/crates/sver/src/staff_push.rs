@@ -336,6 +336,37 @@ pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner:
     }
     Ok(())
 }
+/// Staff hear, by staff push and by email, that MAGNet can't read a game's counter any more
+/// (`videos::auto::counter_checked`). `owner` is the channel it was just checked on, one of those
+/// with 3 hours.
+pub(crate) async fn counter_lost(
+    app: &App,
+    db: &mut PgConnection,
+    counter: &crate::videos::hud::Counter,
+    owner: &str,
+) -> Res<()> {
+    let username: String = sqlx::query_scalar("SELECT username FROM channel_users WHERE id=$1")
+        .bind(owner)
+        .fetch_one(&mut *db)
+        .await?;
+    let (game, unit) = (counter.game, counter.unit);
+    let title = format!("MAGNet can't read the {unit}-left counter in {game}");
+    let body = format!(
+        "It has checked 3 hours or more of {game} on @{username} without reading it. A game update may have moved or redrawn it."
+    );
+    let url = format!("/{username}/live");
+    let payload = json!({"title": title, "body": body, "url": url});
+    let text = format!(
+        "{body}\n\nIt can also be this streamer's layout, or a mode without the counter, so look at one of their streams first: {}{url}\n\nIf the counter did change, MAGNet can't switch to {game}'s final moments until it's fixed. Everyone's turns carry on as usual. You'll hear again in a week if it still isn't read.\n\nYou get this email because you're S.V.E.R staff.",
+        app.config.origin
+    );
+    for user in safety::take_down::staff_ids(db).await? {
+        sqlx::query("INSERT INTO staff_push_jobs(id,subscription_id,payload) SELECT $1||id,id,$3 FROM staff_push_subscriptions WHERE user_id=$2")
+            .bind(new_id()).bind(&user).bind(&payload).execute(&mut *db).await?;
+        safety::queue_notice(app, db, &user, &title, &text).await?;
+    }
+    Ok(())
+}
 pub async fn tick(app: &App) -> Res<()> {
     let mut tx = app.db.begin().await?;
     let expired: Vec<String> = sqlx::query_scalar("DELETE FROM staff_push_jobs j WHERE j.delivered_at IS NULL AND (j.created_at<=now()-interval '2 days' OR NOT EXISTS(SELECT 1 FROM staff_push_subscriptions s JOIN staff_roles r ON r.user_id=s.user_id AND r.role='admin' JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL WHERE s.id=j.subscription_id)) RETURNING j.id")

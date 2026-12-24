@@ -92,6 +92,7 @@ Staff alerts go only to accounts that hold the staff role: a push to each browse
 | Media that matches removed media, reported by S.V.E.R itself | At once, unless one from the last hour is still undelivered | P |
 | Someone goes live ([LIVE_STREAMS.md](LIVE_STREAMS.md), "Staff go-live alerts") | At once | P + E |
 | Plays health ([PLAYS.md](PLAYS.md)) | At once, at most one an hour | E |
+| MAGNet can't read a game's players- or squads-left counter any more ([MAGNET.md](MAGNET.md), "When a counter stops being read") | At most once a week for each game | P + E |
 | Copyright notices and counter-notices ([VODS_CLIPS.md](VODS_CLIPS.md)) | At once | E |
 | DMCA agent renewal, 60 days before it's due ([VODS_CLIPS.md](VODS_CLIPS.md)) | Not built | |
 
