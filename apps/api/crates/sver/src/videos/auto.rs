@@ -67,7 +67,7 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
         .bind(video).fetch_optional(&app.db).await?;
     let Some(Recording {
         broadcast_id: broadcast,
-        owner_id: Some(_),
+        owner_id: Some(owner),
         auto_clips,
         category,
         detect_area: area,
@@ -87,11 +87,19 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
             }
         }
         Some(name) => {
-            if let Some(counter) = super::hud::for_category(name)
-                && let Some(left) = endgame(counter, video, bytes, area.as_deref()).await
-            {
-                let title = format!("Endgame: {left} {} left", counter.unit);
-                game(app, &broadcast, &title, bytes, area.as_deref()).await?;
+            if let Some(counter) = super::hud::for_category(name) {
+                let (left, checked) = endgame(counter, video, bytes, area.as_deref()).await;
+                if let Some(left) = left {
+                    let title = format!("Endgame: {left} {} left", counter.unit);
+                    game(app, &broadcast, &title, bytes, area.as_deref()).await?;
+                }
+                if let Some((seconds, read)) = checked
+                    && counter_checked(app, counter, &owner, seconds, read)
+                        .await
+                        .is_err()
+                {
+                    eprintln!("magnet_event=counter_check outcome=skipped");
+                }
             }
             // ponytail: one decode per banner position (two for League); merge the crops if
             // League streams get numerous.
@@ -234,14 +242,15 @@ async fn clutch(
     };
     enemies.filter(|_| before.is_some_and(|at| at.elapsed() < Duration::from_secs(10)))
 }
-/// The count when this segment shows a battle royale endgame (`hud::Endgame`). The counter is
-/// cut from the frame at full resolution, inside the channel's learned game area if any.
+/// The count when this segment shows a battle royale endgame (`hud::Endgame`), and about once a
+/// minute what `counter_checked` needs. The counter is cut from the frame at full resolution, inside
+/// the channel's learned game area if any.
 async fn endgame(
     counter: &super::hud::Counter,
     video: &str,
     bytes: &[u8],
     area: Option<&[f32]>,
-) -> Option<u32> {
+) -> (Option<u32>, Option<(f64, bool)>) {
     use super::hud::{Endgame, HEIGHT, WIDTH};
     let at = within(area, counter.area);
     // ponytail: a second decode of each 2-second segment per battle royale stream; past a few
@@ -257,7 +266,43 @@ async fn endgame(
         .entry(video.to_string())
         .or_insert_with(|| (Instant::now(), Endgame::default()));
     *at = Instant::now();
-    state.read(count, counter.endgame)
+    let left = state.read(count, counter.endgame);
+    // A segment that couldn't be decoded says nothing about the counter.
+    (left, crop.and_then(|_| state.checked(Instant::now())))
+}
+
+/// How long a channel streams a game without its counter being read before it counts as evidence.
+const COUNTER_LOST: f64 = 3.0 * 3600.0;
+/// Keeps how long each channel has streamed a game since its counter was last read on anyone's
+/// stream, and tells staff once when it looks lost to a game update: 3 hours on a channel where it
+/// was read before, or on two channels where it never was (one may just cover it, or play a mode
+/// without it). The next read clears it. Public so tests can call it.
+pub async fn counter_checked(
+    app: &App,
+    counter: &super::hud::Counter,
+    owner: &str,
+    seconds: f64,
+    read: bool,
+) -> Res<()> {
+    let mut tx = app.db.begin().await?;
+    // One stream at a time per game, so two can't both send the alert.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('game-counter:'||$1,0))")
+        .bind(counter.game)
+        .execute(&mut *tx)
+        .await?;
+    if read {
+        sqlx::query("UPDATE game_counters SET seconds=0,alerted_at=NULL WHERE game=$1 AND (seconds>0 OR alerted_at IS NOT NULL)")
+            .bind(counter.game).execute(&mut *tx).await?;
+    }
+    sqlx::query("INSERT INTO game_counters(game,owner_id,seconds,read_at) VALUES($1,$2,CASE WHEN $4 THEN 0 ELSE $3 END,CASE WHEN $4 THEN now() END) ON CONFLICT(game,owner_id) DO UPDATE SET seconds=game_counters.seconds+EXCLUDED.seconds,read_at=coalesce(EXCLUDED.read_at,game_counters.read_at)")
+        .bind(counter.game).bind(owner).bind(seconds).bind(read).execute(&mut *tx).await?;
+    let lost = sqlx::query("UPDATE game_counters SET alerted_at=now() WHERE game=$1 AND NOT EXISTS(SELECT 1 FROM game_counters WHERE game=$1 AND alerted_at IS NOT NULL) AND (SELECT count(*)>=2 OR coalesce(bool_or(read_at IS NOT NULL),false) FROM game_counters WHERE game=$1 AND seconds>=$2)")
+        .bind(counter.game).bind(COUNTER_LOST).execute(&mut *tx).await?.rows_affected() > 0;
+    if lost {
+        crate::staff_push::counter_lost(app, &mut tx, counter, owner).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Share of clearly red pixels in the top 40% of the game area. MW4 draws DEFEAT and ROUND LOSS
