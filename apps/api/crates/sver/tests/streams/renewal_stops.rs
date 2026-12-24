@@ -490,6 +490,25 @@ pub async fn member(e: &Env) {
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
     }
     assert_eq!(posts(e), before);
+    // So neither the wallet nor the three-day reminder offers it, until the restriction is lifted.
+    e.sql("UPDATE channel_subs SET paid_through=now()+interval '60 hours' WHERE user_id='rn-fan'")
+        .await;
+    for (until, reminders) in [(FOREVER, 0), ("NULL", 1)] {
+        restrict(e, "rn-fan", until).await;
+        let blocked = json!(reminders == 0);
+        let (_, body) = call(e, "GET", "/api/me/subscriptions", Some(&fan), Value::Null).await;
+        assert_eq!(body["renewal_blocked"], blocked, "{body}");
+        let (_, body) = call(e, "GET", "/api/supporters", Some(&fan), Value::Null).await;
+        assert_eq!(body["mine"]["renewal_blocked"], blocked, "{body}");
+        sver::subs::remind(&e.app).await.unwrap();
+        let sent: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM notifications WHERE user_id='rn-fan' AND kind='sub_ending'",
+        )
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+        assert_eq!(sent, reminders, "{until}");
+    }
 
     // Renewals a deletion stopped don't come back with the account while it is restricted, and one
     // past its month ends at once.

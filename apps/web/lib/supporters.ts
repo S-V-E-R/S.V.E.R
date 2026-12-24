@@ -9,6 +9,8 @@ export type SupporterMine = {
   plan: SupporterPlan | null; founder: { number: number; hidden: boolean } | null;
   /** Past its paid month while Stripe still retries the card. */
   lapsed: { tier: SupporterTier; paid_through: string } | null;
+  /** Restricted with no end date: nothing can be set to renew. */
+  renewal_blocked: boolean;
 };
 export type SupportersData = {
   available: boolean; sales_open: boolean; signed_in: boolean;

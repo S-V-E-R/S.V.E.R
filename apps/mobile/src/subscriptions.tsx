@@ -32,9 +32,9 @@ export function MySubscriptions() {
       send<{ mine: Mine | null }>("GET", "/api/supporters"),
     ]);
     if (!subs.ok) { setError(subs.error); return; }
-    if (!supporters.ok) { setError(supporters.error); return; }
-    setError("");
-    const mine = supporters.data.mine;
+    // A membership that didn't load must not hide the channel subscriptions, which can be charged too.
+    setError(supporters.ok ? "" : supporters.error);
+    const mine = supporters.ok ? supporters.data.mine : null;
     const membership = mine?.lapsed ?? mine?.plan;
     setItems([
       ...subs.data.subscriptions.map(s => ({
@@ -54,6 +54,8 @@ export function MySubscriptions() {
     const result = await send("POST", item.path);
     setBusy(false);
     setMessage(result.ok ? `${item.name}: this won't renew. You won't be charged again.` : result.error);
+    // The row must not go on saying "renews" if the reload below fails.
+    if (result.ok) setItems(list => list && list.filter(x => x !== item || !item.lapsed).map(x => x === item ? { ...item, renews: false } : x));
     await load();
   }
   const ask = (item: Item) => Alert.alert(
@@ -65,7 +67,7 @@ export function MySubscriptions() {
   if (!account) return null;
   // Someone looking for a charge to stop must not take a failed load for an empty list.
   if (!items) return error ? <Notice onRetry={() => { void load(); }}>{error}</Notice> : <Skeleton w="100%" h={56} />;
-  if (!items.length && !message) return null;
+  if (!items.length && !message && !error) return null;
   return (
     <View style={styles.stack}>
       <SectionHead title="Your subscriptions" />
@@ -76,6 +78,7 @@ export function MySubscriptions() {
           {item.renews ? <Button label="Cancel renewal" accessibilityLabel={`Cancel renewal: ${item.name}`} tone="quiet" compact disabled={busy} onPress={() => ask(item)} /> : null}
         </View>
       ))}
+      {error ? <Notice onRetry={() => { void load(); }}>{error}</Notice> : null}
       {message ? <Notice>{message}</Notice> : null}
     </View>
   );

@@ -1049,23 +1049,29 @@ pub async fn resume_restored(app: &App) -> Res<()> {
     outcome
 }
 /// Three days before a gifted or Valor month ends, an in-site reminder offers to keep it
-/// (docs/CHANNEL_ADDITIONS.md "Keep a gifted subscription"); once per month that ends.
+/// (docs/CHANNEL_ADDITIONS.md "Keep a gifted subscription"); once per month that ends. A member
+/// `support::ensure_can_renew` would refuse isn't asked.
 pub async fn remind(app: &App) -> Res<()> {
-    sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) SELECT gen_random_uuid()::text,s.user_id,'sub_ending',s.channel_id,'sub_ending:'||s.channel_id||':'||extract(epoch FROM s.paid_through)::bigint,jsonb_build_object('title','Your '||c.display_name||' subscription ends in 3 days','body','Keep it by card; nothing is charged until it ends.','url','/'||c.username) FROM channel_subs s JOIN channel_users c ON c.id=s.channel_id AND c.eligible WHERE s.stripe_subscription IS NULL AND s.paid_through BETWEEN now()+interval '2 days' AND now()+interval '3 days' ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) SELECT gen_random_uuid()::text,s.user_id,'sub_ending',s.channel_id,'sub_ending:'||s.channel_id||':'||extract(epoch FROM s.paid_through)::bigint,jsonb_build_object('title','Your '||c.display_name||' subscription ends in 3 days','body','Keep it by card; nothing is charged until it ends.','url','/'||c.username) FROM channel_subs s JOIN channel_users c ON c.id=s.channel_id AND c.eligible WHERE s.stripe_subscription IS NULL AND s.paid_through BETWEEN now()+interval '2 days' AND now()+interval '3 days' AND NOT EXISTS(SELECT 1 FROM profiles p WHERE p.user_id=s.user_id AND p.restricted_until>=$1) ON CONFLICT DO NOTHING")
+        .bind(crate::safety::indefinite())
         .execute(&app.db)
         .await?;
     Ok(())
 }
 /// GET /api/me/subscriptions: the viewer's subscriptions for the wallet, whatever state the channel
 /// is in: those inside a paid month, and `lapsed` ones whose card Stripe is still retrying, which
-/// can still be charged. `available`: the channel has a page to open.
+/// can still be charged. `available`: the channel has a page to open. `renewal_blocked`: the member
+/// can't keep one by card (`support::ensure_can_renew`).
 async fn my_subscriptions(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     let items: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('username',c.username,'display_name',c.display_name,'tier',s.tier,'months',s.months,'paid_through',s.paid_through,'card',s.stripe_subscription IS NOT NULL,'auto_renew',s.stripe_subscription IS NOT NULL AND NOT s.cancel_at_period_end,'lapsed',s.paid_through<=now(),'available',c.eligible) ORDER BY s.paid_through),'[]') FROM channel_subs s JOIN channel_users c ON c.id=s.channel_id WHERE s.user_id=$1 AND (s.paid_through>now() OR s.stripe_subscription IS NOT NULL AND NOT s.cancel_at_period_end)")
         .bind(&user.id)
         .fetch_one(&app.db)
         .await?;
-    Ok(Json(json!({"subscriptions": items})))
+    let blocked = support::restricted_for_good(&mut *app.db.acquire().await?, &user.id).await?;
+    Ok(Json(
+        json!({"subscriptions": items, "renewal_blocked": blocked}),
+    ))
 }
 
 /// `customer.subscription.updated` / `.deleted`: auto-renewal state; an ended subscription keeps

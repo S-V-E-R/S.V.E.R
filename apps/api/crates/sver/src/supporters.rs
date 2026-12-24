@@ -113,8 +113,9 @@ async fn mine(db: &mut PgConnection, user: &str) -> Res<Value> {
     .await?;
     // Past its paid month while Stripe retries the card: no plan, but it can still be charged.
     let lapsed: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('tier',CASE tier WHEN 2 THEN 'greycloak' ELSE 'wolfsworn' END,'paid_through',paid_through) FROM platform_subscriptions WHERE user_id=$1 AND paid_through<=now() AND stripe_subscription IS NOT NULL AND NOT cancel_at_period_end")
-        .bind(user).fetch_optional(db).await?;
-    Ok(json!({"plan": plan, "founder": founder, "lapsed": lapsed}))
+        .bind(user).fetch_optional(&mut *db).await?;
+    let blocked = support::restricted_for_good(db, user).await?;
+    Ok(json!({"plan": plan, "founder": founder, "lapsed": lapsed, "renewal_blocked": blocked}))
 }
 /// GET /api/me/supporter: the signed-in person's own marks, for their player card.
 async fn my_marks(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {

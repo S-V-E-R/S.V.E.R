@@ -14,7 +14,7 @@ export default function SitePage({ path, title, intro, children, policy = false,
   policy?: boolean;
   wide?: boolean;
 }) {
-  // When each policy last changed (Terms: who handles taxes; Privacy: viewer analytics).
+  // When each policy last changed (Terms: when a subscription stops renewing; Privacy: viewer analytics).
   const updated = ({ "/dmca": "2026-10-03", "/terms": "2026-12-23", "/privacy": "2026-12-11" } as Record<string, string>)[path] ?? "2026-10-04";
   return <div className={`site-page ${policy ? "policy-page" : "info-page"}`}>
     <header className="site-page-heading">

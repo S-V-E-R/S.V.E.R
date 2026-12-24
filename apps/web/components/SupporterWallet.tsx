@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { send, useLoad } from "../lib/client-api";
 import { founderNumber, monthly, tierName, type SupporterMine, type SupportersData } from "../lib/supporters";
 import { Section, Status, type SaveState } from "./Form";
@@ -16,6 +16,7 @@ export function SupporterWallet() {
   const [busy, setBusy] = useState(false);
   const [consent, setConsent] = useState(false);
   const [needsConsent, setNeedsConsent] = useState(false);
+  const note = useRef<HTMLDivElement>(null);
   const load = useCallback(async () => {
     const r = await send<SupportersData>("GET", "/api/supporters");
     setFailed(r.ok ? "" : r.error);
@@ -34,6 +35,7 @@ export function SupporterWallet() {
     if (!r.ok) { if (r.field === "guardian_consent") setNeedsConsent(true); setState(r); return; }
     setData(d => d && { ...d, mine: r.data });
     setState({ saved });
+    if (method === "POST") note.current?.focus(); // the button that had focus may be gone
   }
   const change = (tier: SupporterTier) => {
     const up = tier === "greycloak";
@@ -55,7 +57,7 @@ export function SupporterWallet() {
           : <button type="button" className="small" disabled={busy} onClick={() => change(other)}>{other === "greycloak" ? "Move up to Greycloak ($25 a month)" : "Move down to Wolfsworn ($5 a month)"}</button>}
         <button type="button" className="small quiet" disabled={busy} onClick={() => { if (window.confirm("Stop renewing? Your supporter look lasts to the end of the paid month.")) void act("POST", "/api/supporters/cancel", undefined, "Renewal is off."); }}>Cancel renewal</button>
       </div>}
-      {!plan.auto_renew && (plan.card
+      {!plan.auto_renew && !mine?.renewal_blocked && (plan.card
         ? <button type="button" className="small" disabled={busy} onClick={() => act("POST", "/api/supporters/resume", undefined, "Renewal is back on.")}>Turn renewal back on</button>
         : <p><Link href="/supporters" className="button quiet">Subscribe again</Link></p>)}
     </div> : <>
@@ -63,12 +65,12 @@ export function SupporterWallet() {
         <span>Your {tierName[lapsed.tier]} month ended {date(lapsed.paid_through)}. The renewal payment hasn&apos;t gone through yet, and your card may be tried again.</span>
         <button type="button" className="small quiet" disabled={busy} onClick={() => { if (window.confirm("End your membership? Your card won't be tried again.")) void act("POST", "/api/supporters/cancel", undefined, "Your membership won't renew. You won't be charged again."); }}>Cancel renewal</button>
       </div>}
-      <p><Link href="/supporters" className="button quiet">Support S.V.E.R again</Link></p>
+      {!mine?.renewal_blocked && <p><Link href="/supporters" className="button quiet">Support S.V.E.R again</Link></p>}
     </>}
     {mine?.founder && <label className="checkbox"><input type="checkbox" checked={mine.founder.hidden} disabled={busy}
       onChange={e => act("PUT", "/api/supporters/founder", { hidden: e.target.checked }, e.target.checked ? `The Founders list now shows "Founder ${founderNumber(mine.founder!.number)}".` : "Your name is back on the Founders list.")} />
       {" "}Hide my name on the Founders list (you&apos;re Founder {founderNumber(mine.founder.number)})</label>}
     {needsConsent && <label className="checkbox"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> I&apos;m this account holder&apos;s parent or legal guardian, I&apos;m the cardholder, and I consent to this purchase.</label>}
-    <Status state={state} />
+    <div ref={note} tabIndex={-1}><Status state={state} /></div>
   </Section>;
 }
