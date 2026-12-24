@@ -741,6 +741,7 @@ pub async fn exercise(e: &Env) {
     hardening(e, &admin).await;
     genre_lane(e).await;
     game_turns(e).await;
+    lost_counter(e).await;
     follows(e).await;
 
     e.clear_audit("WHERE actor_id='mg-staff'").await;
@@ -1054,6 +1055,115 @@ async fn genre_lane(e: &Env) {
         .await;
     e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test',reconnect_deadline=NULL WHERE id LIKE 'mg-g-%'").await;
     e.sql("UPDATE magnet_features SET ended_at=now() WHERE ended_at IS NULL")
+        .await;
+}
+
+/// Staff hear once a week when a game's players- or squads-left counter stops being read.
+async fn lost_counter(e: &Env) {
+    use sver::videos::{auto::counter_checked, hud};
+    for (id, name) in [
+        ("mg-ca", "MgCountA"),
+        ("mg-cb", "MgCountB"),
+        ("mg-cs", "MgCountS"),
+        ("mg-cx", "MgCountX"),
+    ] {
+        person(e, id, name, true).await;
+    }
+    e.sql("INSERT INTO staff_roles(user_id,role) VALUES('mg-cs','admin')")
+        .await;
+    for (sub, user) in [("mg-cs-sub", "mg-cs"), ("mg-cx-sub", "mg-cx")] {
+        sqlx::query(
+            "INSERT INTO staff_push_subscriptions(id,user_id,subscription) VALUES($1,$2,'sealed')",
+        )
+        .bind(sub)
+        .bind(user)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    }
+    let count = async |query: &'static str| -> i64 {
+        sqlx::query_scalar(query)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    let hour = 3600.0;
+    let checked = async |game: &hud::Counter, owner: &str, seconds: f64, read: bool| {
+        counter_checked(&e.app, game, owner, seconds, read)
+            .await
+            .unwrap();
+    };
+    // The titles pushed to staff, and how many emails went with them.
+    let told = async || {
+        let pushed: Vec<(String, String)> = sqlx::query_as("SELECT payload->>'title',payload->>'url' FROM staff_push_jobs WHERE subscription_id='mg-cs-sub' ORDER BY created_at")
+            .fetch_all(&e.app.db).await.unwrap();
+        let mailed = count("SELECT count(*) FROM mail_jobs WHERE user_id='mg-cs'").await;
+        assert_eq!(pushed.len() as i64, mailed, "a push and an email each time");
+        pushed
+    };
+
+    // A channel whose counter was never read may just cover it: no alert however long it streams.
+    checked(&hud::FORTNITE, "mg-ca", 20.0 * hour, false).await;
+    assert!(told().await.is_empty());
+    // Someone else's stream reads it: the counter is fine and everyone starts again.
+    checked(&hud::FORTNITE, "mg-cb", 60.0, true).await;
+    checked(&hud::FORTNITE, "mg-ca", 20.0 * hour, false).await;
+    assert!(told().await.is_empty());
+    // Another game's hours don't count, nor do under 3 hours on the channel that was read.
+    checked(&hud::APEX, "mg-cb", 20.0 * hour, false).await;
+    checked(&hud::FORTNITE, "mg-cb", 3.0 * hour - 60.0, false).await;
+    assert!(told().await.is_empty());
+    // At 3 hours staff hear once, and nobody else does.
+    checked(&hud::FORTNITE, "mg-cb", 60.0, false).await;
+    checked(&hud::FORTNITE, "mg-cb", 9.0 * hour, false).await;
+    checked(&hud::FORTNITE, "mg-ca", 60.0, false).await;
+    let fortnite = (
+        "MAGNet can't read the players-left counter in Fortnite".to_string(),
+        "/MgCountB/live".to_string(),
+    );
+    assert_eq!(told().await, std::slice::from_ref(&fortnite));
+    assert_eq!(
+        count("SELECT count(*) FROM staff_push_jobs WHERE subscription_id='mg-cx-sub'").await,
+        0,
+        "not staff"
+    );
+    // Read again, then lost again the same week, as by someone who also plays a mode without the
+    // counter: nothing more. A week after the alert they hear again, about a channel that has gone 3
+    // hours, not one that just started.
+    checked(&hud::FORTNITE, "mg-cb", 60.0, true).await;
+    checked(&hud::FORTNITE, "mg-cb", 3.0 * hour, false).await;
+    assert_eq!(told().await.len(), 1);
+    e.sql(
+        "UPDATE game_counters SET alerted_at=now()-interval '8 days' WHERE alerted_at IS NOT NULL",
+    )
+    .await;
+    checked(&hud::FORTNITE, "mg-ca", 60.0, false).await;
+    assert_eq!(told().await.len(), 1);
+    checked(&hud::FORTNITE, "mg-cb", 60.0, false).await;
+    assert_eq!(told().await, [fortnite.clone(), fortnite]);
+    // Never read on anyone's stream: a second channel with 3 hours is enough.
+    checked(&hud::APEX, "mg-ca", 3.0 * hour, false).await;
+    assert_eq!(
+        told().await[2],
+        (
+            "MAGNet can't read the squads-left counter in Apex Legends".to_string(),
+            "/MgCountA/live".to_string()
+        )
+    );
+    // Two channels crossing 3 hours together: both checks go through, with one alert.
+    checked(&hud::WARZONE, "mg-ca", 60.0, true).await;
+    checked(&hud::WARZONE, "mg-cb", 60.0, true).await;
+    for alerts in 4..9 {
+        e.sql("UPDATE game_counters SET seconds=10799,alerted_at=NULL WHERE game='Call of Duty: Warzone'")
+            .await;
+        tokio::join!(
+            checked(&hud::WARZONE, "mg-ca", 60.0, false),
+            checked(&hud::WARZONE, "mg-cb", 60.0, false),
+        );
+        assert_eq!(told().await.len(), alerts);
+    }
+    e.sql("DELETE FROM staff_roles WHERE user_id='mg-cs'").await;
+    e.sql("DELETE FROM staff_push_subscriptions WHERE id IN ('mg-cs-sub','mg-cx-sub')")
         .await;
 }
 
