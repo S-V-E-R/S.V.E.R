@@ -15,7 +15,7 @@ import { AdBreak } from "./Ads";
 import { MiniBar, useMiniPlayer } from "./MiniPlayer";
 import { PlayerView, WatchViewContext } from "./WatchLayout";
 import { takeSource } from "../lib/view-source";
-import { startPlaying } from "../lib/playback-start";
+import { type Arrived, type Pause, type Transport, arriving, dropSince, held, startPlaying, stuck, transports } from "../lib/playback-start";
 import { tagHref } from "../lib/tags";
 
 type Playback = { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls"; low?: { webrtc: string | null; hls: string | null } | null };
@@ -24,7 +24,8 @@ type WarActivity = { code: string; title: string; detail: string; counts: boolea
 type Live =
   | { live: false; hosting?: { username: string; display_name: string } }
   | { live: true; broadcast_id: string; state: "LIVE" | "RECONNECTING"; title: string; category: string | null; tags?: string[]; started_at: string; viewers: number; is_owner: boolean; banned?: boolean; mature?: boolean; mature_warn?: boolean; mature_blocked?: boolean; playback: Playback | null; raid?: Raid | null; captions?: boolean; caption_style?: CaptionStyle; ad_break?: { id: string; ends_at: string; sample?: boolean } | null; war?: WarActivity };
-type Phase = "loading" | "playing" | "reconnecting" | "blocked" | "failed";
+// "reconnecting" waits to try again after a drop; "retrying" is that try.
+type Phase = "loading" | "playing" | "reconnecting" | "retrying" | "blocked" | "failed";
 
 let cachedBrowserId = "";
 /** Random first-party ID so a guest counts once across tabs. Never derived from the IP. */
@@ -84,8 +85,24 @@ function setLowPreferred(on: boolean) {
 }
 function onQuality(listener: () => void) { qualityListeners.add(listener); return () => { qualityListeners.delete(listener); }; }
 
-export async function startWebRtc(video: HTMLVideoElement, url: string, onFatal: () => void): Promise<() => void> {
+// The connection feeding each video, for what it has really delivered.
+const peers = new WeakMap<HTMLVideoElement, RTCPeerConnection>();
+async function arrived(video: HTMLVideoElement): Promise<Arrived> {
+  const stats = await peers.get(video)?.getStats().catch(() => null);
+  if (!stats) return { time: video.currentTime };
+  const rtc = { frames: 0, bytes: 0 };
+  stats.forEach(report => {
+    if (report.type !== "inbound-rtp") return;
+    rtc.frames += report.framesDecoded ?? 0;
+    rtc.bytes += report.bytesReceived ?? 0;
+  });
+  return { time: video.currentTime, rtc };
+}
+
+export async function startWebRtc(video: HTMLVideoElement, url: string, onFatal: () => void, abandoned?: AbortSignal): Promise<() => void> {
   const pc = new RTCPeerConnection();
+  // Given up before the answer came: closed at once, or it would take the video over when it does.
+  abandoned?.addEventListener("abort", () => pc.close());
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("audio", { direction: "recvonly" });
   const stream = new MediaStream();
@@ -100,7 +117,8 @@ export async function startWebRtc(video: HTMLVideoElement, url: string, onFatal:
     pc.close();
     throw error;
   }
-  return () => { pc.close(); video.srcObject = null; };
+  peers.set(video, pc);
+  return () => { peers.delete(video); pc.close(); video.srcObject = null; };
 }
 
 export async function startHls(video: HTMLVideoElement, url: string, onFatal: () => void): Promise<() => void> {
@@ -123,12 +141,12 @@ export async function startHls(video: HTMLVideoElement, url: string, onFatal: ()
   return () => hls.destroy();
 }
 
-/** Resolves when media is actually playing, rejects after `ms` (the WebRTC startup timeout). */
-export function playingWithin(video: HTMLVideoElement, ms: number) {
+/** Resolves when media is actually playing (or on another `event`), rejects after `ms` (the WebRTC startup timeout). */
+export function playingWithin(video: HTMLVideoElement, ms: number, event: "playing" | "loadeddata" = "playing") {
   return new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => { video.removeEventListener("playing", done); reject(new Error("timeout")); }, ms);
+    const timer = setTimeout(() => { video.removeEventListener(event, done); reject(new Error("timeout")); }, ms);
     function done() { clearTimeout(timer); resolve(); }
-    video.addEventListener("playing", done, { once: true });
+    video.addEventListener(event, done, { once: true });
   });
 }
 
@@ -147,11 +165,14 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   // Autoplay with sound was refused, so the stream started muted; the Unmute button turns it on.
   const [autoMuted, setAutoMuted] = useState(false);
   // Which transport is playing, so board effects wait for this player's own delay.
-  const [transport, setTransport] = useState<"webrtc" | "hls" | null>(null);
+  const [transport, setTransport] = useState<Transport | null>(null);
+  const played = useRef<Transport | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [rewind, setRewind] = useState<string | null>(null);
   // Paused by the viewer (a stray click on the video pauses it): offer the way back to live.
   const [paused, setPaused] = useState(false);
+  // What they paused, so no restart plays it for them (held).
+  const pause = useRef<Pause>(null);
   // Closed captions from OBS (docs/COMMUNITY.md). Browsers drop caption data from WebRTC, so
   // turning them on plays the stream over HLS, a few seconds further behind live.
   const captionsOn = useSyncExternalStore(onCaptions, captionsPreferred, () => false);
@@ -217,10 +238,12 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     if (result.data.live) setLastRaid(result.data.raid ?? null);
   }, [path]);
   useLoad(load);
+  // A hidden tab asks only while it floats or is trying again, or it would never learn that the stream ended.
+  const trying = !!live?.live && (phase === "reconnecting" || phase === "retrying");
   useEffect(() => {
-    const timer = setInterval(() => { if (!document.hidden || (video.current && document.pictureInPictureElement === video.current)) void load(); }, 15000);
+    const timer = setInterval(() => { if (!document.hidden || trying || (video.current && document.pictureInPictureElement === video.current)) void load(); }, 15000);
     return () => clearInterval(timer);
-  }, [load]);
+  }, [load, trying]);
   // A saved title or category is pushed over chat; each viewer waits up to 2s so they don't all reload at once.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -245,6 +268,13 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   const hlsUrl = useRef(hls);
   useEffect(() => { hlsUrl.current = hls; }, [hls]);
   const preferred = live?.live ? live.playback?.preferred ?? null : null;
+  // The streamer dropped, or is back but not confirmed live yet. An old answer doesn't count: with
+  // the server out of reach the player stops after its window instead of trying for good.
+  const away = !unreachable && !!live?.live && live.state === "RECONNECTING";
+  const awayNow = useRef(away);
+  useEffect(() => { awayNow.current = away; }, [away]);
+  // Since when a drop has kept the picture from this viewer; null while it plays (dropSince).
+  const down = useRef<number | null>(null);
   const isOwner = live?.live ? live.is_owner : false;
   const captioned = !!(live?.live && live.captions);
   // Captions come on for an ad break, so muted viewers keep following along (docs/ADS.md).
@@ -290,49 +320,102 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     if (rewind || warning || !broadcast || !element || (!webrtc && !hlsKey)) return;
     let stop: (() => void) | null = null;
     let cancelled = false;
+    const abandoned = new AbortController();
     // A transport error once playing reconnects; one during startup moves on to the next transport.
     let playing = false;
     let dropStartup = () => {};
-    const fail = () => { if (cancelled) return; if (playing) setPhase("reconnecting"); else dropStartup(); };
+    const lost = (dropped: boolean) => {
+      down.current = dropSince(down.current, dropped, Date.now());
+      setPhase(down.current === null ? "failed" : "reconnecting");
+      // Giving up on what may be an old poll: ask whether the streamer is reconnecting.
+      if (down.current === null) void load();
+    };
+    const fail = () => {
+      if (cancelled) return;
+      if (!playing) { dropStartup(); return; }
+      playing = false;
+      lost(true);
+      // Know whether the streamer is away before trying again.
+      void load();
+    };
     (async () => {
-      setPhase("loading");
-      const current = hlsUrl.current;
-      const order = preferred === "webrtc" && !wantCaptions ? [webrtc, current] : [current, webrtc];
-      for (const url of order) {
+      setPhase(down.current === null ? "loading" : "retrying");
+      const hold = () => held(pause.current, element, broadcast);
+      const order = transports(preferred === "webrtc" && !wantCaptions ? "webrtc" : "hls", down.current !== null && awayNow.current, played.current);
+      for (const kind of order) {
+        const url = kind === "webrtc" ? webrtc : hlsUrl.current;
         if (!url || cancelled) continue;
         try {
           const dropped = new Promise<never>((_, reject) => { dropStartup = () => reject(new Error("transport")); });
           dropped.catch(() => {});
-          stop = url === webrtc ? await startWebRtc(element, url, fail) : await startHls(element, url, fail);
-          if (cancelled) break;
-          const started = playingWithin(element, 8000);
+          stop = kind === "webrtc" ? await startWebRtc(element, url, fail, abandoned.signal) : await startHls(element, url, fail);
+          if (cancelled) { stop(); break; }
+          const started = playingWithin(element, 8000, hold() ? "loadeddata" : "playing");
           started.catch(() => {});
           // Muted autoplay if sound is refused; behind a Play button if even that is refused. The
           // 8-second timeout also covers a play() still waiting for a first frame, so a direct
           // connection that never gets through moves on to HLS instead of loading forever.
-          const allowed = await startPlaying(element, started, dropped, () => { if (!cancelled) setAutoMuted(true); });
-          if (!allowed) { playing = true; if (!cancelled) { setPhase("blocked"); setTransport(url === webrtc ? "webrtc" : "hls"); } return; }
+          const allowed = await startPlaying(element, started, dropped, () => { if (!cancelled) setAutoMuted(true); }, hold);
+          if (!allowed) { playing = true; if (!cancelled) { setPhase("blocked"); setTransport(kind); } return; }
           playing = true;
-          if (!cancelled) { setPhase("playing"); setTransport(url === webrtc ? "webrtc" : "hls"); }
+          if (!cancelled) { down.current = null; played.current = kind; setPhase("playing"); setTransport(kind); }
           return;
         } catch {
           stop?.();
           stop = null;
         }
       }
-      if (!cancelled) setPhase("failed");
+      if (!cancelled) lost(awayNow.current);
     })();
-    return () => { cancelled = true; stop?.(); };
-  }, [broadcast, webrtc, hlsKey, preferred, attempt, rewind, warning, wantCaptions]);
+    return () => { cancelled = true; abandoned.abort(); stop?.(); };
+  }, [broadcast, webrtc, hlsKey, preferred, attempt, rewind, warning, wantCaptions, load]);
 
-  // Retry a dropped transport a few seconds later; the broadcast's 60-second reconnect grace keeps it live meanwhile.
+  // An error screen gives way once the server says the streamer dropped.
+  if (phase === "failed" && away) setPhase("reconnecting");
+  // Try again a few seconds later, for as long as the drop may last; the broadcast ending stops it.
+  // Everyone watching lost the picture at once, so each waits a slightly different time.
   useEffect(() => {
     if (phase !== "reconnecting") return;
-    const timer = setTimeout(() => setAttempt(n => n + 1), 3000);
+    const timer = setTimeout(() => setAttempt(n => n + 1), 2000 + Math.random() * 2000);
     return () => clearTimeout(timer);
   }, [phase]);
 
-  // Heartbeat only while media is actually advancing; the owner's own preview is never counted.
+  // While it plays, look every 3 seconds whether media really arrives. A transport that never noticed
+  // a drop can sit on its last frame for good: ask the server, then restart it (stuck).
+  const watched = useRef(false);
+  useEffect(() => {
+    watched.current = false;
+    if (phase !== "playing") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let was: Arrived | null = null;
+    let movedAt = Date.now();
+    let dropped = false;
+    let asked = false;
+    const look = async () => {
+      const element = video.current;
+      const now = element && await arrived(element);
+      if (cancelled) return;
+      if (awayNow.current) dropped = true;
+      const pausedNow = !!element?.paused && !element.ended;
+      if (!now || !was || (pausedNow && !now.rtc) || arriving(was, now, !document.hidden && !pausedNow)) {
+        if (now && was && !pausedNow) watched.current = true;
+        movedAt = Date.now();
+        dropped = awayNow.current;
+        asked = false;
+      } else {
+        const next = stuck(Date.now() - movedAt, now, dropped, awayNow.current, asked);
+        if (next === "restart") { down.current = Date.now(); setAttempt(n => n + 1); return; }
+        if (next === "ask") { asked = !awayNow.current; void load(); }
+      }
+      was = now;
+      timer = setTimeout(look, 3000);
+    };
+    void look();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [phase, load]);
+
+  // Heartbeat only when media really arrived since the last one; the owner's own preview is never counted.
   useEffect(() => {
     if (!broadcast || isOwner) return;
     // Each attached media (a WebRTC stream, an hls.js blob) has its own timeline, so media_time is
@@ -341,7 +424,8 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     let run: { media: unknown; base: number; last: number } = { media: null, base: 0, last: -1 };
     const timer = setInterval(() => {
       const element = video.current;
-      if (!element || element.paused) return;
+      if (!element || element.paused || !watched.current) return;
+      watched.current = false;
       const media = element.srcObject ?? element.currentSrc;
       if (media !== run.media) run = { media, base: element.currentTime, last: -1 };
       if (element.currentTime <= run.last) return;
@@ -380,16 +464,24 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     <div className="row"><button type="button" onClick={() => acceptMature(username, !!signedIn)}>Watch</button><button type="button" className="quiet" onClick={() => history.length > 1 ? history.back() : router.push("/")}>Go back</button></div>
   </div></div>;
   if (live.banned || (!webrtc && !hls)) return <div className="live-player"><p className="panel" role="status">{live.banned ? "You're banned from this channel, so the stream isn't available while you're signed in." : "This stream can't be played here yet."}</p>{meta}{live.war && <WarActivityNote war={live.war} />}</div>;
-  const status = live.state === "RECONNECTING" || phase === "reconnecting" ? "Reconnecting…" : phase === "loading" ? "Loading the stream…" : null;
+  const status = away || phase === "reconnecting" || phase === "retrying" ? "Reconnecting…" : phase === "loading" ? "Loading the stream…" : null;
   // The frame (the video and what is drawn over it) is separate from the details under it, so
   // the phone watch page can pin the frame while the rest scrolls (styles/discovery.css).
   return <div className="live-shell"><div ref={slot} className="live-slot" style={{ minHeight: height }}><div className={`live-player${focused ? " focused" : ""}${adOn ? " ad-on" : ""}${mini ? " mini" : ""}`}>
     {/* eslint-disable-next-line jsx-a11y/media-has-caption -- captions ride in the stream (CEA-608) and show through CaptionOverlay; there is no caption file to attach */}
-    {rewind ? <RecordedPlayer id={rewind} autoPlay /> : <video ref={video} controls controlsList={theater ? "nofullscreen" : undefined} playsInline muted={muted} onVolumeChange={event => { if (!event.currentTarget.muted) { setAutoMuted(false); onUnmute?.(); } }} onPause={() => setPaused(true)} onPlay={() => setPaused(false)} aria-label={`${live.title}, live`} />}
+    {rewind ? <RecordedPlayer id={rewind} autoPlay /> : <video ref={video} controls controlsList={theater ? "nofullscreen" : undefined} playsInline muted={muted} onVolumeChange={event => { if (!event.currentTarget.muted) { setAutoMuted(false); onUnmute?.(); } }} onPause={event => { setPaused(true); if (broadcast && !event.currentTarget.ended) pause.current = { media: event.currentTarget, broadcast }; }} onPlay={() => { setPaused(false); pause.current = null; }} onPlaying={() => setPhase(now => now === "blocked" ? "playing" : now)} aria-label={`${live.title}, live`} />}
     {!rewind && <PlayerEffects username={username} video={video} transport={transport} />}
     {!rewind && status && <p className="player-status" role="status">{status}</p>}
     {!rewind && live.ad_break && (live.ad_break.sample || !live.is_owner) && <AdBreak key={live.ad_break.id} username={username} endsAt={live.ad_break.ends_at} sample={!!live.ad_break.sample} muted={!!muted || autoMuted} signedIn={!!signedIn} captioned={!!captioned} onActive={setAdOn} />}
-    {!rewind && phase === "blocked" && <button type="button" className="player-action" onClick={() => { void video.current?.play().then(() => setPhase("playing"), () => {}); }}>Play</button>}
+    {!rewind && phase === "blocked" && <button type="button" className="player-action" onClick={() => {
+      const element = video.current;
+      if (!element) return;
+      const empty = element.readyState < 2;
+      // Inside the tap, because some browsers (an iPhone saving power) refuse any later play().
+      void element.play().catch(() => {});
+      // Nothing loaded yet (paused before the first picture): start again, so a silent connection still moves on.
+      if (empty) { pause.current = null; setAttempt(n => n + 1); }
+    }}>Play</button>}
     {!rewind && paused && phase === "playing" && <button type="button" className="player-action" onClick={() => {
       const element = video.current;
       if (!element) return;
@@ -400,7 +492,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     {!rewind && autoMuted && phase === "playing" && <button type="button" className="player-action" onClick={() => { if (video.current) video.current.muted = false; }}>Unmute</button>}
     {!rewind && captioned && <CaptionOverlay key={transport ?? ""} video={video} on={wantCaptions} channel={live.caption_style} isOwner={live.is_owner} />}
     {!rewind && captioned && <button type="button" className="player-cc small" aria-pressed={captionsOn} onClick={() => setCaptionsPreferred(!captionsOn)} title={captionsOn ? "Turn captions off" : "Turn captions on (the stream plays a few seconds further behind live)"}>CC</button>}
-    {!rewind && phase === "failed" && <div className="player-action" role="alert"><p>The stream couldn&apos;t be played.</p><button type="button" onClick={() => setAttempt(n => n + 1)}>Retry</button></div>}
+    {!rewind && phase === "failed" && <div className="player-action" role="alert"><p>The stream couldn&apos;t be played.</p><button type="button" onClick={() => { pause.current = null; setAttempt(n => n + 1); }}>Retry</button></div>}
     {!rewind && theater && <PlayerView video={video} />}
     {raidBar}
     {mini && <MiniBar back={back} close={close} />}

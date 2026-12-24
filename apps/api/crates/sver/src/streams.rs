@@ -227,7 +227,9 @@ async fn authorize_playback(
     // A broadcast moved to the CDN (over its WebRTC limit) refuses new WebRTC viewers here too, so a
     // kept WHEP URL can't get around the switch.
     let whep = uri.starts_with("/rebuild/whep/");
-    let owner: Option<String> = sqlx::query_scalar("SELECT b.owner_id FROM broadcasts b JOIN stream_credentials c ON c.owner_id=b.owner_id AND c.public_id=b.public_id AND c.generation=b.generation WHERE b.public_id=$1 AND c.revoked_at IS NULL AND (b.state='LIVE' OR (b.state='RECONNECTING' AND b.reconnect_deadline>clock_timestamp())) AND NOT ($2 AND b.delivery<>'webrtc')")
+    // A resumed broadcast is STARTING again until its media is confirmed; it plays on meanwhile, as
+    // playback::live tells players. A STARTING broadcast that was never live stays closed.
+    let owner: Option<String> = sqlx::query_scalar("SELECT b.owner_id FROM broadcasts b JOIN stream_credentials c ON c.owner_id=b.owner_id AND c.public_id=b.public_id AND c.generation=b.generation WHERE b.public_id=$1 AND c.revoked_at IS NULL AND (b.state='LIVE' OR (b.state='RECONNECTING' AND b.reconnect_deadline>clock_timestamp()) OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL AND b.startup_deadline>clock_timestamp())) AND NOT ($2 AND b.delivery<>'webrtc')")
         .bind(id).bind(whep).fetch_optional(&app.db).await?;
     if let Some(owner) = owner {
         let mut db = app.db.acquire().await?;
@@ -341,7 +343,9 @@ async fn expire(db: &mut PgConnection, owner: &str) -> Result<()> {
 }
 async fn disconnect(db: &mut PgConnection, b: &Broadcast) -> Result<()> {
     if matches!(b.state.as_str(), "STARTING" | "LIVE") {
-        sqlx::query("UPDATE broadcasts SET state='RECONNECTING',reconnect_deadline=clock_timestamp()+interval '60 seconds',health='{}' WHERE id=$1 AND state IN ('STARTING','LIVE')")
+        // Measurements belong to a connection. What players act on lasts, so a drop doesn't switch them:
+        // captions, and B-frames until the next connection is measured (probe::tick).
+        sqlx::query("UPDATE broadcasts SET state='RECONNECTING',reconnect_deadline=clock_timestamp()+interval '60 seconds',health=jsonb_strip_nulls(jsonb_build_object('b_frames_seen',health->'b_frames_seen','captions',health->'captions')) WHERE id=$1 AND state IN ('STARTING','LIVE')")
             .bind(&b.id).execute(&mut *db).await?;
         sqlx::query("UPDATE stream_publishers SET retired_at=clock_timestamp() WHERE server_id=$1 AND service_id=$2 AND client_id=$3 AND retired_at IS NULL")
             .bind(&b.server_id).bind(&b.service_id).bind(&b.client_id).execute(db).await?;
@@ -1141,7 +1145,7 @@ pub async fn hook(
         // an ended one is never revived, a new broadcast starts instead.
         let resumed = match open {
             Some(b) => {
-                let n = sqlx::query("UPDATE broadcasts SET state='STARTING',server_id=$2,service_id=$3,client_id=$4,startup_deadline=$5,publisher_started_at=clock_timestamp(),reconnect_deadline=NULL,checked_at=NULL,observed_at=NULL,recv_bytes=NULL,health='{}' WHERE id=$1 AND state<>'ENDED'")
+                let n = sqlx::query("UPDATE broadcasts SET state='STARTING',server_id=$2,service_id=$3,client_id=$4,startup_deadline=$5,publisher_started_at=clock_timestamp(),reconnect_deadline=NULL,checked_at=NULL,observed_at=NULL,recv_bytes=NULL WHERE id=$1 AND state<>'ENDED'")
                     .bind(&b.id).bind(&input.server_id).bind(&input.service_id).bind(&input.client_id).bind(now+Duration::seconds(15)).execute(&mut *tx).await?.rows_affected();
                 (n == 1).then_some(b.id)
             }
@@ -1435,7 +1439,7 @@ pub async fn tick(app: &App) -> Result<()> {
                             "height":stream["video"]["height"].as_u64(),"input_kbps":kbps,
                             "codec_warning":video.is_some()&&!compatible,
                             "bitrate_warning":kbps.is_some_and(|n|n>8000.0),"bitrate_warning_provisional":true});
-                        sqlx::query("UPDATE broadcasts SET confirmed_live_at=CASE WHEN $2 AND $3 THEN coalesce(confirmed_live_at,clock_timestamp()) ELSE confirmed_live_at END,state=CASE WHEN $2 AND $3 THEN 'LIVE' ELSE state END,recv_bytes=$4,health=$5::jsonb||jsonb_strip_nulls(jsonb_build_object('keyframe_seconds',health->'keyframe_seconds','b_frames',health->'b_frames','keyframe_warning',health->'keyframe_warning','probed_at',health->'probed_at','captions',health->'captions')),observed_at=CASE WHEN $3 THEN clock_timestamp() ELSE observed_at END WHERE id=$1 AND state IN ('STARTING','LIVE')")
+                        sqlx::query("UPDATE broadcasts SET confirmed_live_at=CASE WHEN $2 AND $3 THEN coalesce(confirmed_live_at,clock_timestamp()) ELSE confirmed_live_at END,state=CASE WHEN $2 AND $3 THEN 'LIVE' ELSE state END,recv_bytes=$4,health=$5::jsonb||jsonb_strip_nulls(jsonb_build_object('keyframe_seconds',health->'keyframe_seconds','b_frames',health->'b_frames','b_frames_seen',health->'b_frames_seen','keyframe_warning',health->'keyframe_warning','probed_at',health->'probed_at','captions',health->'captions')),observed_at=CASE WHEN $3 THEN clock_timestamp() ELSE observed_at END WHERE id=$1 AND state IN ('STARTING','LIVE')")
                             .bind(&b.id).bind(compatible).bind(fresh).bind(bytes).bind(health).execute(&mut *tx).await?;
                         // Going live: a charity chosen beforehand makes it a charity stream.
                         if compatible && fresh && b.state == "STARTING" {
