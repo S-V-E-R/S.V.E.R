@@ -122,6 +122,8 @@ blockquote{border-left:2px solid var(--line);margin:12px 0;padding:2px 16px}cite
 .mini-bar button{border:0;background:none;padding:0 12px}.mini-bar button:last-child{min-width:44px;font-size:20px}
 .mini>.player-view{display:none}
 .mini>.raid-countdown{left:0;right:0;bottom:0;transform:none;max-width:none;padding:4px 8px;gap:4px 8px;font-size:13px}
+/* Co-stream tiles stack on their own: lift the followed one, or the others are drawn over the mini player. */
+.watch .live-shell>.live-slot:has(>.mini),.costream-pip .pip-tile:has(.mini){z-index:35}
 /* Room to scroll the footer clear of it: Take It Down stays reachable on every page. */
 body:has(.live-player.mini) .site-footer{margin-bottom:304px}
 /* The watch page's column narrows with the window (side menu, chat and gaps take 680px); stay smaller than its player. */
