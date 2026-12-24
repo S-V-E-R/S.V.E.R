@@ -38,18 +38,20 @@ Specs are in [docs/](docs). API paths are under `apps/api/crates/sver/src/`, web
 | Feature | Spec | API | Web | Mobile |
 | --- | --- | --- | --- | --- |
 | Sign-in and accounts | [LOGIN](docs/LOGIN.md) | `auth.rs`, `oauth.rs`, `account.rs`, `security.rs` | `app/login`, `app/signup`, `app/settings` | `app/sign-in.tsx`, `src/auth.tsx` |
-| Profiles and channel pages | [PROFILES](docs/PROFILES.md), [CHANNEL_ADDITIONS](docs/CHANNEL_ADDITIONS.md) | `profiles.rs`, `social.rs`, `studio.rs`, `wall.rs`, `persona.rs` | `app/[username]`, `app/studio/channel` | `app/(tabs)/following.tsx` |
+| Profiles and channel pages | [PROFILES](docs/PROFILES.md), [CHANNEL_ADDITIONS](docs/CHANNEL_ADDITIONS.md) | `profiles.rs`, `social.rs`, `studio.rs`, `wall.rs`, `persona.rs` | `app/[username]`, `app/studio/channel` | `app/watch/[username].tsx` |
 | Live streaming and playback | [LIVE_STREAMS](docs/LIVE_STREAMS.md) | `streams.rs`, `streams/`, `playback.rs`, `integrity.rs`, `raids.rs` | `app/[username]/live`, `app/studio/stream`, `components/LivePlayer.tsx` | `app/watch/[username].tsx`, `src/player.tsx` |
-| Chat and moderation | [LIVE_STREAMS](docs/LIVE_STREAMS.md), [COMMUNITY](docs/COMMUNITY.md), [LINKED_CHAT](docs/LINKED_CHAT.md) | `chat.rs`, `moderation.rs`, `commands.rs`, `bot.rs`, `emotes.rs`, `linked_chat.rs` | `components/Chat.tsx`, `app/studio/chat` | `src/chat.tsx`, `src/mod-tools.tsx` |
+| Chat and moderation | [LIVE_STREAMS](docs/LIVE_STREAMS.md), [COMMUNITY](docs/COMMUNITY.md) | `chat.rs`, `moderation.rs`, `commands.rs`, `bot.rs`, `emotes.rs`, `outside_emotes.rs` | `components/Chat.tsx`, `app/studio/chat`, `app/studio/emotes` | `src/chat.tsx`, `src/mod-tools.tsx` |
+| Linked chat, restreaming and Bluesky posts | [LINKED_CHAT](docs/LINKED_CHAT.md), [COMMUNITY](docs/COMMUNITY.md) | `linked_chat.rs`, `restream.rs`, `bluesky.rs` | `app/studio/linked-chat`, `app/studio/restream`, `app/studio/bluesky` | - |
 | MAGNet and discovery | [MAGNET](docs/MAGNET.md) | `magnet.rs`, `discovery.rs` | `app/page.tsx`, `app/magnet`, `app/browse`, `app/search`, `components/home` | `app/(tabs)/index.tsx`, `app/(tabs)/browse.tsx` |
 | Factions | [FACTIONS](docs/FACTIONS.md) | `factions/` | `app/factions`, `app/war-map`, `app/choose-side`, `lib/factions.ts` | `src/theme.ts` |
 | Guilds and co-streams | [GUILDS](docs/GUILDS.md) | `guilds/`, `squads.rs` | `app/guilds`, `app/g`, `app/squads`, `app/studio/squads` | `src/chat.tsx` (shared chat) |
-| Subscriptions, Valor and payouts | [SUPPORT](docs/SUPPORT.md) | `support.rs`, `subs.rs`, `payouts.rs`, `ledger.rs`, `stripe.rs`, `tiers.rs`, `money.rs`, `app_store.rs` | `app/wallet`, `app/studio/payouts`, `components/Subscribe.tsx` | `app/wallet.tsx`, `src/valor.tsx`, `src/subscribe.tsx` |
+| Subscriptions, Valor and payouts | [SUPPORT](docs/SUPPORT.md) | `support.rs`, `subs.rs`, `payouts.rs`, `ledger.rs`, `stripe.rs`, `tiers.rs`, `money.rs`, `app_store.rs`, `engagement.rs` (loyalty points and rewards) | `app/wallet`, `app/studio/payouts`, `app/studio/rewards`, `components/Subscribe.tsx` | `app/wallet.tsx`, `src/valor.tsx`, `src/subscribe.tsx` |
+| Charity streams, Good Works and Lights | [SUPPORT](docs/SUPPORT.md) ("Shine") | `shine.rs`, `lights.rs` | `app/studio/shine`, `app/admin/shine` | - |
 | CrowdSync and Plays | [CROWDSYNC](docs/CROWDSYNC.md), [PLAYS](docs/PLAYS.md) | `boards.rs`, `crowd.rs`, `skills.rs`, `surge.rs`, `gateway.rs`, `catalog.rs`, `plays.rs` | `app/crowdsync`, `app/studio/board`, `components/Board.tsx`, `components/PlaysControls.tsx` | `src/crowd.tsx`, `src/plays.tsx`, `src/skills.tsx` |
 | VODs and clips | [VODS_CLIPS](docs/VODS_CLIPS.md) | `videos/` | `app/videos`, `app/clips`, `app/studio/videos` | - |
 | Beacons | [BEACONS](docs/BEACONS.md) | `beacons/` | `app/beacons`, `app/studio/beacons` | `app/(tabs)/beacons.tsx` |
 | Notifications and messages | [NOTIFICATIONS](docs/NOTIFICATIONS.md), [COMMUNITY](docs/COMMUNITY.md) | `alerts.rs`, `dms.rs`, `staff_push.rs`, `jobs.rs` (mail) | `app/notifications`, `app/messages`, `app/settings/notifications` | `app/alerts.tsx`, `src/push.ts` |
-| Progression and achievements | [PROGRESSION](docs/PROGRESSION.md), [ACHIEVEMENTS](docs/ACHIEVEMENTS.md) | `progression.rs`, `achievements.rs`, `engagement.rs`, `lights.rs` | `components/shell/DailyOrders.tsx`, `components/Achievements.tsx` | - |
+| Progression and achievements | [PROGRESSION](docs/PROGRESSION.md), [ACHIEVEMENTS](docs/ACHIEVEMENTS.md) | `progression.rs`, `achievements.rs` | `components/shell/DailyOrders.tsx`, `components/Achievements.tsx` | - |
 | Staff, safety and Take It Down | [ADMIN](docs/ADMIN.md), [TAKE_IT_DOWN](docs/TAKE_IT_DOWN.md) | `safety.rs`, `safety/`, `take_down.rs`, `bans.rs`, `switches.rs`, `staff_console.rs`, `staff_streams.rs` | `app/admin`, `app/take-it-down` | `src/safety.tsx` (report and block) |
 | Analytics | [ANALYTICS](docs/ANALYTICS.md) | `analytics.rs`, `analytics/`, `ravens_eye.rs` | `app/studio/analytics`, `app/admin/ravens-eye` | - |
 | Overlays, OBS and developer apps | [OVERLAYS](docs/OVERLAYS.md), [OBS](docs/OBS.md), [DEVELOPER_PLATFORM](docs/DEVELOPER_PLATFORM.md) | `overlays.rs`, `devapps.rs`, `events.rs`, `probe.rs` | `app/overlay`, `app/dock`, `app/developers`, `app/settings/developer`, `app/go` | - |
@@ -154,7 +156,7 @@ There are two more opt-in tests. The [Rust/SRS ingest test](docs/LIVE_STREAMS.md
 ## Finding something to work on
 
 - [docs/ROADMAP.md](docs/ROADMAP.md) says what is done and what is not.
-- Each spec in [docs/](docs) has a status line and a "Done when" list; what is unmet or marked not built is what is left.
+- Most specs in [docs/](docs) have a "Done when" list; what is unmet or marked not built is what is left.
 - Bug fixes are always welcome. Open an issue before building a new feature. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Provider and production setup
