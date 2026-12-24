@@ -1104,7 +1104,7 @@ The user approved items 1-19 as drafted, together with fixes 20-23.
 
 ## Parity additions: Joe's decisions, October 3, 2026 (2:34 PM ET)
 
-The parity audit (`docs/PROFILES_PARITY.md`) found 9 legacy features that Module 2 neither had nor deferred. Joe decided to build all 9 before closing Profiles. These are his decisions. Each one lists the rules, the edge cases and the acceptance tests. Migration `0009_profile_parity.sql` carries the schema for all of them.
+The October 2026 parity audit found 9 legacy features that Module 2 neither had nor deferred. Joe decided to build all 9 before closing Profiles. These are his decisions. Each one lists the rules, the edge cases and the acceptance tests. Migration `0009_profile_parity.sql` carries the schema for all of them.
 
 ### P1. Share / copy link on channels
 

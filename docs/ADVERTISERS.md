@@ -123,7 +123,7 @@ Each verified impression's price (the campaign's CPM ÷ 1,000) is split when it'
 - **Advertisers (`/advertise`):** campaigns with ordered, delivered and remaining impressions, a daily delivery chart against the pace line, verified vs. rejected impressions with reasons, impressions by placement and genre, clicks, spend, invoices, and Withdraw (after the end date, when not finished). A new campaign shows the live quote and availability.
 - **Streamers (Creator Studio → Ads):** the ads switch, Run ad break, breaks run, verified impressions and ad earnings per day.
 - **Viewers (Wallet):** Ad Valor balance and history.
-- **Staff (`/admin/ads`):** the review queue, the rate card, inventory (forecast, committed, sellable per placement and day), every campaign's pace, rejected-impression reasons, refunds, and ad revenue by placement and split. Raven's Eye and open data get an "Ads" line.
+- **Staff (`/admin/ads/network`):** the review queue, the rate card, inventory (forecast, committed, sellable per placement and day), every campaign's pace, rejected-impression reasons, refunds, and ad revenue by placement and split. Raven's Eye and open data get an "Ads" line.
 
 ## Build order
 

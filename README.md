@@ -10,11 +10,10 @@ Read `AGENTS.md` before working in this repo. What's built and what's left is in
 - **Community:** [Guilds](docs/GUILDS.md), [Linked chat and restreaming](docs/LINKED_CHAT.md), [Community additions](docs/COMMUNITY.md), [Channel additions](docs/CHANNEL_ADDITIONS.md), [Notifications](docs/NOTIFICATIONS.md), [Discord bot](docs/DISCORD_BOT.md), [The Wall](docs/WALL.md)
 - **Progression:** [Progression](docs/PROGRESSION.md), [Achievements and cosmetics](docs/ACHIEVEMENTS.md), [Platform supporters and Founders](docs/SUPPORTERS.md)
 - **Creators and developers:** [Native alerts and overlays](docs/OVERLAYS.md), [OBS](docs/OBS.md), [SVER Desktop](docs/DESKTOP.md), [Developer platform](docs/DEVELOPER_PLATFORM.md), [S.V.E.R Plays](docs/PLAYS.md), [Fastmarch](docs/FASTMARCH.md)
-- **Apps:** [Mobile app for iOS and Android](docs/MOBILE.md)
+- **Apps:** [Mobile app for iOS and Android](docs/MOBILE.md), [Store setup](docs/STORE_SETUP.md), [Store release](docs/STORE_RELEASE.md)
 - **Revenue:** [S.V.E.R Ads](docs/ADVERTISERS.md), [Ad revenue sharing and Ad Valor](docs/ADS.md), [Merch store](docs/MERCH.md), [Creator storefronts](docs/STOREFRONTS.md)
 - **Staff and safety:** [Admin tools](docs/ADMIN.md), [Viewer analytics](docs/ANALYTICS.md), [Take It Down removals](docs/TAKE_IT_DOWN.md), [Load test](docs/LOAD_TEST.md)
-- **Look and voice:** [Design](docs/DESIGN.md), [Motion](docs/MOTION.md), [Copy](docs/COPY.md), [Lore](docs/LORE.md)
-- **Legacy carryover notes:** [Live streams legacy triage](docs/LIVE_STREAMS_LEGACY.md), [Profiles legacy parity](docs/PROFILES_PARITY.md) (October 2026 audits; they cite the retired legacy codebase and local working notes, neither of which is in this repository)
+- **Look and voice:** [Design](docs/DESIGN.md), [Mockups](docs/design/README.md), [Motion](docs/MOTION.md), [Copy](docs/COPY.md), [Lore](docs/LORE.md)
 
 ## Layout
 
@@ -32,41 +31,131 @@ docs          Module specifications and decision notes
 
 SVER Desktop and the S.V.E.R Plays game runner are built outside this repository. Desktop talks to the platform through the public API, and its builds are published at https://github.com/S-V-E-R/desktop-releases. Plays' platform side (the bridge and watchdog in `infra/plays`) lives here; the game runner is its own project.
 
+## Where to find a feature
+
+Specs are in [docs/](docs). API paths are under `apps/api/crates/sver/src/`, web paths under `apps/web/` and mobile paths under `apps/mobile/`. A dash means that app has no screen of its own for it.
+
+| Feature | Spec | API | Web | Mobile |
+| --- | --- | --- | --- | --- |
+| Sign-in and accounts | [LOGIN](docs/LOGIN.md) | `auth.rs`, `oauth.rs`, `account.rs`, `security.rs` | `app/login`, `app/signup`, `app/settings` | `app/sign-in.tsx`, `src/auth.tsx` |
+| Profiles and channel pages | [PROFILES](docs/PROFILES.md), [CHANNEL_ADDITIONS](docs/CHANNEL_ADDITIONS.md) | `profiles.rs`, `social.rs`, `studio.rs`, `wall.rs`, `persona.rs` | `app/[username]`, `app/studio/channel` | `app/(tabs)/following.tsx` |
+| Live streaming and playback | [LIVE_STREAMS](docs/LIVE_STREAMS.md) | `streams.rs`, `streams/`, `playback.rs`, `integrity.rs`, `raids.rs` | `app/[username]/live`, `app/studio/stream`, `components/LivePlayer.tsx` | `app/watch/[username].tsx`, `src/player.tsx` |
+| Chat and moderation | [LIVE_STREAMS](docs/LIVE_STREAMS.md), [COMMUNITY](docs/COMMUNITY.md), [LINKED_CHAT](docs/LINKED_CHAT.md) | `chat.rs`, `moderation.rs`, `commands.rs`, `bot.rs`, `emotes.rs`, `linked_chat.rs` | `components/Chat.tsx`, `app/studio/chat` | `src/chat.tsx`, `src/mod-tools.tsx` |
+| MAGNet and discovery | [MAGNET](docs/MAGNET.md) | `magnet.rs`, `discovery.rs` | `app/page.tsx`, `app/magnet`, `app/browse`, `app/search`, `components/home` | `app/(tabs)/index.tsx`, `app/(tabs)/browse.tsx` |
+| Factions | [FACTIONS](docs/FACTIONS.md) | `factions/` | `app/factions`, `app/war-map`, `app/choose-side`, `lib/factions.ts` | `src/theme.ts` |
+| Guilds and co-streams | [GUILDS](docs/GUILDS.md) | `guilds/`, `squads.rs` | `app/guilds`, `app/g`, `app/squads`, `app/studio/squads` | `src/chat.tsx` (shared chat) |
+| Subscriptions, Valor and payouts | [SUPPORT](docs/SUPPORT.md) | `support.rs`, `subs.rs`, `payouts.rs`, `ledger.rs`, `stripe.rs`, `tiers.rs`, `money.rs`, `app_store.rs` | `app/wallet`, `app/studio/payouts`, `components/Subscribe.tsx` | `app/wallet.tsx`, `src/valor.tsx`, `src/subscribe.tsx` |
+| CrowdSync and Plays | [CROWDSYNC](docs/CROWDSYNC.md), [PLAYS](docs/PLAYS.md) | `boards.rs`, `crowd.rs`, `skills.rs`, `surge.rs`, `gateway.rs`, `catalog.rs`, `plays.rs` | `app/crowdsync`, `app/studio/board`, `components/Board.tsx`, `components/PlaysControls.tsx` | `src/crowd.tsx`, `src/plays.tsx`, `src/skills.tsx` |
+| VODs and clips | [VODS_CLIPS](docs/VODS_CLIPS.md) | `videos/` | `app/videos`, `app/clips`, `app/studio/videos` | - |
+| Beacons | [BEACONS](docs/BEACONS.md) | `beacons/` | `app/beacons`, `app/studio/beacons` | `app/(tabs)/beacons.tsx` |
+| Notifications and messages | [NOTIFICATIONS](docs/NOTIFICATIONS.md), [COMMUNITY](docs/COMMUNITY.md) | `alerts.rs`, `dms.rs`, `staff_push.rs`, `jobs.rs` (mail) | `app/notifications`, `app/messages`, `app/settings/notifications` | `app/alerts.tsx`, `src/push.ts` |
+| Progression and achievements | [PROGRESSION](docs/PROGRESSION.md), [ACHIEVEMENTS](docs/ACHIEVEMENTS.md) | `progression.rs`, `achievements.rs`, `engagement.rs`, `lights.rs` | `components/shell/DailyOrders.tsx`, `components/Achievements.tsx` | - |
+| Staff, safety and Take It Down | [ADMIN](docs/ADMIN.md), [TAKE_IT_DOWN](docs/TAKE_IT_DOWN.md) | `safety.rs`, `safety/`, `take_down.rs`, `bans.rs`, `switches.rs`, `staff_console.rs`, `staff_streams.rs` | `app/admin`, `app/take-it-down` | `src/safety.tsx` (report and block) |
+| Analytics | [ANALYTICS](docs/ANALYTICS.md) | `analytics.rs`, `analytics/`, `ravens_eye.rs` | `app/studio/analytics`, `app/admin/ravens-eye` | - |
+| Overlays, OBS and developer apps | [OVERLAYS](docs/OVERLAYS.md), [OBS](docs/OBS.md), [DEVELOPER_PLATFORM](docs/DEVELOPER_PLATFORM.md) | `overlays.rs`, `devapps.rs`, `events.rs`, `probe.rs` | `app/overlay`, `app/dock`, `app/developers`, `app/settings/developer`, `app/go` | - |
+| Ads | [ADS](docs/ADS.md), [ADVERTISERS](docs/ADVERTISERS.md) | `ads.rs`, `adserve.rs`, `adnet.rs` | `app/advertise`, `app/admin/ads`, `components/Ads.tsx` | - |
+| Storefronts, The Wall and supporters | [STOREFRONTS](docs/STOREFRONTS.md), [WALL](docs/WALL.md), [SUPPORTERS](docs/SUPPORTERS.md) | `store.rs`, `seats.rs`, `supporters.rs` | `app/store`, `app/wall`, `app/supporters` | `src/subscriptions.tsx` (cancel a membership) |
+| Discord bot | [DISCORD_BOT](docs/DISCORD_BOT.md) | `discord/` | `app/studio/discord`, `app/admin/discord` | - |
+
+Watch the names: `wall.rs` is the wall of posts on a profile. The Wall at `/wall` is `seats.rs`. Merch ([MERCH](docs/MERCH.md)) has no code of its own.
+
+**Web** (`apps/web`): `app/` holds the routes, one folder per URL; `components/` the shared React parts; `lib/` data and logic, with `*.test.mts` tests beside it; `app/globals.css` and `styles/` the CSS.
+
+**API** (`apps/api`): one crate, `crates/sver`. `src/lib.rs` has config, the router and request checks; `src/main.rs` starts the background loops; integration tests are in `tests/`.
+
 ## Local development
 
-Install Rust (pinned by `rust-toolchain.toml`), Node 24 (pnpm comes through `corepack`) and Docker Desktop. Keep secrets outside this repository. Local configuration lives at `%USERPROFILE%\SVER-dev\login.env`; `login.env.example` lists the names. Generate your own database password and 32-byte encryption key. Never point this service at a production database; it refuses a database containing the legacy Prisma/User tables.
+You need:
+
+- Rust (the version in `rust-toolchain.toml`)
+- Node 24 (pnpm comes through `corepack`)
+- Docker Desktop
+- FFmpeg with ffprobe, for the API tests
+
+`scripts/dev.ps1` is written for Windows: it reads `%USERPROFILE%\SVER-dev\login.env` and runs `sver.exe`. On another system, set the same variables yourself and run `docker compose up -d --wait`, `cargo run` in `apps/api` and `corepack pnpm dev` in `apps/web`.
+
+### First time
+
+1. Make your settings file outside the repository. This never overwrites one you already have:
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$env:USERPROFILE\SVER-dev" | Out-Null
+   $config = "$env:USERPROFILE\SVER-dev\login.env"
+   if (-not (Test-Path $config)) { Copy-Item login.env.example $config }
+   ```
+
+2. In that file, set three values. The rest of the example works as it is.
+   - `SVER_DB_PASSWORD`: a password of your own, letters and digits.
+   - `DATABASE_URL`: the same password in place of `YOUR_LOCAL_PASSWORD`.
+   - `ENCRYPTION_KEY`: 32 random bytes in base64. This prints one:
+
+     ```powershell
+     $bytes = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes); [Convert]::ToBase64String($bytes)
+     ```
+
+3. Install the web packages: `cd apps/web; corepack pnpm install --frozen-lockfile; cd ../..`
+
+### Run it
+
+Start the database first, then the API (it applies the migrations as it starts), then the web app:
 
 ```powershell
 ./scripts/dev.ps1 database
-# In separate terminals:
-./scripts/dev.ps1 api
-./scripts/dev.ps1 web
+./scripts/dev.ps1 api    # in its own terminal
+./scripts/dev.ps1 web    # in another
 ```
 
-Open http://localhost:3000. Postgres is bound only to `127.0.0.1:15432`. Development uses Cloudflare's official Turnstile test keys. With no Resend key, mail stays encrypted in the local `mail_jobs` table; `./scripts/dev.ps1 mail` writes verification/reset links to `%USERPROFILE%\SVER-dev\mail-preview.txt`, outside the workspace. Treat that file as sensitive and delete it after testing. Sign-in and sign-up show a provider's button only once its client ID and secret are configured; account settings list unconfigured providers as "Not configured yet" with Connect disabled.
+Open http://localhost:3000. The mobile app has its own steps in [apps/mobile/README.md](apps/mobile/README.md).
+
+Postgres is bound only to `127.0.0.1:15432`. Never point this service at a production database; it refuses a database containing the legacy Prisma/User tables. Development uses Cloudflare's official Turnstile test keys. With no Resend key, mail stays encrypted in the local `mail_jobs` table; `./scripts/dev.ps1 mail` writes verification and reset links to `%USERPROFILE%\SVER-dev\mail-preview.txt`, outside the workspace. Treat that file as sensitive and delete it after testing. Sign-in and sign-up show a provider's button only once its client ID and secret are configured; account settings list unconfigured providers as "Not configured yet" with Connect disabled.
 
 ## Checks
 
-Install FFmpeg and ffprobe on the test machine. Module 8's integration test generates synthetic H.264/AAC segments and verifies the assembled MP4; it does not skip media validation when those tools are missing.
+Run the checks for each app you touched. Each line starts at the repository root.
 
 ```powershell
-./scripts/dev.ps1 test                      # reserved and WebSocket routes, login, profiles, streams, unit tests
+./scripts/dev.ps1 database
+./scripts/dev.ps1 test
 cd apps/api; cargo fmt --check; cargo clippy --all-targets -- -D warnings
 cd apps/web; corepack pnpm typecheck; corepack pnpm test; corepack pnpm lint; corepack pnpm build
-cd apps/mobile; corepack pnpm typecheck; corepack pnpm lint; corepack pnpm test; corepack pnpm bundle
+cd apps/mobile; corepack pnpm typecheck; corepack pnpm test; corepack pnpm lint; corepack pnpm bundle
 ```
 
-CI runs the same checks on every pull request and every push to main (`.github/workflows/ci.yml`), plus the integration kit tests, the `/credits` license check and a scan for leaked secrets. Integration tests require a local database named `sver_rebuild`; each run creates a uniquely named schema and removes only that schema. They use synthetic users and controlled HTTP responses, so no real email is sent. For the explicit live Resend simulator check, set `SVER_TEST_RESEND=1` only in the test process.
+### What one command runs
 
-Spacing check: `node scripts/check-spacing.cjs`. Browser-level checks: `node scripts/check-navigation.mjs` (against a built frontend on port 13001 and the local API), `node scripts/check-stream-studio.cjs <path-to-jsdom>` for a component check with mocked network traffic, and `node scripts/check-media.cjs` for the isolated real-media proof. The signup screens' jsdom check (`scripts/check-signup.cjs`) takes no argument and runs as part of `corepack pnpm test` in apps/web, so CI runs it too. The other `scripts/check-*.cjs` files (chat, discovery, factions, game catalog, Plays, roadmap, shell, teams) are component checks that take a path to jsdom or Playwright (whichever the script names) as their argument. After changing API crates or web dependencies, regenerate the license list with `node scripts/credits.mjs`; CI fails when `/credits` is stale.
+| Command | Runs |
+| --- | --- |
+| `./scripts/dev.ps1 test` | Reserved names, WebSocket routes, the login, profiles (including Take It Down) and streams suites, unit tests |
+| `corepack pnpm test` in `apps/web` | The tests in `lib/` (including the social-link URL templates); component checks for signup, chat, discovery, roadmap, shell, stream studio, Take It Down, push, mini player, board and season; the spacing check |
+| `corepack pnpm test` in `apps/mobile` | The tests in `src/` |
 
-Also local only, not run in CI: `node scripts/check-profile-parity.mjs [origin]` drives headless Chrome against a built frontend (default `http://127.0.0.1:13001`) with synthetic users; it needs `DATABASE_URL` pointing at the local `sver_rebuild` database and the API running with `APP_ORIGIN` set to the web origin. `node --test scripts/link-templates.test.mjs` tests the social-link URL templates. `python scripts/check-plays-bridge.py` and `python scripts/check-plays-watchdog.py` test the Plays bridge and watchdog in `infra/plays`; neither needs a running game or network.
+The API tests need the local database named `sver_rebuild`, FFmpeg and ffprobe. Each run creates a uniquely named schema and removes only that schema. They use synthetic users and controlled HTTP responses, so no real email is sent. The video tests make real H.264/AAC segments and check the assembled MP4; they do not skip when FFmpeg is missing.
 
-The anonymous removal form also has a component check: `node scripts/check-take-it-down.cjs <path-to-jsdom>`. Its backend acceptance cases run within the Profiles integration suite, using generated non-sensitive images and a fake cache-purge service.
+Two API tests guard shared lists. Reserved usernames are in `apps/api/crates/sver/src/reserved.rs`: `tests/reserved_routes.rs` fails if a top-level entry of `apps/web/app` or `apps/web/public`, or the first path segment of a `source` in `apps/web/next.config.ts`, is missing from it. `tests/websocket_routes.rs` fails when an API WebSocket route is not upgraded by `infra/nginx-sver-stage.conf`.
 
-The opt-in Rust/SRS ingest test also checks real callbacks, media decoding, reconnect, rotation and Stop against an isolated database and disposable media server. See [prerequisites and run command](docs/LIVE_STREAMS.md#integrated-rustsrs-ingest-proof--october-3); it is separate from normal CI and does not establish OBS/browser/CDN acceptance.
+### What CI runs
 
-The single reserved-username list is `apps/api/crates/sver/src/reserved.rs`; `tests/reserved_routes.rs` fails if any `apps/web/app` or `apps/web/public` top-level entry or the first path segment of any `source` (redirect, rewrite or header) in `apps/web/next.config.ts`, is not reserved. Likewise, every API WebSocket route must be upgraded by `infra/nginx-sver-stage.conf`; `tests/websocket_routes.rs` fails when one isn't.
+On every pull request and every push to main (`.github/workflows/ci.yml`): everything above, plus the integration kit tests, the Plays bridge and watchdog checks, the `/credits` license check and a secret scan. After changing API crates or web dependencies, regenerate the license list with `node scripts/credits.mjs`; CI fails when `/credits` is stale.
+
+### Run by hand
+
+CI does not run these.
+
+| Check | Command | Needs |
+| --- | --- | --- |
+| Teams, game catalog, Plays and factions pages | `node scripts/check-<teams, game-catalog, plays or factions>.cjs <path-to-playwright>` | A built web app (`pnpm build`), Microsoft Edge, and port 8080 free (stop your local API) |
+| Navigation | `node scripts/check-navigation.mjs` | A built web app on port 13001, the local API and the dev database |
+| Profile pages | `node scripts/check-profile-parity.mjs [origin]` | A built web app (default `http://127.0.0.1:13001`), `google-chrome` and `psql` on the path, `DATABASE_URL` for the local `sver_rebuild`, and the API run with `APP_ORIGIN` set to the web origin |
+| Real media | `node scripts/check-media.cjs` | Docker and FFmpeg |
+| The publish script | `./scripts/check-publish.ps1` | Git and gitleaks |
+
+There are two more opt-in tests. The [Rust/SRS ingest test](docs/LIVE_STREAMS.md#integrated-rustsrs-ingest-proof--october-3) checks real callbacks, decoding, reconnect, rotation and Stop against a disposable media server; it does not show that OBS, browsers or the CDN work. For the live Resend simulator check, set `SVER_TEST_RESEND=1` only in the test process.
+
+## Finding something to work on
+
+- [docs/ROADMAP.md](docs/ROADMAP.md) says what is done and what is not.
+- Each spec in [docs/](docs) has a status line and a "Done when" list; what is unmet or marked not built is what is left.
+- Bug fixes are always welcome. Open an issue before building a new feature. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Provider and production setup
 
