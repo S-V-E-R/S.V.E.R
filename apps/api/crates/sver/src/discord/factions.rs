@@ -584,6 +584,36 @@ pub async fn territory_posts(app: &App) -> Res<()> {
     Ok(())
 }
 
+/// Every five minutes: the S.V.E.R war season that just ended is announced once, during its break
+/// (docs/DISCORD_BOT.md; Joe's wording, December 24, 2026).
+pub async fn season_result(app: &App) -> Res<()> {
+    let settings = home::settings(app).await;
+    let Some(channel) = news(&settings).filter(|_| home::on(&settings, "factions_on")) else {
+        return Ok(());
+    };
+    // Recorded in the same transaction as the post, so a failed post is tried again.
+    let mut tx = app.db.begin().await?;
+    let ended: Option<(i32, Vec<String>, DateTime<Utc>)> = sqlx::query_as("WITH posted AS (INSERT INTO discord_season_posts(season_id) SELECT id FROM faction_seasons WHERE finished_at IS NOT NULL AND next_starts_at>now() ON CONFLICT DO NOTHING RETURNING season_id)
+        SELECT s.number,s.winners,s.next_starts_at FROM posted p JOIN faction_seasons s ON s.id=p.season_id")
+        .fetch_optional(&mut *tx).await?;
+    let Some((number, winners, next)) = ended else {
+        return Ok(());
+    };
+    let text = format!(
+        "{} {} the light.\n\nSeason {number} is over. You can switch factions until <t:{}:F>, when Season {} starts.\n{}/war-map",
+        crate::factions::names(&winners),
+        if winners.len() == 1 { "holds" } else { "share" },
+        next.timestamp(),
+        number + 1,
+        app.config.origin
+    );
+    let message = json!({"content": text, "allowed_mentions": {"parse": []}});
+    if send(app, &channel, message).await.is_some() {
+        tx.commit().await?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

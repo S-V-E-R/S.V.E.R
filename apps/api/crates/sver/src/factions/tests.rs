@@ -1054,6 +1054,45 @@ async fn exercise(app: App) {
             .unwrap()["can_choose"],
         true
     );
+    // Every member hears the result once: the badge only for those who earned it.
+    let notices: Vec<(String, String, String, bool, bool)> = sqlx::query_as("SELECT m.faction,n.payload->>'title',n.payload->>'body',r.user_id IS NOT NULL,n.user_id='faction-late' FROM notifications n JOIN faction_members m ON m.user_id=n.user_id LEFT JOIN faction_rewards r ON r.user_id=n.user_id WHERE n.kind='season'")
+        .fetch_all(&mut *db).await.unwrap();
+    let told: i64 = sqlx::query_scalar("SELECT count(*) FROM faction_members m JOIN channel_users c ON c.id=m.user_id AND c.eligible")
+        .fetch_one(&mut *db).await.unwrap();
+    assert_eq!(notices.len() as i64, told);
+    for (faction, title, body, badge, _) in &notices {
+        assert_eq!(title, "Season 1 is over: Myria won");
+        let result = match (faction.as_str(), badge) {
+            (_, true) => "Your side won, and the Season 1 badge is on your profile.",
+            ("myria", false) => "Your side won.",
+            _ => "Next season, the map is redrawn.",
+        };
+        assert_eq!(
+            *body,
+            format!("{result} You can switch factions until Season 2 starts.")
+        );
+    }
+    assert!(notices.iter().any(|n| n.3), "a winner with the badge");
+    assert!(notices.iter().any(|n| n.4 && !n.3), "a winner without it");
+    assert!(notices.iter().any(|n| n.0 != "myria"), "the other sides");
+    // Between seasons the switching text gets the date switching closes, never a past one.
+    let switching = status(
+        &mut db,
+        "faction-user-2",
+        season.ends_at + Duration::days(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(switching["free_switch_until"], Value::Null);
+    assert_eq!(switching["switch_closes_at"], json!(season.next_starts_at));
+    // The Hill still shows in the break, because the final scoreboard counts it.
+    let hill: String = sqlx::query_scalar("UPDATE faction_seasons SET hill='art' RETURNING hill")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    let summary = skirmish::summary(&mut db, season.ends_at).await.unwrap();
+    assert_eq!(summary["hill"]["genre"], json!(hill));
+    assert_eq!(summary["hill"]["holder"], "myria");
     let reward_count: i64 = sqlx::query_scalar("SELECT count(*) FROM faction_rewards")
         .fetch_one(&mut *db)
         .await
@@ -1077,6 +1116,14 @@ async fn exercise(app: App) {
             .await
             .unwrap(),
         reward_count
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications WHERE kind='season'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+        told,
+        "a replay tells nobody twice"
     );
     advance(&app, season.next_starts_at).await;
     let mut db = app.db.acquire().await.unwrap();

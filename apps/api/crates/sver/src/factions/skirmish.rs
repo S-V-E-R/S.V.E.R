@@ -131,15 +131,10 @@ pub async fn summary(db: &mut PgConnection, at: DateTime<Utc>) -> Res<Value> {
         None => None,
     };
     out["spotlight"] = json!(spot.map(|g| json!({"genre": g, "name": name})));
-    out["hill"] = match hill(db, at).await? {
-        Some(genre) => {
-            let row: Option<(String, Option<String>)> = sqlx::query_as("SELECT g.name,t.holder FROM faction_genres g LEFT JOIN faction_territories t ON t.genre=g.id AND t.season_id=(SELECT id FROM faction_seasons WHERE hill=$1 AND finished_at IS NULL ORDER BY number DESC LIMIT 1) WHERE g.id=$1")
-                .bind(&genre).fetch_optional(&mut *db).await?;
-            let (name, holder) = row.unwrap_or((genre.clone(), None));
-            json!({"genre": genre, "name": name, "holder": holder, "bonus": HILL_BONUS})
-        }
-        None => Value::Null,
-    };
+    // Kept through the break: the final scoreboard counts it.
+    let hill: Option<(String, String, Option<String>)> = sqlx::query_as("SELECT g.id,g.name,t.holder FROM faction_seasons s JOIN faction_genres g ON g.id=s.hill LEFT JOIN faction_territories t ON t.genre=g.id AND t.season_id=s.id WHERE s.number=(SELECT max(number) FROM faction_seasons WHERE starts_at<=$1)")
+        .bind(at).fetch_optional(&mut *db).await?;
+    out["hill"] = json!(hill.map(|(genre, name, holder)| json!({"genre": genre, "name": name, "holder": holder, "bonus": HILL_BONUS})));
     Ok(out)
 }
 

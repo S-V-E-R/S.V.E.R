@@ -325,7 +325,25 @@ async fn finish(db: &mut PgConnection, season: &Season, at: DateTime<Utc>) -> Re
     // Rewards go to real members who fought for the winning side this season: verified, eligible,
     // and with influence earned for that faction. Joining the winner at the end earns nothing.
     sqlx::query("INSERT INTO faction_rewards(season_id,user_id,faction,awarded_at) SELECT $1,m.user_id,m.faction,$2 FROM faction_members m JOIN channel_users c ON c.id=m.user_id AND c.eligible JOIN users u ON u.id=m.user_id AND u.email_verified WHERE m.faction=ANY($3) AND EXISTS(SELECT 1 FROM faction_influence i JOIN faction_weeks w ON w.id=i.week_id WHERE w.season_id=$1 AND i.user_id=m.user_id AND i.faction=m.faction AND i.points>0) ON CONFLICT DO NOTHING")
-        .bind(season.id).bind(at).bind(winners).execute(db).await?;
+        .bind(season.id).bind(at).bind(&winners).execute(&mut *db).await?;
+    // Every member hears the result once, on the bell only. After an outage longer than the break
+    // the next season starts in this same transaction, so switching isn't offered.
+    let switching = if at < season.next_starts_at {
+        format!(
+            " You can switch factions until Season {} starts.",
+            season.number + 1
+        )
+    } else {
+        String::new()
+    };
+    sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) SELECT gen_random_uuid()::text,m.user_id,'season',m.user_id,'season:'||$1,jsonb_build_object('title',$2::text,'body',CASE WHEN r.user_id IS NOT NULL THEN $3 WHEN m.faction=ANY($4) THEN 'Your side won.' ELSE 'Next season, the map is redrawn.' END||$5,'url','/war-map')
+        FROM faction_members m JOIN channel_users c ON c.id=m.user_id AND c.eligible LEFT JOIN faction_rewards r ON r.season_id=$1 AND r.user_id=m.user_id ON CONFLICT DO NOTHING")
+        .bind(season.id)
+        .bind(format!("Season {} is over: {} won", season.number, super::names(&winners)))
+        .bind(format!("Your side won, and the Season {} badge is on your profile.", season.number))
+        .bind(&winners)
+        .bind(switching)
+        .execute(db).await?;
     Ok(())
 }
 

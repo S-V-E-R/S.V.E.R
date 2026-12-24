@@ -168,7 +168,7 @@ Approved by Joe after the Fable UI review. These hold for every page from now on
 - **Sign-up.** Step 1 shows the three crests with "You'll pick your side next". The username field shows "Your channel: sver.tv/{name}" once it's free. The stepper stays on one line; on phones only the current step keeps its label. Only configured sign-in providers are shown, never disabled placeholders.
 - **Channel page.** No banner means the owner's crest and home city (The Kiln, Selenne, Aurel) on the faction tint. There's no stock page label or welcome line. Owners don't see the take-down link on their own page.
 - **War map.** The map comes first, with "How ground is taken" under the Accord. Touch screens get "tap" copy instead of "hover". The standing and season notices follow the map.
-- **Faction hub.** "Live with {faction}" comes before the story. Season dates show the day only. The scoreboard says "6 territories" and "weeks of ground held".
+- **Faction hub.** "Live with {faction}" comes before the story. Season dates show the day and hour in the reader's own time (December 24, 2026: the day alone, in UTC, was a day late for people in the US). The scoreboard says "6 territories" and "weeks of ground held".
 - **Watch page.** The turf strip above the player says whose ground the stream is on. Only the stage wears the streamer's theme. The chat sign-in prompt sits where the message box would be.
 - **Shell.** The top bar is solid and the sidebar is sticky. Sidebar live rows say "Live" instead of a 0 count. The info-page menu includes Browse, and its Enlist button is 44 px tall.
 - **Plain words.** No internals in copy: "Engagement Valor", not "EV", in daily orders; orders say what to do ("Press a button on a channel's board"). Reroll is a small text action.

@@ -2,28 +2,33 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Crest } from "./FactionIdentity";
 import { factions, factionInfo, type Faction } from "../lib/factions";
-import { type War, contest, inPlay, utcDate, utcDay } from "../lib/war";
+import { type War, contest, inPlay, lastBattle } from "../lib/war";
+import { LocalTime } from "./Text";
 
 const utcTime = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso)) + " UTC";
 
 export function WarStanding({ war }: { war: War }) {
   const skirmish = war.season && !war.season.finished ? war.skirmish : undefined;
-  return <div className="war-standing">{war.season ? <p className="eyebrow">Season {war.season.number} · {war.season.finished ? `Break · next season ${utcDay(war.season.next_starts_at)}` : `Ends ${utcDay(war.season.ends_at)}`}</p> : <p>The first season has not started.</p>}
+  return <div className="war-standing">{war.season ? <p className="eyebrow">Season {war.season.number} · {war.season.finished ? <>Break · next season <LocalTime iso={war.season.next_starts_at} /></> : <>Ends <LocalTime iso={war.season.ends_at} /></>}</p> : <p>The first season has not started.</p>}
+    {war.season?.finished && war.season.winners.length > 0 && <p><strong>{holdsTheLight(war.season.winners)}</strong></p>}
+    {war.season && !war.season.finished && war.previous_winners.length > 0 && <p className="muted">Season {war.season.number - 1} was won by {names(war.previous_winners)}.</p>}
     {skirmish?.active ? <p className="notice skirmish-notice"><strong>Skirmish Hour is on</strong> until {utcTime(skirmish.active.ends_at)}: influence counts {skirmish.multiplier}× (the usual per-person limits still apply).</p>
       : skirmish?.next && <p className="notice skirmish-notice"><strong>Next Skirmish Hour:</strong> {utcTime(skirmish.next.starts_at)}. For one hour, influence counts {skirmish.multiplier}×.</p>}
     {skirmish?.raid_night?.active ? <p className="notice skirmish-notice"><strong>Raid Night is on</strong> until {utcTime(skirmish.raid_night.active.ends_at)}: viewers who arrive by a raid from another faction earn {skirmish.multiplier}× watch influence.</p>
       : skirmish?.raid_night?.next && <p className="notice skirmish-notice"><strong>Next Raid Night:</strong> {utcTime(skirmish.raid_night.next.starts_at)}. For three hours, cross-faction raids bring {skirmish.multiplier}× watch influence.</p>}
+    {war.season?.finished && war.skirmish?.hill?.holder && <p className="notice skirmish-notice"><strong>King of the Hill: {war.skirmish.hill.name}.</strong> {factionInfo(war.skirmish.hill.holder).name} held it when the season ended, which counts as {war.skirmish.hill.bonus} extra territories.</p>}
     {skirmish?.hill && <p className="notice skirmish-notice"><strong>King of the Hill: {skirmish.hill.name}.</strong> Influence there counts {skirmish.multiplier}× all season, and whoever holds it when the season ends gets {skirmish.hill.bonus} extra territories. {skirmish.hill.holder ? `${factionInfo(skirmish.hill.holder).name} holds it now.` : "Nobody holds it yet."}</p>}
     {skirmish?.spotlight && <p className="notice skirmish-notice"><strong>Territory Spotlight today:</strong> {skirmish.spotlight.name ?? skirmish.spotlight.genre}. Influence earned there counts {skirmish.multiplier}× until midnight UTC.</p>}
     <div className="war-bar" aria-label="Territories held">{war.scoreboard.filter(s => s.territories > 0).map(s => <span key={s.faction} data-theme={s.faction} style={{ flex: s.territories }} title={`${factionInfo(s.faction).name}: ${s.territories} territories`} />)}</div>
     <ul className="war-scoreboard">{war.scoreboard.map(s => <li key={s.faction}><Link href={`/factions/${s.faction}`}><Crest faction={s.faction} size={24} />{factionInfo(s.faction).name}</Link><strong>{s.territories} {s.territories === 1 ? "territory" : "territories"}</strong><span className="muted" title="Weeks each category was held this season, added up. It breaks ties at the end of the season.">{s.genre_weeks} weeks of ground held</span></li>)}</ul>
   </div>;
 }
+const names = (factions: Faction[]) => {
+  const all = factions.map(f => factionInfo(f).name);
+  return all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`;
+};
 /** "Myria holds the light." or, for joint winners, "Myria and Glint share the light." (docs/MOTION.md §2). */
-export function holdsTheLight(winners: Faction[]) {
-  const names = winners.map(w => factionInfo(w).name);
-  return names.length === 1 ? `${names[0]} holds the light.` : `${names.slice(0, -1).join(", ")} and ${names.at(-1)} share the light.`;
-}
+export const holdsTheLight = (winners: Faction[]) => `${names(winners)} ${winners.length === 1 ? "holds" : "share"} the light.`;
 /** After a season ends: "Your side won." for the winners, otherwise the map is redrawn. */
 export const seasonLine = (winners: Faction[], faction: Faction | null) => faction && winners.includes(faction) ? "Your side won." : "Next season, the map is redrawn.";
 
@@ -47,7 +52,7 @@ export function FrontLine({ war, faction, signedIn, replay }: { war: War | null;
       : !faction && lead ? `Three factions fight over every category. ${factionInfo(lead.faction).name} leads, ${lead.territories} of ${inPlay(war)}.`
       : lead ? `${factionInfo(lead.faction).name} leads with ${lead.territories} ${lead.territories === 1 ? "territory" : "territories"}.${contested ? ` ${contested} contested.` : ""}`
         : total ? `The war is level at ${ranked[0].territories} territories.${contested ? ` ${contested} contested.` : ""}` : "No territory has been taken yet.";
-  const sub = finished ? `${seasonLine(finished.winners, faction)} Next season starts ${utcDay(finished.next_starts_at)}.`
+  const sub = finished ? <>{seasonLine(finished.winners, faction)} Next season starts <LocalTime iso={finished.next_starts_at} />.</>
     : faction ? `Every stream, watch and chat takes ground for ${factionInfo(faction).name}. Territory changes at weekly checkpoints.`
     : signedIn ? "You haven\u2019t picked a side yet. Choose the faction that sounds like you."
       : "Pick a side, and everything you stream, watch and chat takes ground for it.";
@@ -70,10 +75,10 @@ export function RecoveryNote({ war }: { war: War | null }) {
   const open = war.week && !war.week.completed;
   return <section className="panel" aria-labelledby="recovery-h"><h2 id="recovery-h">After a loss</h2>
     <p>Losing a territory does not remove a faction, and it does not change who MAGNet features.</p>
-    {open ? <p>This week&apos;s influence counts only until the checkpoint on {utcDate(war.week!.ends_at)}. The next week starts fresh, and members choose a new target. A held genre stays with its holder on a tie or a narrow lead.</p>
-      : war.season?.finished ? <p>The season is on break until {utcDay(war.season.next_starts_at)}. Genres return to home turf and influence starts over. Switching factions is open during the break.</p>
+    {open ? <p>{lastBattle(war) ? <>This is the season&apos;s last battle. Its influence counts only until <LocalTime iso={war.week!.ends_at} />.</> : <>This week&apos;s influence counts only until the checkpoint on <LocalTime iso={war.week!.ends_at} />. The next week starts fresh, and members choose a new target.</>} A held genre stays with its holder on a tie or a narrow lead.</p>
+      : war.season?.finished ? <p>The season is on break until <LocalTime iso={war.season.next_starts_at} />. Genres return to home turf and influence starts over. Until then you can <Link href="/choose-faction">switch factions</Link>.</p>
         : <p>No checkpoint is on the calendar yet.</p>}
-    {war.season && !war.season.finished && <p>This season ends {utcDay(war.season.ends_at)}. Every genre then returns to its home turf.</p>}
+    {war.season && !war.season.finished && <p>This season ends <LocalTime iso={war.season.ends_at} />. Every genre then returns to its home turf.</p>}
   </section>;
 }
 

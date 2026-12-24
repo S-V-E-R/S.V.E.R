@@ -1158,6 +1158,27 @@ async fn factions(e: &Env) {
     let reply = ask("t1", "913", false, 2, json!({"name": "territories"})).await;
     assert!(reply.contains("**Fighting** · Glint"), "{reply}");
 
+    // The war season's result: nothing while it runs, then posted once in the break.
+    factions::season_result(&e.app).await.unwrap();
+    assert!(!has(&taken(), "is over"));
+    e.sql("UPDATE faction_seasons SET finished_at=now(),winners='{myria,glint}',next_starts_at='2100-01-12T03:13:57Z'").await;
+    factions::season_result(&e.app).await.unwrap();
+    factions::season_result(&e.app).await.unwrap();
+    let c = taken();
+    assert_eq!(
+        c.iter()
+            .filter(|l| l.contains("Myria and Glint share the light.\\n\\nSeason 1 is over. You can switch factions until <t:4103406837:F>, when Season 2 starts."))
+            .count(),
+        1,
+        "{c:#?}"
+    );
+    // A season whose break is over isn't announced late.
+    e.sql("DELETE FROM discord_season_posts").await;
+    e.sql("UPDATE faction_seasons SET next_starts_at=now()-interval '1 minute',ends_at=now()-interval '2 minutes'").await;
+    factions::season_result(&e.app).await.unwrap();
+    assert!(!has(&taken(), "is over"));
+    e.sql("UPDATE faction_seasons SET finished_at=NULL,winners='{}',ends_at=now()+interval '30 days',next_starts_at=now()+interval '37 days'").await;
+
     // Role sync: Wolfsworn and the level band; the band role 910 already holds isn't the bot's.
     let reply = ask(
         "l1",

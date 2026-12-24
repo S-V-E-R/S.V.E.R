@@ -11,9 +11,12 @@ import { useChoreography } from "../../lib/choreography";
 import { send, useLoad } from "../../lib/client-api";
 import { FACTIONS, crestSrc, factionOf, type FactionSlug } from "../../lib/factions";
 import type { Chip, Sizes } from "../../lib/types";
+import { switchLine, type Switching } from "../../lib/war";
 
 type Step = "side" | "joined" | "profile" | "follow" | "ready";
-type Standing = { faction: FactionSlug | null; can_choose: boolean; free_switch_until: string | null };
+type Standing = Switching & { faction: FactionSlug | null; can_choose: boolean };
+/** "January 4 at 10:13 PM", in the reader's own time. */
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 type Profile = { display_name: string; bio: string; avatar: Sizes; revisions: { profile: number }; logo_style: LogoStyle };
 
 /**
@@ -66,7 +69,7 @@ function ChooseSide({ current, pick, onJoined, onKeep }: { current: FactionSlug 
       <h1 id="side-title">Choose your side</h1>
       <p>Every kind of creator belongs here. Your faction isn&apos;t about what you stream; it&apos;s about how you show up. Pick the people whose beliefs feel like yours.</p>
     </header>
-    {locked && current && <p className="notice">You&apos;re in {factionOf(current)?.name}. Your free switch has been used or has ended; you can switch between seasons.</p>}
+    {locked && standing && current && <p className="notice">You&apos;re in {factionOf(current)?.name}. Your free switch has been used or has ended. {switchLine(standing, when)}</p>}
     {error && <p className="notice error" role="alert">{error}</p>}
     <div className="faction-picks" role="radiogroup" aria-label="Faction">
       {FACTIONS.map(f => <button key={f.slug} type="button" role="radio" aria-checked={choice === f.slug} className={`faction-pick ${f.slug}`} disabled={locked && f.slug !== current} onClick={() => setChoice(f.slug)}>
@@ -115,12 +118,12 @@ const ceremony = (root: HTMLElement, { stagger }: typeof import("motion")): Anim
 
 function Joined({ slug, play, onPlayed, onNext }: { slug: FactionSlug; play: boolean; onPlayed: () => void; onNext: () => void }) {
   const f = factionOf(slug)!;
-  const [until, setUntil] = useState<string | null>(null);
+  const [standing, setStanding] = useState<Standing | null>(null);
   const [playing, setPlaying] = useState(play);
   const root = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const skip = useChoreography(root, playing ? ceremony : null, () => setPlaying(false));
-  useEffect(() => { send<Standing>("GET", "/api/me/faction").then(r => r.ok && setUntil(r.data.free_switch_until)); }, []);
+  useEffect(() => { send<Standing>("GET", "/api/me/faction").then(r => r.ok && setStanding(r.data)); }, []);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => { if (play) onPlayed(); }, [play, onPlayed]);
   return <section ref={root} className={playing ? "onboarding-step joined frame ceremony" : "onboarding-step joined frame"} aria-labelledby="joined-title">
@@ -138,7 +141,7 @@ function Joined({ slug, play, onPlayed, onNext }: { slug: FactionSlug; play: boo
       <div data-play><strong>Your colors</strong><span>The whole site now wears {f.name}&apos;s colors.</span></div>
       <div data-play><strong>Your crest</strong><span>Shown on your channel, your player card and next to your name.</span></div>
       <div data-play><strong>Your side</strong><span><Link href={`/factions/${slug}`}>The {f.name} hub</Link> and <Link href="/war-map">the war map</Link> show where your side stands this season.</span></div>
-      <div data-play><strong>Your switch</strong><span>{until ? `One free switch until ${new Date(until).toLocaleDateString(undefined, { month: "long", day: "numeric" })}, then only between seasons.` : "Switching opens between seasons."}</span></div>
+      <div data-play><strong>Your switch</strong><span>{standing ? switchLine(standing, when) : "Switching opens between seasons."}</span></div>
     </div>
     <p className="joined-cry" data-play>{f.battleCry}</p>
     <button type="button" className="primary" onClick={onNext} data-play>Continue</button>
