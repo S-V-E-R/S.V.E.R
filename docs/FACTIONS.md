@@ -20,7 +20,7 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 - **Choosing a side shipped early** (October 4, 2026, with the UI rebuild): sign-up step 2, the one free switch within 7 days, the switch log, and faction colors and crests across the site. Accounts that existed before choose on their next visit (the sidebar and the home banner send them to the onboarding wizard at `/welcome`). Everything else in this spec still arrives with Module 4.
 - **Every account has a faction**, chosen at sign-up step 2 ("Choose your side", [DESIGN.md](DESIGN.md)). This applies to viewers and streamers alike (legacy limited factions to creator accounts).
 - Accounts imported from legacy keep their legacy faction; accounts with none choose on their next sign-in.
-- **Switching:** one free switch during the first 7 days after choosing; after that, only in the gap between seasons. Every switch is logged.
+- **Switching:** one free switch during the first 7 days after choosing; after that, only in the gap between seasons. Every switch is logged. The welcome page says which applies: the free switch and its deadline while it can still be used, the date the break closes, or the date switching opens again.
 - Switching never affects guild membership (guilds are cross-faction).
 - Influence already earned stays with the faction it was earned for.
 
@@ -60,7 +60,10 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 
 - Three calendar months, with a seven-day break between seasons (when switching is open; Joe, October 4, 2026).
 - **Winner:** the faction holding the most genres at the final checkpoint. Ties go to the faction with the most genre-weeks held during the season: each week counts whoever held a genre during that week, so week 1 counts and a flip at the final checkpoint doesn't.
-- **Rewards:** members of the winning faction who earned influence for it during the season (verified, eligible accounts) get a season badge and profile banner; the faction is featured on the homepage for the next season; bonus Valor once Valor exists (Module 6), credited then if earned earlier. Amounts live in tuning.
+- **Rewards:** members of the winning faction who earned influence for it during the season (verified, eligible accounts) get a season badge, the "Season N champion" tile on their profile ([PROFILES.md](PROFILES.md), "Showcase strip"; there is no profile banner, Joe, December 24, 2026); the faction is featured on the homepage for the next season; bonus Valor once Valor exists (Module 6), credited then if earned earlier. Amounts live in tuning.
+- **Telling members** (built December 24, 2026, migration 0230): when the season ends, every eligible member gets one notification on the bell, never a push or an email. It names the winner, says whether their side won and whether they earned the badge, and says switching is open. The bot posts the result once on Discord ([DISCORD_BOT.md](DISCORD_BOT.md)). Through the break the war map, hubs and home name the winner, and the war map and hubs keep the Hill's final holder; the next season's war map and hubs say who won the last one.
+- **The last battle** (Joe, December 24, 2026): the final week ends with the season, so it can be shorter than a week, and it counts as a full battle. No week follows it, so the war map and hubs say it is the last one and the council vote and moderator election are closed until the next season. That week's target and moderators still apply.
+- **Dates:** the season's end, the next season's start and the switching dates show in the reader's own time with the hour. Before the page's scripts load they show in UTC, marked "UTC".
 - **Rollover:** every genre returns to its faction's **home turf** for the new season; neutral genres return to neutral. All influence starts at zero.
 - **Season 1** starts on deployment (Joe, October 4, 2026). The 7-day free switch applies from each person's own choice. Joe authorized conservative starting influence weights and caps in private server tuning.
 - Season jobs are durable and replayable: a missed checkpoint or rollover runs once when the worker recovers, never twice.

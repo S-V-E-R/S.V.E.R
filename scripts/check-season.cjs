@@ -1,0 +1,100 @@
+// What the war pages say around a season's end (docs/FACTIONS.md, "Seasons"). Renders the real components in jsdom:
+// no browser, no server, and a fixed time zone.
+process.env.TZ = "America/New_York";
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { createRequire } = require("node:module");
+process.chdir(path.join(__dirname, ".."));
+const webRequire = createRequire(path.resolve("apps/web/package.json"));
+const { JSDOM } = webRequire("jsdom");
+const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/war-map", pretendToBeVisual: true });
+global.window = dom.window;
+global.document = dom.window.document;
+global.IS_REACT_ACT_ENVIRONMENT = true;
+const React = webRequire("react");
+const { act, createElement: h } = React;
+const { createRoot } = webRequire("react-dom/client");
+const { renderToString } = webRequire("react-dom/server");
+const ts = webRequire("typescript");
+function compile(file, dependencies = {}) {
+  const code = ts.transpileModule(fs.readFileSync(file, "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
+  const compiled = { exports: {} };
+  vm.runInThisContext(`(function(require,module,exports){${code}\n})`, { filename: file })(name => dependencies[name] || webRequire(name), compiled, compiled.exports);
+  return compiled.exports;
+}
+const link = { __esModule: true, default: ({ href, children }) => h("a", { href }, children) };
+const factions = compile("apps/web/lib/factions.ts");
+const war = compile("apps/web/lib/war.ts");
+const text = compile("apps/web/components/Text.tsx");
+const standings = compile("apps/web/components/WarStanding.tsx", { "next/link": link, "./FactionIdentity": { Crest: () => null }, "../lib/factions": factions, "../lib/war": war, "./Text": text });
+const { WarStanding, RecoveryNote } = standings;
+const { default: WarMap } = compile("apps/web/components/WarMap.tsx", { "next/link": link, "../lib/client-api": {}, "../lib/factions": factions, "../lib/war": war, "./FactionIdentity": { Crest: () => null }, "./TerritoryMap": { TerritoryMap: () => null }, "./Text": text, "./WarStanding": { ...standings, RivalryNote: () => null } });
+
+const END = "2027-01-05T03:13:57Z", NEXT = "2027-01-12T03:13:57Z";
+const genres = [{ id: "art", name: "Art" }];
+const answers = { board: { items: [], next_cursor: null, can_post: true, slow_seconds: 30 }, council: { my_vote: null, target: "art", votes: [], closes_at: END }, election: { candidate: false, my_vote: null, candidates: [], closes_at: END } };
+const { FactionCommunity } = compile("apps/web/components/FactionCommunity.tsx", {
+  "next/navigation": { useRouter: () => ({ refresh() {} }) }, "../lib/war": war, "./Text": text, "./UserChip": { UserChip: () => null }, "./Report": { ReportButton: () => null },
+  "../lib/client-api": { send: async (_, url) => ({ ok: true, data: answers[url.split("/").pop()] }), useLoad: load => React.useEffect(() => { void load(); }, [load]) },
+});
+let standing;
+const { Onboarding } = compile("apps/web/app/welcome/Onboarding.tsx", {
+  "next/link": link, "next/image": { __esModule: true, default: () => null }, "../screens": { SignupSteps: () => null }, "../../components/Avatar": {}, "../../components/Crest": {}, "../../components/LogoStyle": {}, "../../lib/choreography": {},
+  "../../lib/client-api": { send: async () => ({ ok: true, data: standing }) }, "../../lib/factions": factions, "../../lib/war": war,
+});
+
+const season = { number: 1, starts_at: "2026-10-05T03:13:57Z", ends_at: END, next_starts_at: NEXT, finished: false, winners: [] };
+const base = { as_of: "2027-01-03T12:00:00Z", season, week: { id: 1, ends_at: "2027-01-04T00:00:00Z", completed: false }, genres, scoreboard: [], previous_winners: [], history: [],
+  skirmish: { multiplier: 2, active: null, next: null, spotlight: { genre: "art", name: "Art" }, hill: { genre: "art", name: "Art", holder: "glint", bonus: 2 } } };
+const last = { ...base, as_of: "2027-01-05T01:00:00Z", week: { id: 2, ends_at: END, completed: false } };
+const over = winners => ({ ...last, season: { ...season, finished: true, winners }, week: { id: 2, ends_at: END, completed: true } });
+const root = createRoot(document.getElementById("root"));
+const show = async node => {
+  await act(async () => root.render(node));
+  return document.getElementById("root").textContent.replace(/\s+/g, " ");
+};
+const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote, { war: w })));
+
+(async () => {
+  let t = await page(base);
+  assert.match(t, /Ends Jan 4, 2027, 10:13 PM/, "the season's end shows in the reader's own time");
+  assert.match(t, /members choose a new target/);
+  assert.match(t, /until midnight UTC/);
+  assert.match(renderToString(h(WarStanding, { war: base })).replace(/<!-- -->/g, ""), /Jan 5, 2027, 3:13 AM UTC/, "before scripts run it is marked UTC");
+
+  t = await page(last);
+  assert.match(t, /season's last battle/);
+  assert.doesNotMatch(t, /new target|midnight UTC/);
+  assert.match(t, /until the season ends/, "the Spotlight can't outlast the season");
+
+  t = await page(over(["myria"]));
+  assert.match(t, /next season Jan 11, 2027, 10:13 PM/);
+  assert.match(t, /Myria holds the light\./);
+  assert.match(t, /Glint held it when the season ended/, "the Hill's final holder stays");
+  assert.match(await page(over(["myria", "glint"])), /Myria and Glint share the light\./);
+  assert.match(await page({ ...base, season: { ...season, number: 2 }, previous_winners: ["myria", "glint"] }), /Season 1 was won by Myria and Glint\./);
+
+  // A member's hub left open across the season's end: nothing to vote for in the last battle, nor in the break.
+  const hub = (votingOpen, lastBattle) => show(h(FactionCommunity, { faction: "myria", genres, votingOpen, lastBattle }));
+  assert.match(await hub(true, false), /Vote for next week’s target\. Voting closes Jan 4, 2027, 10:13 PM.*Closes Jan 4, 2027, 10:13 PM.*Stand for election/);
+  t = await hub(true, true);
+  assert.match(t, /Current target: Art.*Voting opens again next season.*Elections open again next season/);
+  assert.doesNotMatch(t, /Vote for|Stand for election/);
+  t = await hub(false, false);
+  assert.match(t, /Voting opens with the next season.*Elections open with the next season/);
+  assert.doesNotMatch(t, /Vote for|Stand for election/, "the old forms don't come back in the break");
+
+  assert.match(await show(h(WarMap, { initial: { ...base, genres: [], history: [{ ends_at: END, genres: [] }] } })), /Checkpoint historyJan 4, 2027, 10:13 PM/);
+
+  // The switching page says when switching closes before the member chooses, not only once they are locked out.
+  const welcome = (key, now) => { standing = { faction: "myria", can_choose: false, free_switch_until: null, between_seasons: false, switch_closes_at: null, next_switch_at: null, ...now }; return show(h(Onboarding, { key, username: "Mira", current: "myria", pick: null })); };
+  t = await welcome("open", { can_choose: true, between_seasons: true, switch_closes_at: NEXT });
+  assert.match(t, /You're in Myria\. Switching is open until January 11 at 10:13 PM/);
+  assert.match(await welcome("free", { can_choose: true, free_switch_until: END }), /One free switch until January 4 at 10:13 PM/);
+  assert.match(await welcome("locked", { next_switch_at: END }), /has been used or has ended\. You can switch again from January 4 at 10:13 PM/);
+  await act(async () => root.unmount());
+  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open and the switching page.");
+  process.exit(0);
+})().catch(error => { console.error(error); process.exit(1); });

@@ -4,7 +4,7 @@ import { publicMeta } from "../../../lib/seo";
 import { notFound } from "next/navigation";
 import { apiGet } from "../../../lib/server-api";
 import { isFaction, factionInfo, WORLD } from "../../../lib/factions";
-import type { War } from "../../../lib/war";
+import { lastBattle, type War } from "../../../lib/war";
 import type { Chip } from "../../../lib/types";
 import { Crest } from "../../../components/FactionIdentity";
 import { RecoveryNote, RivalryNote, WarStanding } from "../../../components/WarStanding";
@@ -39,9 +39,9 @@ export default async function Page({ params }: { params: Promise<{ faction: stri
       <a className="chip" href="#objective">This week</a><a className="chip" href="#live">Live</a>{data.is_member && <a className="chip" href="#council">Members</a>}<a className="chip" href="#lore">Story</a><a className="chip" href="#clips">Clips</a><a className="chip" href="#contributions">Contributions</a><a className="chip" href="#standings">Genre standings</a><a className="chip" href="#directory">Directory</a>
     </nav>
     <WarStanding war={data} />
-    {data.is_member ? <FactionObjective faction={faction} genres={data.genres} votingOpen={!!data.week && !data.week.completed} /> : <section className="panel" id="objective" aria-labelledby="objective-h"><h2 id="objective-h">This week&apos;s objective</h2><p>Members of {f.name} choose one genre together. The vote is not ranked by influence, and the tally stays inside the faction.</p></section>}
+    {data.is_member ? <FactionObjective faction={faction} genres={data.genres} votingOpen={!!data.week && !data.week.completed} lastBattle={lastBattle(data)} /> : <section className="panel" id="objective" aria-labelledby="objective-h"><h2 id="objective-h">This week&apos;s objective</h2><p>Members of {f.name} choose one genre together. The vote is not ranked by influence, and the tally stays inside the faction.</p></section>}
     <section id="live"><h2>Live with {f.name}</h2><p className="muted">Every channel gets a turn. Picks rotate every 30 seconds; viewer count does not set the order. <Link href={`/magnet/${faction}`}>Watch the {f.name} MAGNet channel</Link>, which moves between {f.name} streams on its own.</p>{data.live.length ? <StreamShelf streams={data.live} /> : <div className="empty-state"><p>No {f.name} streams are live right now.</p><p><Link href="/browse">Browse everything that&apos;s live</Link></p></div>}</section>
-    {data.is_member ? <FactionCommunity faction={faction} genres={data.genres} votingOpen={!!data.week && !data.week.completed} /> : <p className="panel">The War Council, community board and moderator elections are private to {f.name} members.</p>}
+    {data.is_member ? <FactionCommunity faction={faction} genres={data.genres} votingOpen={!!data.week && !data.week.completed} lastBattle={lastBattle(data)} /> : <p className="panel">The War Council, community board and moderator elections are private to {f.name} members.</p>}
     <section className="hub-lore panel" id="lore" aria-labelledby="lore-h"><h2 id="lore-h">The story of {f.name}</h2>
       <p className="lore-line">{f.line}</p><p>{f.lore}</p>
       <blockquote className="lore-telling"><p>&ldquo;{f.telling}&rdquo;</p><footer>{f.name}&rsquo;s telling of the Ashfall</footer></blockquote>

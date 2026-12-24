@@ -58,8 +58,8 @@ Defaults: **S** in-site, **P** push, **E** email. **Required** means always on f
 | Take It Down | Request received, status changes, outcome | Requester (by email; may have no account) | E, Required |
 | Take It Down | A request about your content | Uploader | S + E, Required |
 | Multistream | A restream destination failed or disconnected | Streamer | S + P, plus a Studio toast |
-| Factions | Weekly checkpoint results; season won or lost | Members | S |
-| Factions | War council vote is open; switching window is open | Members | S |
+| Factions | The season is over: who won, your badge if you earned it, and that switching is open ([FACTIONS.md](FACTIONS.md), "Seasons"). One per season, with no setting of its own | Members | S |
+| Factions | Weekly checkpoint results; war council vote is open (not built) | Members | S |
 | Guilds | New application | Guild leaders and officers | S + P |
 | Guilds | Your application was accepted or declined; you were invited | Applicant or invitee | S + P |
 | Guilds | Leadership offered, accepted, cancelled (including when one side leaves or is removed), lapsed, completed or stopped, or reassigned by staff (can't be muted or turned off) | Leader and the member offered it, except whoever acted; for staff reassignment, the old and new leader and any member whose offer it cancels | S + P + E, Required (E to a verified address) |

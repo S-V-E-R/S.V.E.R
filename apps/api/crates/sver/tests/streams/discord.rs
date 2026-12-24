@@ -832,6 +832,10 @@ async fn fake_home(
             {"id": "14", "name": "category", "type": 4}, {"id": "15", "name": "off-topic", "type": 0}]),
         ("GET", ["guilds", "900"]) => json!({"owner_id": "44", "roles": home_roles()}),
         ("GET", ["guilds", "900", "roles"]) => home_roles(),
+        // A channel the bot can't post in.
+        ("POST", ["channels", "403", "messages"]) => {
+            return (StatusCode::FORBIDDEN, Json(json!({"code": 50013})));
+        }
         ("POST", ["channels", _, "messages"]) => json!({"id": "m1"}),
         _ => json!({}),
     };
@@ -1157,6 +1161,41 @@ async fn factions(e: &Env) {
     );
     let reply = ask("t1", "913", false, 2, json!({"name": "territories"})).await;
     assert!(reply.contains("**Fighting** · Glint"), "{reply}");
+
+    // The war season's result: nothing while it runs, then posted once in the break.
+    factions::season_result(&e.app).await.unwrap();
+    assert!(!has(&taken(), "is over"));
+    e.sql("UPDATE faction_seasons SET finished_at=now(),winners='{myria,glint}',next_starts_at='2100-01-12T03:13:57Z'").await;
+    // A post Discord refuses is reported and tried again: the bot can't post in this channel.
+    let settings: Value = sqlx::query_scalar("SELECT settings FROM discord_home")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    e.sql(r#"UPDATE discord_home SET settings=settings||'{"factions_channel":"403"}'"#)
+        .await;
+    assert!(factions::season_result(&e.app).await.is_err());
+    sqlx::query("UPDATE discord_home SET settings=$1")
+        .bind(settings)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    taken();
+    factions::season_result(&e.app).await.unwrap();
+    factions::season_result(&e.app).await.unwrap();
+    let c = taken();
+    assert_eq!(
+        c.iter()
+            .filter(|l| l.contains("Myria and Glint share the light.\\n\\nSeason 1 is over. You can switch factions until <t:4103406837:F>, when Season 2 starts."))
+            .count(),
+        1,
+        "{c:#?}"
+    );
+    // A season whose break is over isn't announced late.
+    e.sql("DELETE FROM discord_season_posts").await;
+    e.sql("UPDATE faction_seasons SET next_starts_at=now()-interval '1 minute',ends_at=now()-interval '2 minutes'").await;
+    factions::season_result(&e.app).await.unwrap();
+    assert!(!has(&taken(), "is over"));
+    e.sql("UPDATE faction_seasons SET finished_at=NULL,winners='{}',ends_at=now()+interval '30 days',next_starts_at=now()+interval '37 days'").await;
 
     // Role sync: Wolfsworn and the level band; the band role 910 already holds isn't the bot's.
     let reply = ask(
