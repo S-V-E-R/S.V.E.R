@@ -29,10 +29,11 @@ export function switchLine(s: Switching, when: (iso: string) => string) {
   if (s.free_switch_until) return `One free switch until ${when(s.free_switch_until)}, then only between seasons.`;
   return s.next_switch_at ? `You can switch again from ${when(s.next_switch_at)}, when the season ends.` : "Switching opens between seasons.";
 }
-export function contest(genre: Genre) {
+/** Who leads a genre. Nothing can change hands in the break between seasons, so nothing is contested then. */
+export function contest(genre: Genre, onBreak: boolean) {
   const scores = [...genre.scores].sort((a, b) => b.score - a.score);
   const top = scores[0];
   const second = scores[1];
   const lead = top && second && top.score > 0 ? (top.score - second.score) / top.score * 100 : 0;
-  return { top, lead, contested: !!top?.score && (top.faction !== genre.holder || (second.score > 0 && lead < 10)) };
+  return { top, lead, contested: !onBreak && !!top?.score && (top.faction !== genre.holder || (second.score > 0 && lead < 10)) };
 }
