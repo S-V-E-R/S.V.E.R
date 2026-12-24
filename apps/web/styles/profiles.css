@@ -139,8 +139,8 @@ body:has(.song-dock) .live-player.mini{bottom:calc(248px + env(safe-area-inset-b
 body:has(.song-dock) .live-slot:has(>.mini){justify-content:flex-start}
 body:has(.song-dock) .live-slot>.live-player.mini{bottom:calc(64px + env(safe-area-inset-bottom))}
 }
-/* An ad never gets less room than a phone's player gives it. */
-body .live-slot>.live-player.mini.ad-on{width:min(400px,100vw - 32px)}
+/* An ad gets the room a phone's player gives it, unless the screen is too short to keep the buttons in view. */
+body .live-slot>.live-player.mini.ad-on{width:min(400px,100vw - 32px,80vh)}
 .player-status,.player-action{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);margin:0;padding:8px 16px;background:var(--surface);border:1px solid var(--line);text-align:center}
 /* Over the player's own buttons (.player-view), which a small player would put on top of them. */
 .player-action,.raid-countdown{z-index:3}

@@ -31,7 +31,7 @@ export function useMiniPlayer(enabled: boolean) {
     };
     const observer = new IntersectionObserver(entries => {
       const entry = entries[entries.length - 1]!;
-      away = entry.intersectionRatio < 0.25 && entry.boundingClientRect.top < 0;
+      away = entry.intersectionRatio < 0.25 && entry.boundingClientRect.top < 88;
       if (away) dock(); else setPast(null);
       // The sticky top bar covers 88px. Below the screen counts as in view, so a jump straight past the player is seen.
     }, { threshold: 0.25, rootMargin: "-88px 0px 99999px 0px" });
