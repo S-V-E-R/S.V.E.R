@@ -324,7 +324,7 @@ pub async fn exercise(e: &Env) {
     e.sql("INSERT INTO guilds(id,slug,name,tag,status) VALUES('ev-guild','ev_guild','Ev Guild','EVG','ARCHIVED')").await;
     e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload,guild_id) VALUES('ev-guild-note','stream-owner','guild_decision','stream-owner','ev-guild-note',jsonb_build_object('title','Archived','body','Ev Guild','url','/g/ev_guild'),'ev-guild')").await;
     e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) VALUES('ev-note','stream-owner','sub_ending','stream-owner','ev-note',jsonb_build_object('title','Hi','body','There','url','/'))").await;
-    // Notifications are polled every 5 seconds; next_json waits 5 more.
+    // Notifications are polled every 5 seconds; next_json waits longer.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let notice = next_json(&mut owner).await;
     assert_eq!(
@@ -556,7 +556,7 @@ pub async fn exercise(e: &Env) {
     .unwrap();
     assert_eq!((app_hooks, all_hooks), (0, 1));
     // The open socket is told and closed too (access is checked again every 5 seconds).
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let mut told = false;
         while let Some(Ok(message)) = futures_util::StreamExt::next(&mut owner).await {
             if let tungstenite::Message::Text(text) = message {

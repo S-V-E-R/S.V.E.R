@@ -82,14 +82,28 @@ Not notified: chat mentions (they're highlighted in chat only, per Live streams)
 
 ## Staff alerts
 
-Staff alerts use the same system but are a separate group that only staff accounts see:
+Staff alerts go only to accounts that hold the staff role: a push to each browser where they turned staff push on, and an email to their verified address, which also reaches staff with no push. They aren't on the bell or the notifications page.
 
-- new Take It Down requests (hourly repeats after 24 hours, as in [TAKE_IT_DOWN.md](TAKE_IT_DOWN.md))
-- new reports and appeals
-- viewbot integrity cases
-- Plays health alerts ([PLAYS.md](PLAYS.md))
-- the DMCA agent renewal reminder 60 days before it's due ([VODS_CLIPS.md](VODS_CLIPS.md))
-- MAGNet can't read a game's players- or squads-left counter any more, at most once a week for each game ([MAGNET.md](MAGNET.md), "When a counter stops being read")
+| Alert | When | Channels |
+| --- | --- | --- |
+| New Take It Down request ([TAKE_IT_DOWN.md](TAKE_IT_DOWN.md)) | At once, then hourly after 24 hours | P + E |
+| New report about a live stream or a private message | At once | P + E |
+| Everything else waiting: other reports, strike and ban appeals, viewer integrity cases | One daily summary at 9:00 AM Eastern | P + E |
+| Media that matches removed media, reported by S.V.E.R itself | At once, unless one from the last hour is still undelivered | P |
+| Someone goes live ([LIVE_STREAMS.md](LIVE_STREAMS.md), "Staff go-live alerts") | At once | P + E |
+| Plays health ([PLAYS.md](PLAYS.md)) | At once, at most one an hour | E |
+| MAGNet can't read a game's players- or squads-left counter any more ([MAGNET.md](MAGNET.md), "When a counter stops being read") | At most once a week for each game | P + E |
+| Copyright notices and counter-notices ([VODS_CLIPS.md](VODS_CLIPS.md)) | At once | E |
+| DMCA agent renewal, 60 days before it's due ([VODS_CLIPS.md](VODS_CLIPS.md)) | Not built | |
+
+**Reports, appeals and cases (Joe, December 23, 2026: "Urgent now, rest daily"; `staff_push.rs`, migration 0227):**
+
+- Only the first open report someone files on a live stream or a private message alerts. More reports on it while one is open don't; once staff close them, a new report alerts again. S.V.E.R's own match report on the same stream doesn't count as the first, because it only sends a push. Each private message counts by itself, so reporting several from one conversation alerts once for each.
+- Staff who are the person reported aren't alerted, because they can't act on it. The daily summary still counts it.
+- The alert says only that a live stream or a private message was reported and opens the Reports queue on that kind. No names, note, reason or message text appear in a push or an email; the same goes for the summary.
+- It is queued with the report. If it can't be queued, the report is still saved and the summary counts it.
+- The summary lists what is open with a count and a link for each kind, urgent reports still open included. With nothing waiting it isn't sent, and something that arrives later that day waits for the next morning. Each day is recorded when its summary is queued (`support_runs`, kind `staff_summary`), so a restart or retry never sends a second one; if S.V.E.R was down at 9:00, it goes out when it's back that day.
+- Someone who no longer holds the staff role gets neither. Signing out ends push on that browser, and email still arrives.
 
 Staff alerts can't be turned off while someone holds the staff role.
 
