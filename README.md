@@ -143,7 +143,7 @@ CI does not run these.
 
 | Check | Command | Needs |
 | --- | --- | --- |
-| Teams, game catalog, Plays and factions pages | `node scripts/check-<teams, game-catalog, plays or factions>.cjs <path-to-playwright>` | A built web app (`pnpm build`), Microsoft Edge, and port 8080 free (stop your local API) |
+| Teams, game catalog, Plays and factions pages | `node scripts/check-<teams, game-catalog, plays or factions>.cjs <path-to-playwright>` | A built web app (`pnpm build`), Microsoft Edge, and port 8080 free (stop your local API); run them one at a time |
 | Navigation | `node scripts/check-navigation.mjs` | A built web app on port 13001, the local API and the dev database |
 | Profile pages | `node scripts/check-profile-parity.mjs [origin]` | A built web app (default `http://127.0.0.1:13001`), `google-chrome` and `psql` on the path, `DATABASE_URL` for the local `sver_rebuild`, and the API run with `APP_ORIGIN` set to the web origin |
 | Real media | `node scripts/check-media.cjs` | Docker and FFmpeg |
