@@ -305,6 +305,8 @@ async fn stripe(
             // sub_sb_keep is still in its trial (tests/streams/subs.rs).
             let status = if p.ends_with("/sub_sb_keep") {
                 "trialing"
+            } else if p.ends_with("-owing") {
+                "past_due"
             } else {
                 "active"
             };

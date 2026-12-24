@@ -564,6 +564,13 @@ async fn upgrade(
             "Your current month is already paid for. You can upgrade after your first card charge.",
         ));
     }
+    // Inside a gifted or Valor month, with the renewal still being retried: the upgrade's paid
+    // invoice would hide the unpaid one from `stripe::stop_charges`.
+    if sub["status"] == "past_due" {
+        return Err(Fail::conflict(
+            "Your last renewal payment hasn't gone through. Cancel this subscription, then subscribe again at the tier you want.",
+        ));
+    }
     let item = &sub["items"]["data"][0];
     let (Some(item_id), Some(product)) = (item["id"].as_str(), item["price"]["product"].as_str())
     else {
@@ -970,12 +977,12 @@ const RESTRICTED: &str = "s.stripe_subscription IS NOT NULL AND (NOT s.cancel_at
 /// stands, so the paid month runs on, and once the restriction is lifted the member can subscribe
 /// again without waiting for it to run out. Forgetting the subscription and queueing its one email
 /// commit together, so neither happens twice. Runs on every jobs pass; an error leaves the rest for
-/// the next pass. A pass takes at most 20, since each waits for Stripe and outgoing mail shares the
-/// loop; picked at random, so ones Stripe refuses never hold up the rest.
+/// the next pass. A pass takes at most 10, since each waits for Stripe and outgoing mail shares the
+/// loop (20 a pass, these first); picked at random, so ones Stripe refuses never hold up the rest.
 pub async fn stop_restricted(app: &App) -> Res<()> {
     // RESTRICTED is fixed SQL; every value is bound.
     let due: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT s.stripe_subscription FROM channel_subs s WHERE {RESTRICTED} ORDER BY random() LIMIT 20"
+        "SELECT s.stripe_subscription FROM channel_subs s WHERE {RESTRICTED} ORDER BY random() LIMIT 10"
     )))
     .bind(crate::safety::indefinite())
     .fetch_all(&app.db)

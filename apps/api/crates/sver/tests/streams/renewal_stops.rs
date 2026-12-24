@@ -257,6 +257,15 @@ pub async fn from_the_wallet(e: &Env) {
     card_sub(e, "rn-plain", "rn-owing", "20 days").await;
     membership(e, "rn-owing", "10 days").await;
     let calls = posts(e);
+    // An upgrade's paid invoice would hide the unpaid renewal from the cancel.
+    let (status, body) = post(
+        e,
+        &owing,
+        "/api/channels/streamer/subscription/upgrade",
+        json!({"tier": 2}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     for path in [
         "/api/channels/streamer/subscription/cancel",
         "/api/supporters/cancel",
