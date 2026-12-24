@@ -507,7 +507,7 @@ const RULES: [&str; 6] = [
     "Streaming needs a confirmed live signal and at least one other viewer whose playback counts. Chat counts only while that viewer's playback counts.",
     "Watching another faction still counts for your own faction. It does not change who is featured.",
     "Daily limits apply. This page does not show points earned or how much of a limit is left.",
-    "Payments do not award war influence.",
+    "Supporting a creator while you watch live counts once a day for their faction, whatever the amount.",
 ];
 
 /// `counts` is true only when this activity can earn right now. The words never name an amount.
@@ -600,7 +600,7 @@ mod activity_tests {
         unverified.verified = false;
         assert_eq!(explain(unverified)["code"], "unverified");
         let text = explain(facts()).to_string();
-        assert!(text.contains("Payments do not award war influence."));
+        assert!(text.contains("counts once a day for their faction, whatever the amount."));
         assert!(text.contains("not a record of points awarded"));
         assert!(!text.contains("remaining"));
         assert!(ready.get("points").is_none());
