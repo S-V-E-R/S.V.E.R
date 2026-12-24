@@ -6,7 +6,9 @@
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
 const origin = process.argv[2] || "http://127.0.0.1:13001";
 assert.match(process.env.DATABASE_URL || "", /@(localhost|127\.0\.0\.1)(:\d+)?\/sver_rebuild$/);
@@ -14,6 +16,8 @@ assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
 const sql = s => { const r = spawnSync("psql", [process.env.DATABASE_URL, "-X", "-q", "-t", "-A", "-v", "ON_ERROR_STOP=1"], { input: s, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
 const mk = p => { const id = randomUUID(); return { id, token: randomBytes(32).toString("base64url"), username: `${p}_${id.replaceAll("-", "").slice(0, 10)}` }; };
 const A = mk("PrA"), B = mk("PrB"), S = mk("PrS");
+// A fixed, ordinary 20-character display name, so what fits in a War Council tile never depends on a random username.
+const B_NAME = "Marigold Thistlewood";
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 // A small solid-color PNG for the setup photo upload.
 const png = (w, h) => {
@@ -22,17 +26,20 @@ const png = (w, h) => {
   const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3, 90)]);
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(Buffer.concat(Array(h).fill(row)))), chunk("IEND", Buffer.alloc(0))]);
 };
-const photoPath = `/tmp/parity-setup-${process.pid}.png`;
+const photoPath = join(tmpdir(), `parity-setup-${process.pid}.png`);
 writeFileSync(photoPath, png(320, 240));
-const chrome = spawn("google-chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=9335", "--user-data-dir=/tmp/parity-chrome", "about:blank"], { stdio: "ignore" });
+// CHROME overrides; otherwise the usual Windows installs of Chrome or Edge, then google-chrome on PATH.
+const browser = [process.env.CHROME, "C:/Program Files/Google/Chrome/Application/chrome.exe", "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"].find(p => p && existsSync(p)) || "google-chrome";
+const chrome = spawn(browser, ["--headless=new", "--no-sandbox", "--disable-gpu", "--remote-debugging-port=9335", `--user-data-dir=${join(tmpdir(), "parity-chrome")}`, "about:blank"], { stdio: "ignore" });
 const results = [];
-let dbg = null;
+let dbg = null, closeBrowser = () => {};
 const check = (name, ok, detail = "") => { results.push({ name, ok: !!ok, detail }); if (!ok && dbg && process.env.PARITY_DEBUG) dbg().then(v => console.log("DEBUG", name, v)); };
 try {
   const ins = u => `INSERT INTO users(id,email,username,email_verified,created_at) VALUES('${u.id}','${u.id}@example.invalid','${u.username}',true,now()-interval '30 days'); INSERT INTO sessions(id,user_id,token_hash,auth_version,user_agent) VALUES('${randomUUID()}','${u.id}','${createHash("sha256").update(u.token).digest("hex")}',0,'Local parity check'); INSERT INTO profiles(user_id,display_name) VALUES('${u.id}','${u.username}') ON CONFLICT (user_id) DO NOTHING;`;
   sql(`BEGIN; ${ins(A)} ${ins(B)} ${ins(S)}
     UPDATE users SET mfa_enabled=true,mfa_secret='synthetic-sealed-secret' WHERE id='${S.id}'; UPDATE sessions SET mfa_verified=true WHERE user_id='${S.id}';
     INSERT INTO staff_roles(user_id,role) VALUES('${S.id}','admin');
+    UPDATE profiles SET display_name='${B_NAME}' WHERE user_id='${B.id}';
     INSERT INTO follows(follower_id,following_id,created_at) VALUES('${B.id}','${A.id}','2026-09-14T12:00:00Z');
     UPDATE profiles SET follower_count=1 WHERE user_id='${A.id}'; UPDATE profiles SET following_count=1 WHERE user_id='${B.id}';
     UPDATE profiles SET song_provider='youtube',song_media_id='dQw4w9WgXcQ',song_url='https://www.youtube.com/watch?v=dQw4w9WgXcQ',song_title='Test Song',song_artist='Test Artist',song_volume=35 WHERE user_id='${A.id}';
@@ -56,6 +63,8 @@ try {
   const as = async u => { await cmd("Network.deleteCookies", { name: "sver_dev", url: origin }); await cmd("Network.setCookie", { name: "sver_dev", value: u.token, url: origin, path: "/" }); };
   const shot = async name => { if (!process.env.PARITY_SHOTS) return; const r = await cmd("Page.captureScreenshot", { format: "png", captureBeyondViewport: true }); (await import("node:fs")).writeFileSync(`${process.env.PARITY_SHOTS}/${name}.png`, Buffer.from(r.data, "base64")); };
   const viewport = (w, h) => cmd("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 1, mobile: w < 600 });
+  // On Windows chrome.kill() can stop only the launcher, so ask the browser itself to close.
+  closeBrowser = () => Promise.race([cmd("Browser.close"), sleep(3000)]);
   dbg = async () => JSON.stringify(await cmd("Runtime.evaluate", { expression: "location.href + ' | ' + document.title + ' | ' + document.body.innerText.slice(0, 400)", returnByValue: true }));
   await cmd("Page.enable"); await cmd("Network.enable"); await cmd("Runtime.enable");
   // Captures postMessage calls to the song iframe without loading third-party players.
@@ -78,7 +87,9 @@ try {
   check("council: 4 columns on desktop", (await evalv("getComputedStyle(document.querySelector('.council')).gridTemplateColumns.split(' ').length")) === 4);
   check("council: crown on position 1", await evalv("!!document.querySelector('.council li:first-child .crown')"));
   check("council: tile links to channel", (await evalv("document.querySelector('.council-tile')?.getAttribute('href')")) === `/${B.username}`);
-  check("council: square tiles", await evalv("(() => { const r = document.querySelector('.council li').getBoundingClientRect(); return Math.abs(r.width - r.height) <= 1; })()"));
+  // Tiles grow to fit the name and handle rather than being forced square (docs/PROFILES.md "War Council", "Display").
+  const tileFits = `(() => { const li = document.querySelector('.council li'), r = li.getBoundingClientRect(), tile = li.querySelector('.council-tile'); const inside = el => { const b = el.getBoundingClientRect(); return b.width > 0 && el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight && b.left >= r.left && b.right <= r.right && b.top >= r.top && b.bottom <= r.bottom; }; const name = tile.querySelector('strong'), handle = tile.querySelector('.handle'); const fits = tile.scrollHeight <= tile.clientHeight && inside(name) && inside(handle); return name.textContent + '|' + handle.textContent + (fits ? '' : '|cut off: name ' + name.scrollWidth + 'px in ' + name.clientWidth + 'px, handle ' + handle.scrollWidth + 'px in ' + handle.clientWidth + 'px'); })()`;
+  check("council: tile fits the name and handle", (await evalv(tileFits)) === `${B_NAME}|@${B.username}`, await evalv(tileFits));
 
   // Wall: URL becomes a nofollow link (trailing period excluded); relative time with exact tooltip.
   const wallLink = await evalv("(() => { const a = document.querySelector('.wall-body a'); return a && a.getAttribute('href') + '|' + a.getAttribute('rel'); })()");
@@ -98,15 +109,22 @@ try {
   await until("document.querySelector('.person-row > button').textContent === 'Unfollow'");
   check("following: Follow again restores it", sql(`SELECT count(*) FROM follows WHERE follower_id='${B.id}' AND following_id='${A.id}'`) === "1");
 
-  // Public followers list shows the follow date.
+  // Public followers list: B's new follow is pending until B has watched 15 minutes, so it is left out
+  // (docs/PROFILES.md "Verified followers"). Mark it counted, as that watch time would, and it lists with its date.
+  await go(`/${A.username}/followers`, "document.body.textContent.includes('Nobody here yet.')");
+  check("followers: pending follow is not listed", await evalv("document.body.textContent.includes('Nobody here yet.') && !document.querySelector('.people li')"));
+  sql(`UPDATE follows SET created_at='2026-09-14T12:00:00Z', counted_at=now() WHERE follower_id='${B.id}' AND following_id='${A.id}'`);
   await go(`/${A.username}/followers`, "!!document.querySelector('.people li')");
-  check("followers: follow date shown", /Followed/.test(await evalv("document.querySelector('.people li').textContent")));
+  check("followers: follow date shown", /Followed Sep 14, 2026/.test(await evalv("document.querySelector('.people li')?.textContent")));
 
   // About: sponsor rel + copy button; setup grouped by category in owner order.
   await go(`/${A.username}/about`, "!!document.querySelector('.setup')");
   check("sponsor: rel sponsored nofollow", (await evalv("document.querySelector('.cards a[rel]').getAttribute('rel')")) === "sponsored nofollow noopener noreferrer");
-  await evalv("document.querySelector('button[aria-label*=\"discount code\"]').click()");
-  check("sponsor: copy button copies the code", (await until("document.querySelector('button[aria-label*=\"discount code\"]').textContent === 'Copied'")) && (await evalv("window.__copied.join()")) === "SAVE10");
+  const copyButton = "[...document.querySelectorAll('.cards button')].find(b => b.textContent.includes('discount code'))";
+  check("sponsor: copy button is named for the code", (await evalv(`${copyButton}?.textContent`)) === "Copy Test Sponsor discount code", await evalv(`${copyButton}?.textContent`));
+  await evalv(`${copyButton}.click()`);
+  check("sponsor: copy button copies the code", (await until(`${copyButton}.textContent.startsWith('Copied')`)) && (await evalv("window.__copied.join()")) === "SAVE10");
+  check("sponsor: copy is announced", (await evalv(`${copyButton}.nextElementSibling.getAttribute('role') + '|' + ${copyButton}.nextElementSibling.textContent`)) === "status|Test Sponsor discount code copied");
   const groups = await evalv("JSON.stringify([...document.querySelectorAll('.setup > div')].map(d => [d.querySelector('dt').textContent, d.querySelectorAll('dd').length]))");
   check("setup: grouped by category in owner order", groups === JSON.stringify([["Camera", 2], ["Mic & audio interface", 1], ["Other", 1]]), groups);
   await shot("about-desktop");
@@ -139,6 +157,7 @@ try {
   await go(`/${A.username}`, "!!document.querySelector('.council')");
   await shot("channel-phone");
   check("council: 2 columns on phone", (await evalv("getComputedStyle(document.querySelector('.council')).gridTemplateColumns.split(' ').length")) === 2);
+  check("council: tile fits the name and handle on phone", (await evalv(tileFits)) === `${B_NAME}|@${B.username}`, await evalv(tileFits));
   await go(`/${A.username}/followers`, "!!document.querySelector('.chip-button')");
   await evalv("document.querySelector('.chip-button').click()");
   await until("!!document.querySelector('.card-head')");
@@ -151,36 +170,40 @@ try {
   await go(`/${A.username}/followers`, "!!document.querySelector('.chip-button')");
   await evalv("document.querySelector('.chip-button').click()");
   await until("!!document.querySelector('.card-head')");
-  check("user card: popover on desktop", (await evalv("getComputedStyle(document.querySelector('.user-card')).position + '|' + getComputedStyle(document.querySelector('.card-close')).display")) === "absolute|none");
+  // Fixed to the screen next to the name, so a scrolling list never clips it (docs/PROFILES.md "User card").
+  const popover = await evalv("(() => { const c = document.querySelector('.user-card'), r = c.getBoundingClientRect(), b = document.querySelector('.chip-button[aria-expanded=true]').getBoundingClientRect(); const beside = Math.abs(r.left - Math.max(8, Math.min(b.left, innerWidth - 308))) <= 1 && (Math.abs(r.top - b.bottom - 8) <= 1 || r.bottom <= b.top); return [getComputedStyle(c).position, getComputedStyle(document.querySelector('.card-close')).display, Math.round(r.width), beside, r.left >= 0 && r.top >= 0 && r.right <= innerWidth].join('|'); })()");
+  check("user card: popover next to the name on desktop", popover === "fixed|none|300|true|true", popover);
   // ---------------------------------------------------------------- Parity additions P1-P9
   const click = text => evalv(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim() === ${JSON.stringify(text)}); if (b) b.click(); return !!b; })()`);
   const setValue = (selector, v) => evalv(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, ${JSON.stringify(v)}); el.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
   // P9 header copy: defaults on the channel, then owner edits in Studio.
   await go(`/${A.username}`, "!!document.querySelector('.identity')");
-  check("P9 header: default label and welcome", (await evalv("document.querySelector('.page-label')?.textContent + '|' + document.querySelector('.welcome-line')?.textContent")) === "Creator Page|Welcome to my page");
+  check("P9 header: no label or welcome line by default", await evalv("!document.querySelector('.page-label') && !document.querySelector('.welcome-line')"));
   check("P9 header: no intro card or vibe by default", await evalv("!document.querySelector('.intro-card') && !document.querySelector('.page-vibe')"));
-  check("P9 header: label has no gradient, glow or radius", await evalv("(() => { const s = getComputedStyle(document.querySelector('.page-label')); return s.backgroundImage === 'none' && s.boxShadow === 'none' && s.borderRadius === '0px' && s.textShadow === 'none'; })()"));
   await go("/studio/channel/header", "!!document.querySelector('input[name=page_label]')");
   await setValue("input[name=page_label]", "Test Label");
+  await setValue("input[name=welcome_line]", "Hello there");
   await setValue("textarea[name=intro_body]", "Intro line one\nIntro line two");
   await setValue("input[name=page_vibe]", "Chill nights");
   await click("Save page header");
   await until("document.body.textContent.includes('Page header saved.')");
   await go(`/${A.username}`, "!!document.querySelector('.identity')");
-  check("P9 header: edits render on the channel", (await evalv("document.querySelector('.page-label')?.textContent + '|' + document.querySelector('.intro-card h2')?.textContent + '|' + document.querySelector('.intro-body')?.textContent + '|' + document.querySelector('.page-vibe')?.textContent")) === "Test Label|About this page|Intro line one\nIntro line two|Vibe: Chill nights");
+  check("P9 header: edits render on the channel", (await evalv("document.querySelector('.page-label')?.textContent + '|' + document.querySelector('.welcome-line')?.textContent + '|' + document.querySelector('.intro-card h2')?.textContent + '|' + document.querySelector('.intro-body')?.textContent + '|' + document.querySelector('.page-vibe')?.textContent")) === "Test Label|Hello there|About this page|Intro line one\nIntro line two|Vibe: Chill nights");
+  check("P9 header: label is a bordered small-caps tag with no fill, gradient, glow or radius", await evalv("(() => { const s = getComputedStyle(document.querySelector('.page-label')); return s.borderTopStyle === 'solid' && parseFloat(s.borderTopWidth) > 0 && s.textTransform === 'uppercase' && s.backgroundColor === 'rgba(0, 0, 0, 0)' && s.backgroundImage === 'none' && s.boxShadow === 'none' && s.borderRadius === '0px' && s.textShadow === 'none'; })()"));
   await shot("header-desktop");
   // P3 readiness: banner on Studio channel pages, checklist on the overview, dismiss and restore.
   check("P3 readiness: never on the channel page", await evalv("!document.querySelector('.readiness-banner')"));
-  await go("/studio/channel/song", "!!document.querySelector('.readiness-banner')");
-  check("P3 readiness: banner shows the count", /Page readiness: \d of 7 done/.test(await evalv("document.querySelector('.readiness-banner').textContent")));
-  await go("/studio/channel", "document.querySelectorAll('.readiness-list li').length === 7");
-  check("P3 readiness: overview lists 7 steps with done state", (await evalv("document.querySelectorAll('.readiness-list li').length + '|' + document.querySelector('[data-step=song]').dataset.done + '|' + document.querySelector('[data-step=avatar]').dataset.done")) === "7|true|false");
-  await go("/studio/channel/song", "!!document.querySelector('.readiness-banner')");
+  await go("/studio/channel/sponsors", "!!document.querySelector('.readiness-banner')");
+  check("P3 readiness: banner shows the count", /Page readiness: 4 of 12 done/.test(await evalv("document.querySelector('.readiness-banner')?.textContent")));
+  await go("/studio/channel", "document.querySelectorAll('.readiness-list li').length === 12");
+  const steps = await evalv("[...document.querySelectorAll('.readiness-list li')].map(li => li.dataset.step + '=' + li.dataset.done).join()");
+  check("P3 readiness: overview lists 12 steps with done state", steps === "avatar=false,banner=false,bio=false,intro=true,currently=false,links=true,song=true,trailer=false,about_me=false,council=true,showcase=false,schedule=false", steps);
+  await go("/studio/channel/sponsors", "!!document.querySelector('.readiness-banner')");
   await click("Dismiss");
   await until("!document.querySelector('.readiness-banner')");
   check("P3 readiness: dismiss stored", sql(`SELECT readiness_dismissed_at IS NOT NULL FROM profiles WHERE user_id='${A.id}'`) === "t");
-  await go("/studio/channel/war-council", "document.readyState === 'complete'"); await sleep(800);
-  check("P3 readiness: banner stays hidden after dismiss", await evalv("!document.querySelector('.readiness-banner')"));
+  await go("/studio/channel/schedule", "document.readyState === 'complete'"); await sleep(800);
+  check("P3 readiness: banner stays hidden after dismiss", await evalv("location.pathname === '/studio/channel/schedule' && !document.querySelector('.readiness-banner')"));
   await go("/studio/channel", "[...document.querySelectorAll('button')].some(b => b.textContent === 'Show the reminder again')");
   await click("Show the reminder again");
   await until("[...document.querySelectorAll('button')].some(b => b.textContent === 'Hide the reminder')");
@@ -325,8 +348,8 @@ try {
   await go(`/${A.username}`, "!!document.querySelector('.identity')");
   check("P1 share: shown to signed-out visitors", await evalv("!!document.querySelector('.share button')"));
   check("no uncaught page exceptions", exceptions.length === 0, exceptions.join(" || "));
-  sock.close();
 } finally {
+  await closeBrowser();
   chrome.kill();
   try { (await import("node:fs")).unlinkSync(photoPath); } catch {}
   sql(`DELETE FROM sessions WHERE user_id IN ('${A.id}','${B.id}','${S.id}'); DELETE FROM users WHERE (id='${A.id}' AND username='${A.username}') OR (id='${B.id}' AND username='${B.username}') OR (id='${S.id}' AND username='${S.username}'); DELETE FROM parts WHERE source='STAFF' AND norm='zeta cam ${process.pid}';`);

@@ -239,7 +239,7 @@ All profile text is NFC-normalized and trimmed. Control characters, bidi overrid
 - **About:** custom blocks in the owner's order, sponsors, streaming setup.
 - **Fan Art:** only when enabled.
 - Followers and Following are list pages, not tabs.
-- Empty sections are hidden from visitors, except the Schedule tab, which always exists and shows an empty state ("No streams scheduled this week."). The owner sees each one with an add prompt.
+- Empty sections are hidden from visitors, the Schedule tab included until the channel has streamed or set a schedule (see "Persona pass"). The schedule page itself always loads, with an empty state ("No streams scheduled this week."). The owner sees each one with an add prompt.
 - Each tab is server-rendered with its own URL. Tab content is paginated, never loaded all at once.
 
 ## Follows
@@ -917,7 +917,7 @@ Run against real Postgres, plus a local S3-compatible test bucket or the filesys
 5. **Channel page**
    - Signed-out visitors see the page with counts and links.
    - The owner sees edit controls; other viewers see Follow, Block and Report.
-   - Empty sections are hidden from visitors; the Schedule tab always shows, with an empty state.
+   - Empty sections are hidden from visitors; the schedule page always loads, with an empty state.
    - No authenticated HTML reaches an anonymous follow-up request.
    - The metadata tags are present.
 6. **Follows**
@@ -1312,20 +1312,20 @@ Rules:
   - Intro card: a title (0–60, one line) and a body (0–500, up to 6 line breaks, plain text). Shown only when the body isn't empty; with no title, the heading is "About this page".
   - Page vibe: 0–24 characters, one line, shown as "Vibe: {text}" in the counts row. No default.
   - "Show the label and welcome line" toggle, default on.
-- Empty label or welcome means "use the default". All text is plain, word-filtered, with no links or markup.
-- The channel API returns `header: {label, welcome, intro_title, intro_body, vibe}` with the defaults resolved. `label` and `welcome` are null when the toggle is off.
+- All text is plain, word-filtered, with no links or markup.
+- The channel API returns `header: {label, welcome, intro_title, intro_body, vibe}`. `label` and `welcome` are null when the toggle is off.
 - Design: the label is a bordered small-caps pill (no fill, gradient or glow), the welcome line is muted text under the handle, and the intro card is a standard panel at the top of Home.
-- **Safety:** reportable as the channel field `header`. The staff field reset `header` restores the defaults and turns the toggle on.
+- **Safety:** reportable as the channel field `header`. The staff field reset `header` clears all five fields and turns the toggle on.
 
 Edge cases:
-- Imported and new channels show the defaults.
+- New channels show no label or welcome line.
 - Whitespace-only input counts as empty.
 - A stale save gets 409 like the other sections.
 
 Acceptance:
-- Defaults render for a new channel; edits persist and render.
-- Clearing restores the defaults; toggle off hides the label and welcome line; the intro is hidden when its body is empty.
-- Limits and the filter are enforced; the reset field restores the defaults.
+- A new channel shows none of it; edits persist and render.
+- Clearing a field hides it; toggle off hides the label and welcome line; the intro is hidden when its body is empty.
+- Limits and the filter are enforced; the staff reset clears the fields.
 
 ## Setup parts picker: Joe's decision, October 3, 2026 (4:52 PM ET)
 Spec addition. Users build their streaming setup by picking parts instead of typing everything.
