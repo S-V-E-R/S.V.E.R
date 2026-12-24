@@ -113,6 +113,23 @@ blockquote{border-left:2px solid var(--line);margin:12px 0;padding:2px 16px}cite
 .live-player{position:relative;background:#000}
 .live-player video{display:block;width:100%;aspect-ratio:16/9;background:#000}
 .live-player.focused video{max-height:calc(100vh - 160px)}
+/* Mini player (MiniPlayer.tsx): scrolled past, the player shrinks into the corner while its slot holds
+   its place. With no left or right of its own, the slot's flex-end lines it up with the slot's right
+   edge, so on the watch page it sits beside the chat, never over it. Its bar sits above the picture. */
+.live-slot:has(>.mini){display:flex;justify-content:flex-end}
+.live-slot>.live-player.mini{position:fixed;bottom:24px;z-index:35;width:min(400px,62vw,80vh);border:1px solid var(--line);box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.mini-bar{position:absolute;left:-1px;right:-1px;bottom:100%;display:flex;justify-content:space-between;background:linear-gradient(var(--surface),var(--surface)),var(--bg);border:1px solid var(--line);border-bottom:0}
+.mini-bar button{border:0;background:none;padding:0 12px}.mini-bar button:last-child{min-width:44px;font-size:20px}
+.mini>.player-view{display:none}
+body:has(.song-dock) .live-player.mini{bottom:272px}
+@media(max-width:959px){
+.live-slot>.live-player.mini{bottom:calc(64px + env(safe-area-inset-bottom))}
+body:has(.song-dock) .live-player.mini{bottom:calc(248px + env(safe-area-inset-bottom))}
+/* Chat is under the player here, its box at the bottom: stay clear of it. The top bar scrolls away. */
+.watch .live-slot>.live-player.mini{top:52px;bottom:auto}
+}
+/* An ad needs the width a phone's player gives it to be readable. */
+@media(max-width:650px){.live-slot>.live-player.mini.ad-on{width:calc(100vw - 32px)}}
 .player-status,.player-action{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);margin:0;padding:8px 16px;background:var(--surface);border:1px solid var(--line);text-align:center}
 /* Over the player's own buttons (.player-view), which a small player would put on top of them. */
 .player-action,.raid-countdown{z-index:3}
