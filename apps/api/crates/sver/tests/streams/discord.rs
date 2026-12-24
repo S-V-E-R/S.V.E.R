@@ -40,12 +40,8 @@ fn fake(calls: Calls) -> Router {
         .route(
             "/channels/{id}/messages",
             post(move |Path(id): Path<String>, body: String| async move {
-                // A channel the bot may not post in.
-                if id == "403" {
-                    return (StatusCode::FORBIDDEN, Json(json!({"code": 50013})));
-                }
                 h(format!("SEND {id} {body}"));
-                (StatusCode::OK, Json(json!({"id": "m2"})))
+                Json(json!({"id": "m2"}))
             }),
         )
         .route(
@@ -836,6 +832,10 @@ async fn fake_home(
             {"id": "14", "name": "category", "type": 4}, {"id": "15", "name": "off-topic", "type": 0}]),
         ("GET", ["guilds", "900"]) => json!({"owner_id": "44", "roles": home_roles()}),
         ("GET", ["guilds", "900", "roles"]) => home_roles(),
+        // A channel the bot can't post in.
+        ("POST", ["channels", "403", "messages"]) => {
+            return (StatusCode::FORBIDDEN, Json(json!({"code": 50013})));
+        }
         ("POST", ["channels", _, "messages"]) => json!({"id": "m1"}),
         _ => json!({}),
     };

@@ -28,7 +28,9 @@ const link = { __esModule: true, default: ({ href, children }) => h("a", { href 
 const factions = compile("apps/web/lib/factions.ts");
 const war = compile("apps/web/lib/war.ts");
 const text = compile("apps/web/components/Text.tsx");
-const { WarStanding, RecoveryNote } = compile("apps/web/components/WarStanding.tsx", { "next/link": link, "./FactionIdentity": { Crest: () => null }, "../lib/factions": factions, "../lib/war": war, "./Text": text });
+const standings = compile("apps/web/components/WarStanding.tsx", { "next/link": link, "./FactionIdentity": { Crest: () => null }, "../lib/factions": factions, "../lib/war": war, "./Text": text });
+const { WarStanding, RecoveryNote } = standings;
+const { default: WarMap } = compile("apps/web/components/WarMap.tsx", { "next/link": link, "../lib/client-api": {}, "../lib/factions": factions, "../lib/war": war, "./FactionIdentity": { Crest: () => null }, "./TerritoryMap": { TerritoryMap: () => null }, "./Text": text, "./WarStanding": { ...standings, RivalryNote: () => null } });
 
 const END = "2027-01-05T03:13:57Z", NEXT = "2027-01-12T03:13:57Z";
 const genres = [{ id: "art", name: "Art" }];
@@ -36,6 +38,11 @@ const answers = { board: { items: [], next_cursor: null, can_post: true, slow_se
 const { FactionCommunity } = compile("apps/web/components/FactionCommunity.tsx", {
   "next/navigation": { useRouter: () => ({ refresh() {} }) }, "../lib/war": war, "./Text": text, "./UserChip": { UserChip: () => null }, "./Report": { ReportButton: () => null },
   "../lib/client-api": { send: async (_, url) => ({ ok: true, data: answers[url.split("/").pop()] }), useLoad: load => React.useEffect(() => { void load(); }, [load]) },
+});
+let standing;
+const { Onboarding } = compile("apps/web/app/welcome/Onboarding.tsx", {
+  "next/link": link, "next/image": { __esModule: true, default: () => null }, "../screens": { SignupSteps: () => null }, "../../components/Avatar": {}, "../../components/Crest": {}, "../../components/LogoStyle": {}, "../../lib/choreography": {},
+  "../../lib/client-api": { send: async () => ({ ok: true, data: standing }) }, "../../lib/factions": factions, "../../lib/war": war,
 });
 
 const season = { number: 1, starts_at: "2026-10-05T03:13:57Z", ends_at: END, next_starts_at: NEXT, finished: false, winners: [] };
@@ -71,14 +78,23 @@ const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote
 
   // A member's hub left open across the season's end: nothing to vote for in the last battle, nor in the break.
   const hub = (votingOpen, lastBattle) => show(h(FactionCommunity, { faction: "myria", genres, votingOpen, lastBattle }));
-  assert.match(await hub(true, false), /Vote for next week’s target\. Voting closes Jan 4, 2027, 10:13 PM.*Stand for election/);
+  assert.match(await hub(true, false), /Vote for next week’s target\. Voting closes Jan 4, 2027, 10:13 PM.*Closes Jan 4, 2027, 10:13 PM.*Stand for election/);
   t = await hub(true, true);
   assert.match(t, /Current target: Art.*Voting opens again next season.*Elections open again next season/);
   assert.doesNotMatch(t, /Vote for|Stand for election/);
   t = await hub(false, false);
   assert.match(t, /Voting opens with the next season.*Elections open with the next season/);
   assert.doesNotMatch(t, /Vote for|Stand for election/, "the old forms don't come back in the break");
+
+  assert.match(await show(h(WarMap, { initial: { ...base, genres: [], history: [{ ends_at: END, genres: [] }] } })), /Checkpoint historyJan 4, 2027, 10:13 PM/);
+
+  // The switching page says when switching closes before the member chooses, not only once they are locked out.
+  const welcome = (key, now) => { standing = { faction: "myria", can_choose: false, free_switch_until: null, between_seasons: false, switch_closes_at: null, next_switch_at: null, ...now }; return show(h(Onboarding, { key, username: "Mira", current: "myria", pick: null })); };
+  t = await welcome("open", { can_choose: true, between_seasons: true, switch_closes_at: NEXT });
+  assert.match(t, /You're in Myria\. Switching is open until January 11 at 10:13 PM/);
+  assert.match(await welcome("free", { can_choose: true, free_switch_until: END }), /One free switch until January 4 at 10:13 PM/);
+  assert.match(await welcome("locked", { next_switch_at: END }), /has been used or has ended\. You can switch again from January 4 at 10:13 PM/);
   await act(async () => root.unmount());
-  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season and a hub left open.");
+  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open and the switching page.");
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });
