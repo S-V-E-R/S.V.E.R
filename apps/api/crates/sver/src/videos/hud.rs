@@ -25,6 +25,8 @@
 use std::ops::Range;
 
 pub struct Counter {
+    /// The game, as staff read it.
+    pub game: &'static str,
     /// Where the counter can be, as `[x0, y0, x1, y1]` fractions of the game area.
     pub area: [f32; 4],
     /// Counts at or below this are the endgame.
@@ -52,6 +54,7 @@ const MIN_MATCH: f32 = 0.7;
 
 /// Right-aligned under the kills count, left of the minimap, at two HUD scales.
 pub static FORTNITE: Counter = Counter {
+    game: "Fortnite",
     area: [1060.0 / 1280.0, 40.0 / 720.0, 1104.0 / 1280.0, 58.0 / 720.0],
     endgame: 10,
     unit: "players",
@@ -66,6 +69,7 @@ pub static FORTNITE: Counter = Counter {
 };
 /// Right-aligned against the "SQUADS LEFT" label, top right.
 pub static APEX: Counter = Counter {
+    game: "Apex Legends",
     area: [1030.0 / 1280.0, 35.0 / 720.0, 1074.0 / 1280.0, 53.0 / 720.0],
     endgame: 3,
     unit: "squads",
@@ -81,6 +85,7 @@ pub static APEX: Counter = Counter {
 
 /// Centred under the players-left icon, top right; see-through digits with a narrow 1.
 pub static WARZONE: Counter = Counter {
+    game: "Call of Duty: Warzone",
     area: [1154.0 / 1280.0, 70.0 / 720.0, 1198.0 / 1280.0, 88.0 / 720.0],
     endgame: 10,
     unit: "players",
@@ -533,9 +538,16 @@ impl Counter {
 /// counts down from 10 in the counter's place, which falls like an endgame but lasts half a minute.
 #[derive(Default)]
 pub struct Endgame {
-    /// The last plausible count, when it was read, whether the count has been above the endgame
-    /// since this run of plausible reads began, and when that run began.
-    last: Option<(u32, std::time::Instant, bool, std::time::Instant)>,
+    /// The last plausible count, when it was read, the highest count since this run of plausible
+    /// reads began, and when that run began.
+    last: Option<(u32, std::time::Instant, u32, std::time::Instant)>,
+    /// Plausible reads in that run.
+    run: u32,
+    /// Since the last `checked`: whether the counter was seen counting down, the time checked, and
+    /// when the last check was.
+    counted: bool,
+    unsaved: std::time::Duration,
+    checked_at: Option<std::time::Instant>,
 }
 impl Endgame {
     /// The count, if this read is a plausible endgame count (`endgame` or fewer).
@@ -554,20 +566,49 @@ impl Endgame {
             .last
             .filter(|(_, at, ..)| now.duration_since(*at) < Duration::from_secs(30));
         match fresh {
-            Some((last, _, entered, since)) if count + 8 >= last && count <= last + 2 => {
-                let entered = entered || count > endgame;
-                self.last = Some((count, now, entered, since));
-                let held = now.duration_since(since) >= Duration::from_secs(60);
-                (count <= endgame && (entered || held)).then_some(count)
+            Some((last, _, top, since)) if count + 8 >= last && count <= last + 2 => {
+                let top = top.max(count);
+                self.last = Some((count, now, top, since));
+                self.run += 1;
+                // Twenty reads over 90 seconds that fell by 3 or more are a match being played. A
+                // match clock read by its seconds falls too, but starts again every minute, and
+                // stray digits don't line up for that long.
+                // ponytail: a clock read by its minutes, a plain countdown past 90 seconds or a
+                // number that wobbles still passes; if an update puts one here, teach it apart.
+                self.counted |= self.run >= 20
+                    && top - count >= 3
+                    && now.duration_since(since) >= Duration::from_secs(90);
+                // Joined in the endgame: it has to last a minute and fall, which a painted-on
+                // number doesn't.
+                let falling = now.duration_since(since) >= Duration::from_secs(60) && count < top;
+                (count <= endgame && (top > endgame || falling)).then_some(count)
             }
             // An implausible fall: a misread.
             Some((last, ..)) if count <= last + 2 => None,
             // The first read, a stale one, or a new match: a fresh run that can't be a moment yet.
             _ => {
-                self.last = Some((count, now, count > endgame, now));
+                self.last = Some((count, now, count, now));
+                self.run = 1;
                 None
             }
         }
+    }
+    /// Called with each segment checked. About once a minute: the seconds checked since the last
+    /// time, and whether the counter was seen counting down in them.
+    pub fn checked(&mut self, now: std::time::Instant) -> Option<(f64, bool)> {
+        use std::time::Duration;
+        // A longer gap is a break in the stream, not footage.
+        let since = self
+            .checked_at
+            .replace(now)
+            .map(|at| now.duration_since(at));
+        self.unsaved += since.unwrap_or_default().min(Duration::from_secs(10));
+        (self.unsaved >= Duration::from_secs(60)).then(|| {
+            (
+                std::mem::take(&mut self.unsaved).as_secs_f64(),
+                std::mem::take(&mut self.counted),
+            )
+        })
     }
 }
 
@@ -825,6 +866,11 @@ mod tests {
         for (s, v) in [(40, 8), (46, 6), (52, 5), (58, 5), (70, 2)] {
             assert_eq!(e.read_at(Some(v), 10, at(s)), None, "countdown {v}");
         }
+        // A low number that never changes isn't a match.
+        let mut e = Endgame::default();
+        for s in 0..60 {
+            assert_eq!(e.read_at(Some(3), 10, at(s * 10)), None, "painted on");
+        }
         // Joined in the endgame: it counts once the low count has held for a minute.
         let mut e = Endgame::default();
         assert_eq!(e.read_at(Some(4), 10, at(0)), None);
@@ -841,6 +887,54 @@ mod tests {
             Some(3),
             "Apex: 3 squads left"
         );
+    }
+
+    #[test]
+    fn a_counter_works_while_it_is_seen_counting_down() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        // Reads every 2 seconds, as segments arrive; what each minute reports. The first can't
+        // count: a match has to last 90 seconds.
+        let minutes = |reads: &dyn Fn(u64) -> Option<u32>| {
+            let mut e = Endgame::default();
+            (0..100)
+                .filter_map(|i| {
+                    let now = t0 + Duration::from_secs(i * 2);
+                    e.read_at(reads(i), 10, now);
+                    e.checked(now)
+                })
+                .collect::<Vec<_>>()
+        };
+        let is = |counted: [bool; 3]| counted.map(|c| (60.0, c)).to_vec();
+        let never = is([false; 3]);
+        assert_eq!(
+            minutes(&|i| Some(100 - i as u32 / 3)),
+            is([false, true, true]),
+            "a match"
+        );
+        assert_eq!(minutes(&|_| None), never, "no counter");
+        assert_eq!(minutes(&|_| Some(7)), never, "a number painted on");
+        // Every 20 seconds: one run of 10 reads that falls by 9.
+        assert_eq!(
+            minutes(&|i| (i % 10 == 0).then_some(40 - i as u32 / 10)),
+            never,
+            "stray digits"
+        );
+        assert_eq!(
+            minutes(&|i| Some(59 - (i as u32 * 2) % 60)),
+            never,
+            "a match clock's seconds"
+        );
+        // It counted only in the second minute: the third doesn't inherit it.
+        assert_eq!(
+            minutes(&|i| (i < 50).then(|| 100 - i as u32)),
+            is([false, true, false])
+        );
+        // A break in the stream isn't footage.
+        let mut e = Endgame::default();
+        for at in [0, 300, 600, 900, 1200, 1500] {
+            assert_eq!(e.checked(t0 + Duration::from_secs(at)), None);
+        }
     }
 
     /// A real MPEG-TS segment through the production crop: HUD_GAME is the category, HUD_SEGMENT
