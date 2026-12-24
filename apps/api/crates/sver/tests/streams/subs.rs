@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 const CHANNEL: &str = "/api/channels/streamer";
 
-async fn event(e: &Env, event: Value) -> StatusCode {
+pub async fn event(e: &Env, event: Value) -> StatusCode {
     let body = event.to_string();
     let signature = sver::stripe::sign(
         "whsec_synthetic",

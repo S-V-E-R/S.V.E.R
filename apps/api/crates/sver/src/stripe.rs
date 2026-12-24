@@ -138,18 +138,51 @@ pub async fn cancel(http: &reqwest::Client, config: &Config, subscription: &str)
         Outcome::Declined { fail, .. } | Outcome::Unknown(fail) => Err(fail),
     }
 }
+/// Stops every further charge for a monthly subscription. Inside the paid month it just doesn't
+/// renew. While Stripe has a renewal invoice it would still collect, the subscription ends now,
+/// which stops that too: once the paid month is over (or about to be), and also inside a gifted or
+/// Valor month that began while the card was being retried, which only Stripe can tell. True when
+/// it ended.
+pub async fn stop_charges(
+    http: &reqwest::Client,
+    config: &Config,
+    subscription: &str,
+    paid_through: chrono::DateTime<chrono::Utc>,
+) -> Res<bool> {
+    let mut ended = paid_through <= chrono::Utc::now() + chrono::Duration::minutes(5);
+    if !ended {
+        let path = format!("subscriptions/{subscription}?expand[]=latest_invoice");
+        ended = match read(http, config, &path).await {
+            Outcome::Done(found) => matches!(
+                found["latest_invoice"]["status"].as_str(),
+                Some("draft" | "open" | "uncollectible")
+            ),
+            Outcome::Declined { code, .. } if code == "resource_missing" => false,
+            Outcome::Declined { fail, .. } | Outcome::Unknown(fail) => return Err(fail),
+        };
+    }
+    if ended {
+        cancel(http, config, subscription).await?;
+    } else {
+        stop_renewal(http, config, subscription).await?;
+    }
+    Ok(ended)
+}
 /// GETs a Stripe object.
 pub async fn get(http: &reqwest::Client, config: &Config, path: &str) -> Res<Value> {
+    match read(http, config, path).await {
+        Outcome::Done(body) => Ok(body),
+        Outcome::Declined { fail, .. } | Outcome::Unknown(fail) => Err(fail),
+    }
+}
+async fn read(http: &reqwest::Client, config: &Config, path: &str) -> Outcome {
     if !config.available() {
-        return Err(Fail::unavailable("Payments aren't available yet."));
+        return Outcome::Unknown(Fail::unavailable("Payments aren't available yet."));
     }
     let request = http
         .get(format!("{}/v1/{path}", config.api_url))
         .bearer_auth(&config.secret_key);
-    match classify(request.send().await).await {
-        Outcome::Done(body) => Ok(body),
-        Outcome::Declined { fail, .. } | Outcome::Unknown(fail) => Err(fail),
-    }
+    classify(request.send().await).await
 }
 /// Issues a refund, idempotent by `key`. True once the money is on its way back, including when the
 /// charge was already refunded some other way (Stripe's dashboard, staff tools); false to retry.
