@@ -23,6 +23,10 @@ export function useMiniPlayer(enabled: boolean) {
     slot.current = node;
     if (!node || !enabled) return;
     let away = false;
+    // The top bar hides 88px where it stays put; on narrow screens the watch page's scrolls away.
+    // ponytail: read once, so resizing across that width docks a little early or late until the page reloads; watch resizes if that matters.
+    const bar = document.querySelector(".topbar");
+    const cover = bar && getComputedStyle(bar).position === "sticky" ? 88 : 0;
     // Only a playing stream follows. Pausing it in the corner keeps it there, so it can be resumed.
     // The slot's first video is the stream or its recording; an ad's comes after it.
     const dock = () => {
@@ -31,10 +35,10 @@ export function useMiniPlayer(enabled: boolean) {
     };
     const observer = new IntersectionObserver(entries => {
       const entry = entries[entries.length - 1]!;
-      away = entry.intersectionRatio < 0.25 && entry.boundingClientRect.top < 88;
+      away = entry.intersectionRatio < 0.25 && entry.boundingClientRect.top < cover;
       if (away) dock(); else setPast(null);
-      // The sticky top bar covers 88px. Below the screen counts as in view, so a jump straight past the player is seen.
-    }, { threshold: 0.25, rootMargin: "-88px 0px 99999px 0px" });
+      // Below the screen counts as in view, so a jump straight past the player is seen.
+    }, { threshold: 0.25, rootMargin: `-${cover}px 0px 99999px 0px` });
     observer.observe(node);
     node.addEventListener("playing", dock, true); // Media events don't bubble.
     // Set and cleared with the slot, not in an effect: React clears every old ref before it sets a new
