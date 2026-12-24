@@ -1,3 +1,5 @@
+//! Shared security helpers: tokens and digests, sealed secrets, passwords, input checks, client IP,
+//! rate limits, Turnstile and TOTP.
 use crate::{App, Error, Result};
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,

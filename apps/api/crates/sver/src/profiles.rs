@@ -293,6 +293,14 @@ pub async fn eligible_by_name(db: &mut PgConnection, name: &str) -> Res<Option<C
             .await?;
     with_faction(db, user).await
 }
+/// The channel's owner id; unknown, deleted and restricted channels get the same 404 as profiles.
+pub(crate) async fn channel_id(app: &App, name: &str) -> Res<String> {
+    let mut conn = app.db.acquire().await?;
+    Ok(eligible_by_name(&mut conn, name)
+        .await?
+        .ok_or_else(Fail::channel_missing)?
+        .id)
+}
 /// Public profile projection for stream lists; hidden accounts never enter discovery.
 pub async fn public_channels(db: &mut PgConnection, ids: &[String]) -> Res<Vec<ChannelUser>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(

@@ -1,3 +1,5 @@
+//! Sign-in, signup and account linking through outside providers. (Apps signing in to S.V.E.R
+//! is `devapps`.)
 use crate::{App, Error, Result, auth, security as sec};
 use axum::{
     Json,

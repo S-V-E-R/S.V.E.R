@@ -173,13 +173,6 @@ async fn ensure_highlight(db: &mut PgConnection, channel: &str, t: &Tuning) -> R
         .execute(db).await?;
     Ok(())
 }
-async fn channel(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
-}
 
 /// Spends points on `reward` inside `tx`: a channel ban freezes spending; the reward's cooldown
 /// and per-stream limit hold under concurrent redemptions (the reward row is locked). Returns
@@ -287,7 +280,7 @@ async fn list(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     ensure_highlight(
         &mut *app.db.acquire().await?,
         &channel,
@@ -317,7 +310,7 @@ async fn loyalty(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let viewer = profiles::viewer(&app, &jar).await?;
     // Only the fixed chip SQL is interpolated; the channel is bound.
     let mut leaders: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -360,7 +353,7 @@ async fn redeem(
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     profiles::ensure_verified(&user, "Verify your email address to redeem rewards.")?;
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     if channel == user.id {
         return Err(Fail::bad("You can't redeem your own channel's rewards."));
     }
@@ -552,7 +545,7 @@ async fn queue(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     moderation::actor(&app, &jar, &channel).await?;
     // Only chip_sql with a literal alias is interpolated; the channel is bound.
     let mut items: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -582,7 +575,7 @@ async fn resolve(
     Path((name, id)): Path<(String, String)>,
     Json(input): Json<Resolve>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (actor, role) = moderation::actor(&app, &jar, &channel).await?;
     let refund = match input.action.as_str() {
         "done" => false,

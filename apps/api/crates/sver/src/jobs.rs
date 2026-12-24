@@ -1,3 +1,5 @@
+//! Mail queuing and delivery, and `tick`: the pass `main.rs` runs every 30 seconds, which calls
+//! each module's maintenance and clears expired rows.
 use crate::{App, Result, auth::User, security as sec};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};

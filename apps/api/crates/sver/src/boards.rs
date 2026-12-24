@@ -453,13 +453,6 @@ async fn row(app: &App, channel: &str) -> Res<Option<Row>> {
     .fetch_optional(&app.db)
     .await?)
 }
-async fn channel(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
-}
 /// The channel's live broadcast: (id, milliseconds since it started).
 pub(crate) async fn live(app: &App, channel: &str) -> Res<Option<(String, i64)>> {
     Ok(sqlx::query_as("SELECT id,(extract(epoch FROM now()-started_at)*1000)::bigint FROM broadcasts WHERE owner_id=$1 AND state IN ('LIVE','RECONNECTING') AND started_at IS NOT NULL")
@@ -1232,7 +1225,7 @@ async fn panic(
     Path(name): Path<String>,
     Json(input): Json<Panic>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (actor, role) =
         moderation::actor_any(&app, &headers, &jar, &channel, "channel:run").await?;
     moderators_run(&app, &channel, role).await?;
@@ -1294,7 +1287,7 @@ async fn set_block(
     target: String,
     on: bool,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (actor, role) = runner(&app, &jar, &channel).await?;
     let target: String = sqlx::query_scalar(
         "SELECT id FROM channel_users WHERE lower(username)=lower($1) AND deleted_at IS NULL",
@@ -1348,7 +1341,7 @@ async fn view(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let Some(row) = row(&app, &channel).await? else {
         return Ok(Json(json!({"board": null})));
     };
@@ -1418,7 +1411,7 @@ async fn press(
 ) -> Res<Json<Value>> {
     let user = crate::devapps::viewer(&app, &headers, &jar).await?;
     profiles::ensure_verified(&user, "Verify your email address to use the board.")?;
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     if channel == user.id {
         return Err(Fail::bad(
             "Use test mode in Creator Studio to try your own board.",
