@@ -44,6 +44,7 @@ export default function StudioBoard() {
   const [shown, add] = useShown();
   const [saveAs, setSaveAs] = useState("");
   const [libraryState, setLibraryState] = useState<SaveState>({});
+  const [starterState, setStarterState] = useState<SaveState>({});
   const [connectionsKey, setConnectionsKey] = useState(0);
   const accept = useCallback((data: Mine, take: Take = "settle") => {
     setMine(data);
@@ -123,8 +124,12 @@ export default function StudioBoard() {
   const starter = mine.templates[0].board;
   async function switchOn() {
     if (board.screens.some(s => s.controls.length) && !window.confirm("The starter board replaces the draft you're building. Switch it on?")) return;
-    setTab("publish"); // Says how it went, beside the checklist and "Take it down".
-    if (await act("PUT", "/api/me/board/draft", { board: starter })) { setScreen(0); await act("POST", "/api/me/board/publish", undefined, "Your board is on your channel."); }
+    setBusy(true); setStarterState({});
+    let r = await send<Mine>("PUT", "/api/me/board/draft", { board: starter });
+    if (r.ok) { accept(r.data, "settle"); setScreen(0); r = await send<Mine>("POST", "/api/me/board/publish"); }
+    setBusy(false);
+    if (r.ok) accept(r.data, "settle");
+    setStarterState(r.ok ? { saved: "Your board is on your channel." } : { error: r.error });
   }
   const required = mine.checklist.filter(c => c.required && !c.ok);
   const live = `/api/channels/${encodeURIComponent(mine.username)}/board`;
@@ -138,6 +143,7 @@ export default function StudioBoard() {
       <BoardPreview board={starter} />
       <button type="button" disabled={busy} onClick={() => void switchOn()}>Switch it on</button>
     </Section>}
+    <Status state={starterState} />
     <div className="board-screens studio-tabs" role="tablist" aria-label="Board settings">{TABS.map(([id, name]) => <button key={id} type="button" role="tab" id={`board-tab-${id}`} aria-controls={`board-panel-${id}`} aria-selected={tab === id} className={tab === id ? "small" : "small quiet"} onClick={() => { setTab(id); setState({}); }}>{name}</button>)}</div>
 
     <div {...panel("build")}>
