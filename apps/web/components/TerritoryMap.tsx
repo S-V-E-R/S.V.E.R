@@ -4,6 +4,7 @@ import { factionInfo } from "../lib/factions";
 import { accord, founders, homelands, yearAF } from "../lib/lore";
 import { contest, type Genre } from "../lib/war";
 import { warGeometry, type Territory } from "../lib/warmap";
+import { lastBattleLine } from "./WarStanding";
 
 type Camera = { x: number; y: number; s: number };
 const FULL: Camera = { x: 0, y: 0, s: 1 };
@@ -97,7 +98,7 @@ export function TerritoryMap({ genres, selected, onSelect, season, onBreak, rule
     </svg>
     <div className="war-controls"><button type="button" className="quiet" onClick={() => zoom(1.4)} aria-label="Zoom in">+</button><button type="button" className="quiet" onClick={() => zoom(1 / 1.4)} aria-label="Zoom out" disabled={camera.s <= 1}>−</button><button type="button" className="quiet" onClick={() => { onSelect(null); setCamera(FULL); }} disabled={camera.s <= 1 && !selected}>Full map</button></div>
     <ul className="war-legend" aria-label="Map key">{(["myria", "aetheron", "glint"] as const).map(f => <li key={f} data-theme={f}><span className="swatch" />{factionInfo(f).name}</li>)}<li data-theme="neutral"><span className="swatch" />Unclaimed</li>{!onBreak && <li><span className="swatch hatched" />Contested</li>}<li><span className="swatch capital-key" />Capital</li><li><span className="swatch static-key" />The Static</li></ul></div>
-    <aside className="war-plate" data-theme={shown?.holder ?? "neutral"}>{shown ? <TerritoryPlate genre={shown} onBreak={onBreak} /> : <AccordPlate rules={rules} />}</aside>
+    <aside className="war-plate" data-theme={shown?.holder ?? "neutral"}>{shown ? <TerritoryPlate genre={shown} onBreak={onBreak} /> : <AccordPlate rules={rules} onBreak={onBreak} />}</aside>
   </div>;
 }
 
@@ -108,7 +109,7 @@ function TerritoryPlate({ genre: g, onBreak }: { genre: Genre; onBreak: boolean 
     <h3>{g.name}</h3>
     <p>Held by {g.holder ? factionInfo(g.holder).name : "nobody, under the Accord"}{c.contested && <strong className="contested-tag">Contested</strong>}</p>
     <dl className="genre-scores">{[...g.scores].sort((a, b) => b.score - a.score).map(s => <div key={s.faction} data-theme={s.faction}><dt>{factionInfo(s.faction).name}</dt><dd><meter min={0} max={max} value={s.score} aria-label={`${factionInfo(s.faction).name} balanced score`} />{s.score.toLocaleString("en-US", { maximumFractionDigits: 1 })}</dd></div>)}</dl>
-    <p className="muted">{c.top?.score ? `${factionInfo(c.top.faction).name} leads by ${c.lead.toFixed(1)}%.` : "No influence this week."}</p>
+    <p className="muted">{onBreak ? lastBattleLine(g) : c.top?.score ? `${factionInfo(c.top.faction).name} leads by ${c.lead.toFixed(1)}%.` : "No influence this week."}</p>
     {(g.capital && g.home || founder) && <div className="plate-lore">
       {g.capital && g.home && <p>{homelands[g.home].about} Home of {homelands[g.home].relic}.</p>}
       {founder && <p><strong>{founder.name}.</strong> {founder.deed}</p>}
@@ -118,12 +119,13 @@ function TerritoryPlate({ genre: g, onBreak }: { genre: Genre; onBreak: boolean 
 }
 
 /** Shown before anything is hovered: the terms the war is fought under. */
-function AccordPlate({ rules }: { rules?: React.ReactNode }) {
+function AccordPlate({ rules, onBreak }: { rules?: React.ReactNode; onBreak: boolean }) {
+  const standings = onBreak ? "to see how the last battle ended" : "for this week’s standings";
   return <>
     <p className="eyebrow">Sworn in 41 AF</p>
     <h3>The Accord</h3>
     <ol className="accord-terms">{accord.map(term => <li key={term}>{term}</li>)}</ol>
-    <p className="muted"><span className="on-hover">Hover a territory for this week’s standings. Select one to zoom in.</span><span className="on-touch">Tap a territory for this week’s standings and to zoom in.</span></p>
+    <p className="muted"><span className="on-hover">Hover a territory {standings}. Select one to zoom in.</span><span className="on-touch">Tap a territory {standings} and to zoom in.</span></p>
     {rules && <div className="plate-rules">{rules}</div>}
   </>;
 }
