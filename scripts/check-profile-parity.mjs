@@ -51,7 +51,8 @@ try {
     INSERT INTO identities(provider,subject,user_id,handle) VALUES('twitch','tw-${A.id}','${A.id}','pr_twitch_handle'),('discord','${String(Date.now()).padEnd(18, "7")}','${A.id}','pr.discord');
     COMMIT;`);
   let ws;
-  for (let i = 0; i < 40 && !ws; i++) { try { const t = await fetch("http://127.0.0.1:9335/json/list").then(r => r.json()); const p = t.find(x => x.type === "page"); if (p) ws = p.webSocketDebuggerUrl; } catch {} if (!ws) await sleep(250); }
+  for (let i = 0; i < 120 && !ws; i++) { try { const t = await fetch("http://127.0.0.1:9335/json/list").then(r => r.json()); const p = t.find(x => x.type === "page"); if (p) ws = p.webSocketDebuggerUrl; } catch {} if (!ws) await sleep(250); }
+  if (!ws) throw new Error("The browser did not start within 30 seconds; nothing was checked");
   const sock = new WebSocket(ws); await new Promise(r => sock.addEventListener("open", r, { once: true }));
   let n = 0; const pending = new Map();
   const exceptions = [];

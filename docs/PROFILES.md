@@ -1313,7 +1313,7 @@ Rules:
   - Page vibe: 0–24 characters, one line, shown as "Vibe: {text}" in the counts row. No default.
   - "Show the label and welcome line" toggle, default on.
 - All text is plain, word-filtered, with no links or markup.
-- The channel API returns `header: {label, welcome, intro_title, intro_body, vibe}`. `label` and `welcome` are null when the toggle is off.
+- The channel API returns `header: {label, welcome, intro_title, intro_body, vibe}`. `label` and `welcome` are null when empty or when the toggle is off.
 - Design: the label is a bordered small-caps pill (no fill, gradient or glow), the welcome line is muted text under the handle, and the intro card is a standard panel at the top of Home.
 - **Safety:** reportable as the channel field `header`. The staff field reset `header` clears all five fields and turns the toggle on.
 
