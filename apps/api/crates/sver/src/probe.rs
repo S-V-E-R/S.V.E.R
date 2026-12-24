@@ -348,6 +348,13 @@ pub async fn sweep_thumbnails(app: &App) -> Res<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_segments_the_media_server_dated_earlier_are_skipped() {
+        let started = DateTime::from_timestamp_millis(1_000).unwrap();
+        assert!(!cut_since("abc-999-7.ts", started));
+        assert!(cut_since("abc-1000-8.ts", started));
+        assert!(cut_since("now.ts", started), "a name without a time");
+    }
     #[tokio::test]
     #[ignore = "requires ffmpeg with libwebp; run explicitly with --ignored"]
     async fn snapshot_encodes_large_webp_to_pipe() {
