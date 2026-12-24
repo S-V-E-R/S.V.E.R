@@ -97,7 +97,7 @@ Staff alerts go only to accounts that hold the staff role: a push to each browse
 
 **Reports, appeals and cases (Joe, December 23, 2026: "Urgent now, rest daily"; `staff_push.rs`, migration 0227):**
 
-- Only the first open report on a live stream or a private message alerts. More reports on it while one is open don't, whoever files them, S.V.E.R's own match reports included; once staff close them, a new report alerts again.
+- Only the first open report someone files on a live stream or a private message alerts. More reports on it while one is open don't; once staff close them, a new report alerts again. S.V.E.R's own match report on the same stream doesn't count as the first, because it only sends a push. Each private message counts by itself, so reporting several from one conversation alerts once for each.
 - Staff who are the person reported aren't alerted, because they can't act on it. The daily summary still counts it.
 - The alert says only that a live stream or a private message was reported and opens the Reports queue on that kind. No names, note, reason or message text appear in a push or an email; the same goes for the summary.
 - It is queued with the report. If it can't be queued, the report is still saved and the summary counts it.

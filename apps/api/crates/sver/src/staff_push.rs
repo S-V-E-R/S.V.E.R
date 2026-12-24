@@ -205,7 +205,7 @@ pub(crate) async fn reported(
     let body = format!("Someone reported a {thing}. It needs a review now.");
     let payload = json!({"title": title, "body": body, "url": url});
     let text = format!(
-        "{body}\n\nSign in to review: {}{url}\n\nYou get this email because you're S.V.E.R staff.",
+        "{body}\n\nSign in first, then review it at {}{url}\n\nYou get this email because you're S.V.E.R staff.",
         app.config.origin
     );
     for user in safety::take_down::staff_ids(db).await? {

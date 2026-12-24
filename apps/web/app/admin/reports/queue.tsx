@@ -48,7 +48,7 @@ function Action({ group, onDone }: { group: Group; onDone: () => void }) {
   </form>;
 }
 
-/** Focus moves to the messages when they replace the button. */
+/** Focus moves to the reported message, the last of up to 21, when the messages replace the button. */
 const focusOn = (el: HTMLElement | null) => el?.focus();
 type Excerpt = { reported: string; messages: { id: string; sender: string; body: string | null; private?: boolean; unverifiable?: boolean; created_at: string }[] };
 /** A direct-message report's saved messages, sealed until staff open them: every open is audited, so only on a click. */
@@ -61,11 +61,11 @@ function ReportedMessages({ report }: { report: string }) {
     const r = await send<Excerpt>("GET", `/api/admin/dm-reports/${encodeURIComponent(report)}`);
     setBusy(false);
     if (r.ok) setExcerpt(r.data);
-    else setError(r.status === 404 ? "These messages can't be opened. The report no longer holds them, or this account isn't staff with two-factor sign-in on." : r.error);
+    else setError(r.status === 404 ? "These messages can't be opened. You may be signed out, this account may not be staff with two-factor sign-in on, or the report no longer holds them." : r.error);
   }
   if (!excerpt) return <div><button type="button" className="small quiet" disabled={busy} onClick={() => void open()}>{busy ? "Opening…" : "Read the reported messages"}</button><p className="muted">Each opening is logged.</p>
     {error && <p role="alert" className="form-message error">{error}</p>}</div>;
-  return <ol className="list" aria-label="Reported messages" tabIndex={-1} ref={focusOn}>{excerpt.messages.map(m => <li key={m.id}><strong>@{m.sender}</strong> · {when(m.created_at)}{m.id === excerpt.reported && <> <span className="badge">Reported message</span></>}
+  return <ol className="list" aria-label="Reported messages">{excerpt.messages.map(m => <li key={m.id} {...(m.id === excerpt.reported && { tabIndex: -1, ref: focusOn })}><strong>@{m.sender}</strong> · {when(m.created_at)}{m.id === excerpt.reported && <> <span className="badge">Reported message</span></>}
     {m.body ? <p className="snapshot" dir="auto">{m.body}</p> : <p className="muted">{m.unverifiable ? "Private message. The person who reported it couldn't read it on their device, so there is no text." : m.private ? "Private message. Only the two people in the conversation can read it." : "The text of this message couldn't be opened."}</p>}</li>)}</ol>;
 }
 
@@ -98,10 +98,11 @@ export default function QueuePage({ reason = "", type = "" }: { reason?: string;
     </Section>}
     <div className="row"><select aria-label="Type" value={filter.type} onChange={e => setFilter({ ...filter, type: e.target.value })}><option value="">All types</option><option value="profile">Channels</option><option value="wall_post">Wall posts</option><option value="wall_reply">Wall replies</option><option value="fan_art">Fan art</option><option value="setup_photo">Setup photos</option><option value="chat_message">Chat messages</option><option value="dm_message">Private messages</option><option value="outside_message">Linked chat messages</option><option value="live_stream">Live streams</option><option value="emote">Emotes</option><option value="faction_post">Faction posts</option><option value="guild">Guilds</option><option value="guild_emblem">Guild emblems</option><option value="vod">Past broadcasts</option><option value="highlight">Highlights</option><option value="clip">Clips</option><option value="beacon">Beacons</option><option value="beacon_comment">Beacon comments</option><option value="wall_tile">Wall seats</option><option value="light">Lights</option><option value="store_product">Store listings</option></select>
       <select aria-label="Reason" value={filter.reason} onChange={e => setFilter({ ...filter, reason: e.target.value })}>{[<option key="" value="">All reasons</option>, ...queueReasons.map(([v, l]) => <option key={v} value={v}>{l}</option>)]}</select></div>
-    {queue.groups.length === 0 ? <p className="panel section muted">The queue is empty.</p> : queue.groups.map(g => <Section key={`${g.target_type}:${g.target_id}`} title={`${g.target_type.replace("_", " ")} · @${g.username}`}>
+    {queue.groups.length === 0 ? <p className="panel section muted">The queue is empty.</p> : queue.groups.map(g => <Section key={`${g.target_type}:${g.target_id}`} title={`${g.target_type === "dm_message" ? "private message" : g.target_type.replace("_", " ")} · @${g.username}`}>
       <p className="muted">{g.count} report(s) since {when(g.oldest)} · {g.reasons.join(", ")} · <Link href={`/admin/users/${g.username}`}>Standing</Link></p>
       <details open><summary>Reports and snapshots</summary><ul className="list">{g.reports.map(r => <li key={r.id}><strong>{r.reason}</strong>{r.field && ` · ${r.field}`} · {when(r.created_at)}{r.note && <p>{r.note}</p>}{g.target_type === "dm_message" ? <ReportedMessages report={r.id} /> : <pre className="snapshot">{JSON.stringify(r.snapshot.value, null, 2)}</pre>}</li>)}</ul></details>
-      <details><summary>Current content</summary><pre className="snapshot">{JSON.stringify(g.current, null, 2)}</pre></details>
+      {/* A private message's own text never comes with the queue, so there is nothing to show here. */}
+      {g.target_type !== "dm_message" && <details><summary>Current content</summary><pre className="snapshot">{JSON.stringify(g.current, null, 2)}</pre></details>}
       {["vod","highlight","clip"].includes(g.target_type) && <RecordingEvidence id={g.target_id} />}
       {g.target_type === "beacon" && <BeaconEvidence id={g.target_id} />}
       {g.history.length > 0 && <details><summary>History</summary><ul className="list">{g.history.map((h, i) => <li key={i}>{h.action} · {h.actor ? `@${h.actor}` : "system"} · {when(h.created_at)}{h.note && ` — ${h.note}`}</li>)}</ul></details>}

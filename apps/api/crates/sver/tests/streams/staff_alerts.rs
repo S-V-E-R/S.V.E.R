@@ -197,7 +197,7 @@ pub async fn exercise(e: &Env) {
     assert_eq!((pushes(e).await.len(), mails(e).await.len()), (0, 0));
 
     // A report S.V.E.R files itself has its own staff push (media_frames.rs), so it never alerts
-    // here, and neither does a viewer who reports the same stream after it.
+    // here. The first person to report the same stream after it still does.
     live(e, "sa-matched", "sa-second").await;
     let mut db = e.app.db.acquire().await.unwrap();
     assert!(
@@ -211,7 +211,63 @@ pub async fn exercise(e: &Env) {
         report(e, &first, "live_stream", "sa-matched").await,
         StatusCode::OK
     );
-    assert_eq!((pushes(e).await.len(), mails(e).await.len()), (0, 0));
+    assert_eq!((pushes(e).await.len(), mails(e).await.len()), (1, 2));
+    clear(e).await;
+
+    // Someone reports a stream while staff are closing the earlier report on it: that one closes,
+    // the new one stays open, and staff hear about it.
+    person(e, "sa-host", "SaHost", true).await;
+    live(e, "sa-closing", "sa-host").await;
+    assert_eq!(
+        report(e, &first, "live_stream", "sa-closing").await,
+        StatusCode::OK
+    );
+    clear(e).await;
+    let admin = super::bans::staff(e, "sa-closer", "SaCloser").await;
+    let blocked_by = |pid: i32| async move {
+        for _ in 0..200 {
+            let waiting: Option<i32> = sqlx::query_scalar(
+                "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) LIMIT 1",
+            )
+            .bind(pid)
+            .fetch_optional(&e.app.db)
+            .await
+            .unwrap();
+            if waiting.is_some() {
+                return waiting;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        None
+    };
+    // Holds the close open: it waits for this row, having read nothing yet.
+    let mut held = e.app.db.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid() FROM (SELECT 1 FROM reports WHERE target_id='sa-closing' FOR UPDATE) r")
+        .fetch_one(&mut *held).await.unwrap();
+    let close = call(
+        e,
+        "POST",
+        "/api/admin/reports/live_stream/sa-closing/actions",
+        Some(&admin),
+        json!({"action":"dismiss","note":"synthetic"}),
+    );
+    let (closed, filed) = tokio::join!(close, async {
+        let closer = blocked_by(pid).await.expect("the close is waiting");
+        let filing = report(e, &second, "live_stream", "sa-closing");
+        tokio::pin!(filing);
+        // The report waits for the close, so it can't take the closing report for an open one.
+        tokio::select! {
+            _ = &mut filing => panic!("the report didn't wait for the close"),
+            waiting = blocked_by(closer) => assert!(waiting.is_some()),
+        }
+        held.commit().await.unwrap();
+        filing.await
+    });
+    assert_eq!((closed.0, filed), (StatusCode::OK, StatusCode::OK));
+    assert_eq!((pushes(e).await.len(), mails(e).await.len()), (1, 3));
+    e.sql("DELETE FROM staff_roles WHERE user_id='sa-closer'")
+        .await;
+    clear(e).await;
 
     // An alert that can't be queued never costs the member their report, and leaves nothing half
     // queued.
