@@ -308,7 +308,9 @@ async fn stripe(
             } else {
                 "active"
             };
-            json!({"status": status, "items": {"data": [{"id": "si_test", "price": {"product": "prod_test"}}]}})
+            // A subscriber named `-owing` has a renewal Stripe is still collecting.
+            let invoice = if p.ends_with("-owing") { "open" } else { "paid" };
+            json!({"status": status, "latest_invoice": {"status": invoice}, "items": {"data": [{"id": "si_test", "price": {"product": "prod_test"}}]}})
         }
         p if p.starts_with("/v1/checkout/sessions/") => m.session.clone(),
         _ => m.account.clone(),

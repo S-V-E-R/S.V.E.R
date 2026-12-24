@@ -970,11 +970,12 @@ const RESTRICTED: &str = "s.stripe_subscription IS NOT NULL AND (NOT s.cancel_at
 /// stands, so the paid month runs on, and once the restriction is lifted the member can subscribe
 /// again without waiting for it to run out. Forgetting the subscription and queueing its one email
 /// commit together, so neither happens twice. Runs on every jobs pass; an error leaves the rest for
-/// the next pass.
+/// the next pass. A pass takes at most 20, since each waits for Stripe and outgoing mail shares the
+/// loop; picked at random, so ones Stripe refuses never hold up the rest.
 pub async fn stop_restricted(app: &App) -> Res<()> {
     // RESTRICTED is fixed SQL; every value is bound.
     let due: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT s.stripe_subscription FROM channel_subs s WHERE {RESTRICTED}"
+        "SELECT s.stripe_subscription FROM channel_subs s WHERE {RESTRICTED} ORDER BY random() LIMIT 20"
     )))
     .bind(crate::safety::indefinite())
     .fetch_all(&app.db)

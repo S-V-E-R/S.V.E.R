@@ -77,7 +77,8 @@ pub(crate) fn standing_reason(app: &App) -> String {
         app.config.origin
     )
 }
-/// The one email about a card subscription that `stop_restricted` stopped.
+/// The one email about a card subscription that `stop_restricted` stopped. Nothing queues it again,
+/// so it is mail that a ban or a password change doesn't clear and that is retried for a week.
 pub(crate) async fn stopped_notice(
     app: &App,
     tx: &mut PgConnection,
@@ -99,7 +100,15 @@ pub(crate) async fn stopped_notice(
         "{subject}. {why}\n\nYou won't be charged again. {last}\n\nYour subscriptions are listed at {}/wallet.",
         app.config.origin
     );
-    crate::safety::queue_notice(app, tx, user, &subject, &body).await?;
+    let email: Option<String> = sqlx::query_scalar(
+        "SELECT email FROM users WHERE id=$1 AND email_verified AND deleted_at IS NULL",
+    )
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(email) = email {
+        crate::jobs::queue_address(app, tx, Some(user), &email, &subject, &body).await?;
+    }
     Ok(())
 }
 /// Who can earn: verified, authenticator 2FA, Stripe onboarding (with the tax form) finished, and

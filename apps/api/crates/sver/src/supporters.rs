@@ -311,6 +311,7 @@ async fn change(
         switches::guard(&mut tx, "purchases").await?;
     }
     if tier >= current {
+        support::ensure_can_renew(&mut tx, &user.id).await?;
         support::card_gate(&mut tx, &user.id, cents, input.guardian_consent).await?;
     }
     if up {

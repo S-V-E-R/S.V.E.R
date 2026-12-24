@@ -32,9 +32,8 @@ export function SupporterWallet() {
     setBusy(true); setState({});
     const r = await send<SupporterMine>(method, path, body);
     setBusy(false);
-    if (!r.ok) { if (r.field === "guardian_consent") setNeedsConsent(true); setState(r); return; }
-    setData(d => d && { ...d, mine: r.data });
-    setState({ saved });
+    if (!r.ok) { if (r.field === "guardian_consent") setNeedsConsent(true); setState(r); }
+    else { setData(d => d && { ...d, mine: r.data }); setState({ saved }); }
     if (method === "POST") note.current?.focus(); // the button that had focus may be gone
   }
   const change = (tier: SupporterTier) => {

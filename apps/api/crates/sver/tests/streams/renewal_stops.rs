@@ -249,6 +249,37 @@ pub async fn from_the_wallet(e: &Env) {
     assert_eq!(ended(e)[2..], ["sub_stream-owner_rn-gone", "plat_rn-gone"]);
     assert_eq!(state(e, "stream-owner", "rn-gone").await.0, None);
     assert_eq!(plan(e, "rn-gone").await.0, None);
+
+    // A gift or a Valor month runs past a renewal Stripe is still retrying: the month is covered,
+    // but the card can still be charged, so cancelling and deleting must end these at Stripe too.
+    let owing = person(e, "rn-owing", "RnOwing", true).await;
+    card_sub(e, "stream-owner", "rn-owing", "20 days").await;
+    card_sub(e, "rn-plain", "rn-owing", "20 days").await;
+    membership(e, "rn-owing", "10 days").await;
+    let calls = posts(e);
+    for path in [
+        "/api/channels/streamer/subscription/cancel",
+        "/api/supporters/cancel",
+    ] {
+        let (status, body) = post(e, &owing, path, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    }
+    assert_eq!(
+        ended(e)[4..],
+        ["sub_stream-owner_rn-owing", "plat_rn-owing"]
+    );
+    e.sql("UPDATE users SET deleted_at=now() WHERE id='rn-owing'")
+        .await;
+    tick(e).await;
+    assert_eq!(ended(e)[6..], ["sub_rn-plain_rn-owing"]);
+    assert_eq!(posts(e), calls);
+    for channel in ["stream-owner", "rn-plain"] {
+        assert_eq!(
+            state(e, channel, "rn-owing").await,
+            (None, false, true),
+            "{channel}: the free month stays"
+        );
+    }
 }
 
 /// A streamer suspended with no end date: their subscribers stop paying and are told once.
@@ -261,6 +292,7 @@ pub async fn streamer(e: &Env) {
         fans.push(person(e, fan, &fan.replace('-', "_"), true).await);
     }
     person(e, "rn-other", "RnOther", true).await;
+    let admin = staff(e, "rn-staff", "RnStaff").await;
     card_sub(e, "stream-owner", "rn-paid", "10 days").await;
     card_sub(e, "stream-owner", "rn-late", "-2 days").await;
     card_sub(e, "stream-owner", "rn-done", "10 days").await;
@@ -329,6 +361,10 @@ pub async fn streamer(e: &Env) {
             assert!(!text.to_lowercase().contains(word), "{word}: {text}");
         }
     }
+    // The one email outlives a ban, which clears a member's ordinary mail.
+    let (status, body) = ban(e, &admin, "rn_late", json!({"reason": "Test", "hours": 24})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(mails(e, "rn-late").await.len(), 1);
     for fan in ["rn-done", "rn-valor", "rn-else"] {
         assert!(mails(e, fan).await.is_empty(), "{fan} had nothing to stop");
     }
@@ -480,6 +516,7 @@ pub async fn member(e: &Env) {
     let before = posts(e);
     for (path, body) in [
         ("/api/supporters/resume", Value::Null),
+        ("/api/supporters/change", json!({"tier": "greycloak"})),
         ("/api/supporters/subscribe", json!({"tier": "wolfsworn"})),
         (
             "/api/channels/streamer/subscription",
