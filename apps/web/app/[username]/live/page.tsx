@@ -51,7 +51,7 @@ export default async function Live({ params }: { params: ChannelParams }) {
   return <WatchLayout play={!!(c.plays || c.board)}><SeenCards surface="suggestion" />
     {c.live && <JsonLd data={broadcastJsonLd({ username: c.username, name: c.display_name, description, image: c.live_preview ? `https://sver.tv${c.live_preview}` : c.avatar?.["400"], started: c.live_started_at ?? undefined })} />}
     <div className="watch-main">
-    {ground && <TurfStrip genre={{ id: ground.id, name: ground.name }} holder={ground.holder} viewer={account?.faction ?? null} />}
+    {ground && <TurfStrip genre={{ id: ground.id, name: ground.name }} holder={ground.holder} viewer={account?.faction ?? null} onBreak={!!war.data?.season?.finished} />}
     <div className="watch-stage" data-theme={c.faction ?? "neutral"}>
     {squad ? <CoStreamPlayers initial={squad} focus={c.username} account={account?.username ?? null} /> : <div className="watch-player">
     <LivePlayer username={c.username} focused signedIn={!!account} initialLive={!!c.live}>

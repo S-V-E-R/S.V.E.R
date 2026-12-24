@@ -39,6 +39,9 @@ const { FactionCommunity } = compile("apps/web/components/FactionCommunity.tsx",
   "next/navigation": { useRouter: () => ({ refresh() {} }) }, "../lib/war": war, "./Text": text, "./UserChip": { UserChip: () => null }, "./Report": { ReportButton: () => null },
   "../lib/client-api": { send: async (_, url) => ({ ok: true, data: answers[url.split("/").pop()] }), useLoad: load => React.useEffect(() => { void load(); }, [load]) },
 });
+const crest = { Crest: () => null };
+const { TerritoryGrid } = compile("apps/web/components/Territories.tsx", { "next/link": link, "./Crest": crest, "../lib/factions": factions, "../lib/war": war });
+const { TurfStrip } = compile("apps/web/components/TurfStrip.tsx", { "next/link": link, "./Crest": crest, "../lib/factions": factions });
 let standing;
 const { Onboarding } = compile("apps/web/app/welcome/Onboarding.tsx", {
   "next/link": link, "next/image": { __esModule: true, default: () => null }, "../screens": { SignupSteps: () => null }, "../../components/Avatar": {}, "../../components/Crest": {}, "../../components/LogoStyle": {}, "../../lib/choreography": {},
@@ -94,7 +97,19 @@ const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote
   assert.match(t, /You're in Myria\. Switching is open until January 11 at 10:13 PM/);
   assert.match(await welcome("free", { can_choose: true, free_switch_until: END }), /One free switch until January 4 at 10:13 PM/);
   assert.match(await welcome("locked", { next_switch_at: END }), /has been used or has ended\. You can switch again from January 4 at 10:13 PM/);
+
+  // Nothing counts in the break: no turf to defend, no bonus for watching on enemy turf.
+  const tile = (w, holder) => show(h(TerritoryGrid, { genres: [{ id: "art", name: "Art", home: null, live: 0, categories: [{ id: "ink", name: "Ink", live: 0 }] }], war: { ...w, genres: [{ id: "art", name: "Art", holder, scores: [] }] }, viewerFaction: "myria", href: () => "/browse" }));
+  assert.match(await tile(base, "myria"), /Your turf · defend it/);
+  assert.match(await tile(last, "myria"), /Your turf · defend it/, "the last battle still counts");
+  t = await tile(over(["glint"]), "myria");
+  assert.match(t, /Your turf/);
+  assert.doesNotMatch(t, /defend/);
+  assert.match(await tile(over(["glint"]), "glint"), /Enemy turf · held by Glint/);
+  const strip = onBreak => show(h(TurfStrip, { genre: genres[0], holder: "glint", viewer: "myria", onBreak }));
+  assert.match(await strip(false), /Held by Glint · enemy turf: your watching here counts 1\.5× for Myria/);
+  assert.match(await strip(true), /Held by Glint · enemy turf$/);
   await act(async () => root.unmount());
-  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open and the switching page.");
+  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open, the switching page and turf in the break.");
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });
