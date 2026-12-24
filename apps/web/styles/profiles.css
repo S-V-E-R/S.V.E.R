@@ -52,7 +52,7 @@
 .council li{border:1px solid var(--line);background:var(--panel-hi);position:relative;min-width:0}
 /* Tiles grow to fit name and handle: a forced square clipped both at narrow widths. */
 .council-tile{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:8px;height:100%;padding:12px;text-align:center;color:var(--text);text-decoration:none;overflow:hidden}
-.council-tile strong,.council-tile .handle{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.council-tile strong,.council-tile .handle{max-width:100%;overflow-wrap:anywhere}
 a.council-tile:hover strong{color:#fff}
 .council-live{position:absolute;top:8px;right:8px}
 .crown{position:absolute;top:6px;left:8px;color:var(--accent);font-size:18px;line-height:1}
