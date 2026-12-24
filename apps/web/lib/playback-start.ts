@@ -12,16 +12,17 @@ type Media = { muted: boolean; play(): Promise<void> };
  * is what a WebRTC connection that never gets through looks like (UDP blocked by a firewall or
  * VPN). The caller then moves on to the next transport.
  *
- * `hold`: the viewer had paused before a drop, so nothing is played for them. `started` is then the
- * first loaded picture, and it waits for their Play.
+ * `hold`: the viewer has paused (held), so nothing is played for them. `started` is then the first
+ * loaded picture, and it waits for their Play. Asked again when play() is refused, because pausing
+ * before the first picture ends it like a refused autoplay.
  */
-export async function startPlaying(media: Media, started: Promise<void>, dropped: Promise<never>, onAutoMuted: () => void, hold = false): Promise<boolean> {
-  if (hold) { await Promise.race([dropped, started]); return true; }
+export async function startPlaying(media: Media, started: Promise<void>, dropped: Promise<never>, onAutoMuted: () => void, hold: () => boolean = () => false): Promise<boolean> {
+  if (hold()) { await Promise.race([dropped, started]); return true; }
   // Once this start is given up, a late refusal (the next transport's load aborts the pending
   // play()) must not mute or play the element for the transport after it.
   let abandoned = false;
   const playback = media.play().then(() => true, () => {
-    if (abandoned || media.muted) return false;
+    if (abandoned || media.muted || hold()) return false;
     // Browsers may refuse autoplay with sound: start muted, with an Unmute button.
     media.muted = true;
     onAutoMuted();
@@ -35,6 +36,28 @@ export async function startPlaying(media: Media, started: Promise<void>, dropped
     abandoned = true;
     throw error;
   }
+}
+
+/** Where the viewer pressed pause: the video element, and the broadcast in it. */
+export type Pause = { media: unknown; broadcast: string } | null;
+/**
+ * Whether a restart keeps the viewer paused, whatever caused it: a drop, 480p being withdrawn, the
+ * server preferring another transport, or their own choice of quality or captions. A new broadcast,
+ * or a new player (back from Rewind, or past the mature warning), plays.
+ */
+export function held(pause: Pause, media: unknown, broadcast: string): boolean {
+  return pause !== null && pause.media === media && pause.broadcast === broadcast;
+}
+
+export type Transport = "webrtc" | "hls";
+/**
+ * The transports to try, in order. While the streamer is away only one, because the other would only
+ * play the last seconds over: the preferred one, or HLS if that is what last played (this viewer's
+ * network may block WebRTC).
+ */
+export function transports(preferred: Transport, away: boolean, played: Transport | null): Transport[] {
+  if (away) return [played === "hls" ? "hls" : preferred];
+  return preferred === "webrtc" ? ["webrtc", "hls"] : ["hls", "webrtc"];
 }
 
 /**

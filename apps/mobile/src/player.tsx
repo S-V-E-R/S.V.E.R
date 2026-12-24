@@ -32,9 +32,10 @@ export function HlsPlayer(props: Props) {
   const down = useRef<number | null>(null);
   const { reconnecting, onRefresh } = props;
   const fail = (dropped: boolean) => {
+    const first = dropped || down.current === null;
     down.current = dropSince(down.current, dropped || reconnecting, Date.now());
     // Said once per drop: this view comes and goes with every try.
-    if (dropped) AccessibilityInfo.announceForAccessibility("Reconnecting…");
+    if (first && down.current !== null) AccessibilityInfo.announceForAccessibility("Reconnecting…");
     setPhase(down.current === null ? "failed" : "waiting");
     void onRefresh();
   };

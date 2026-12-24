@@ -5,6 +5,7 @@
 //!   interval whenever it is a second or more;
 //! - B-frames: video frames are reordered exactly when a PES timestamp's DTS differs from its PTS.
 use crate::{App, profiles::Res};
+use chrono::{DateTime, Utc};
 use serde_json::json;
 
 /// Above this, Studio warns (the OBS baseline is a one-second keyframe interval).
@@ -31,6 +32,14 @@ pub fn segments(playlist: &str) -> Vec<(f64, String)> {
         }
     }
     out
+}
+/// Whether a segment was cut since this connection started: after a drop the playlist can still end
+/// in the old one's. The media server names them `[stream]-[time in ms]-[seq].ts`.
+fn cut_since(uri: &str, started: DateTime<Utc>) -> bool {
+    uri.rsplit('-')
+        .nth(1)
+        .and_then(|ms| ms.parse::<i64>().ok())
+        .is_none_or(|ms| ms >= started.timestamp_millis())
 }
 /// The median segment length, rounded to a tenth of a second.
 pub fn keyframe_seconds(segments: &[(f64, String)]) -> Option<f64> {
@@ -134,16 +143,17 @@ pub async fn tick(app: &App) -> Res<()> {
     };
     // ponytail: one playlist and one segment fetch per live stream every 30 seconds; sample
     // fewer streams per pass if hundreds broadcast at once.
-    let due: Vec<(String, String)> = sqlx::query_as("SELECT id,public_id FROM broadcasts WHERE state='LIVE' AND coalesce((health->>'probed_at')::timestamptz<now()-interval '30 seconds',true) LIMIT 20")
+    let due: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as("SELECT id,public_id,publisher_started_at FROM broadcasts WHERE state='LIVE' AND coalesce((health->>'probed_at')::timestamptz<now()-interval '30 seconds',true) LIMIT 20")
         .fetch_all(&app.db)
         .await?;
-    for (id, public_id) in due {
+    for (id, public_id, started) in due {
         let playlist_url = format!("{base}/{public_id}.m3u8");
         let playlist = fetch(app, &playlist_url, PLAYLIST_LIMIT)
             .await
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
-        let list = segments(&playlist);
+        let mut list = segments(&playlist);
+        list.retain(|(_, uri)| cut_since(uri, started));
         let keyframes = keyframe_seconds(&list);
         let mut reordered = None;
         let mut captioned = false;

@@ -444,12 +444,16 @@ fn segment(b_frames: &str) -> Vec<u8> {
 pub async fn drops(e: &Env, key: &str) {
     let video = std::sync::Arc::new(std::sync::Mutex::new(segment("2")));
     let served = video.clone();
+    // When the playlist's newest segment was cut, which the media server puts in its name.
+    let cut = std::sync::Arc::new(std::sync::Mutex::new(i64::MAX));
+    let named = cut.clone();
     let media = axum::Router::new().route(
         "/{file}",
         axum::routing::get(
             |axum::extract::Path(file): axum::extract::Path<String>| async move {
                 if file.ends_with(".m3u8") {
-                    b"#EXTM3U\n#EXTINF:1.0,\nnow.ts\n".to_vec()
+                    let at = *named.lock().unwrap();
+                    format!("#EXTM3U\n#EXTINF:1.0,\nid-{at}-1.ts\n").into_bytes()
                 } else {
                     served.lock().unwrap().clone()
                 }
@@ -519,6 +523,36 @@ pub async fn drops(e: &Env, key: &str) {
     assert_eq!(e.mine().await["broadcast"]["state"], "STARTING");
     assert_eq!(told().await, on_hls("RECONNECTING"));
     assert!(gate().await, "a resumed broadcast plays while it starts");
+    // The gate's other rules hold meanwhile: a rotated key, a restricted owner, the CDN switch.
+    for (stop, undo) in [
+        (
+            "UPDATE broadcasts SET generation=generation-1 WHERE state='STARTING'",
+            "UPDATE broadcasts SET generation=generation+1 WHERE state='STARTING'",
+        ),
+        (
+            "UPDATE profiles SET restricted_until=now()+interval '1 day' WHERE user_id='stream-owner'",
+            "UPDATE profiles SET restricted_until=NULL WHERE user_id='stream-owner'",
+        ),
+    ] {
+        e.sql(stop).await;
+        assert!(!gate().await, "{stop}");
+        e.sql(undo).await;
+        assert!(gate().await, "{undo}");
+    }
+    e.sql("UPDATE broadcasts SET delivery='cdn' WHERE state='STARTING'")
+        .await;
+    for (uri, status) in [
+        (format!("/rebuild/{id}.m3u8"), StatusCode::NO_CONTENT),
+        (
+            format!("/rebuild/whep/?app=rebuild&stream={id}"),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let got = authorize(e, &uri, "127.0.0.1:1234", secret).await;
+        assert_eq!(got, status, "{uri}");
+    }
+    e.sql("UPDATE broadcasts SET delivery='webrtc' WHERE state='STARTING'")
+        .await;
     goes_live("drop-2").await;
     assert_eq!(told().await, on_hls("LIVE"), "no switch after the drop");
 
@@ -527,6 +561,13 @@ pub async fn drops(e: &Env, key: &str) {
     *video.lock().unwrap() = vec![];
     sver::probe::tick(&app).await.unwrap();
     assert_eq!(told().await.1, "hls");
+    // The playlist can still end in the dropped connection's segments: they aren't this one's.
+    *video.lock().unwrap() = segment("2");
+    *cut.lock().unwrap() = 1;
+    e.sql("UPDATE broadcasts SET health=health-'probed_at' WHERE state='LIVE'")
+        .await;
+    sver::probe::tick(&app).await.unwrap();
+    *cut.lock().unwrap() = i64::MAX;
     *video.lock().unwrap() = segment("0");
     e.sql("UPDATE broadcasts SET health=health-'probed_at' WHERE state='LIVE'")
         .await;

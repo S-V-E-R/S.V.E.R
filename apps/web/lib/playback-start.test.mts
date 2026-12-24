@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { DROP_WINDOW, arriving, dropSince, startPlaying, stuck } from "./playback-start.ts";
+import { DROP_WINDOW, arriving, dropSince, held, startPlaying, stuck, transports } from "./playback-start.ts";
 
 type Play = () => Promise<void>;
 /** A video element whose play() calls answer in turn: "ok", "refused" or "pending" (never settles). */
@@ -78,10 +78,39 @@ test("a refusal after the start was given up leaves the element alone", async ()
 test("a viewer who had paused stays paused: loaded, never played for them", async () => {
   const started = deferred<void>();
   const element = media("ok");
-  const result = startPlaying(element, started.promise, never, () => assert.fail("not muted"), true);
+  const result = startPlaying(element, started.promise, never, () => assert.fail("not muted"), () => true);
   started.resolve();
   assert.equal(await result, true);
   assert.equal(element.plays, 0);
+});
+
+test("pausing before the first picture isn't a refused autoplay: not played again, muted", async () => {
+  let paused = false;
+  const pending = deferred<void>();
+  const element = { muted: false, plays: 0, play() { this.plays++; return pending.promise; } };
+  const result = startPlaying(element, deferred<void>().promise, never, () => assert.fail("not muted"), () => paused);
+  paused = true;
+  pending.reject(new Error("AbortError"));
+  assert.equal(await result, false);
+  assert.equal(element.plays, 1);
+  assert.equal(element.muted, false);
+});
+
+test("a pause holds through every restart of that broadcast in that player", () => {
+  const video = {};
+  assert.equal(held({ media: video, broadcast: "a" }, video, "a"), true, "no drop needed");
+  assert.equal(held({ media: video, broadcast: "a" }, video, "b"), false, "a new broadcast plays");
+  assert.equal(held({ media: video, broadcast: "a" }, {}, "a"), false, "a new player plays");
+  assert.equal(held(null, null, "a"), false, "never paused");
+});
+
+test("while the streamer is away only one transport is tried", () => {
+  assert.deepEqual(transports("webrtc", false, "hls"), ["webrtc", "hls"]);
+  assert.deepEqual(transports("hls", false, null), ["hls", "webrtc"]);
+  assert.deepEqual(transports("webrtc", true, "webrtc"), ["webrtc"]);
+  assert.deepEqual(transports("webrtc", true, "hls"), ["hls"], "this network blocks WebRTC");
+  assert.deepEqual(transports("webrtc", true, null), ["webrtc"]);
+  assert.deepEqual(transports("hls", true, "webrtc"), ["hls"], "captions turned on meanwhile");
 });
 
 test("over WebRTC the clock running on isn't media arriving", () => {

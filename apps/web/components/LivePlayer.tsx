@@ -14,7 +14,7 @@ import { CaptionOverlay, type CaptionStyle } from "./CaptionOverlay";
 import { AdBreak } from "./Ads";
 import { PlayerView, WatchViewContext } from "./WatchLayout";
 import { takeSource } from "../lib/view-source";
-import { type Arrived, arriving, dropSince, startPlaying, stuck } from "../lib/playback-start";
+import { type Arrived, type Pause, type Transport, arriving, dropSince, held, startPlaying, stuck, transports } from "../lib/playback-start";
 import { tagHref } from "../lib/tags";
 
 type Playback = { webrtc: string | null; hls: string | null; preferred: "webrtc" | "hls"; low?: { webrtc: string | null; hls: string | null } | null };
@@ -98,8 +98,10 @@ async function arrived(video: HTMLVideoElement): Promise<Arrived> {
   return { time: video.currentTime, rtc };
 }
 
-export async function startWebRtc(video: HTMLVideoElement, url: string, onFatal: () => void): Promise<() => void> {
+export async function startWebRtc(video: HTMLVideoElement, url: string, onFatal: () => void, abandoned?: AbortSignal): Promise<() => void> {
   const pc = new RTCPeerConnection();
+  // Given up before the answer came: closed at once, or it would take the video over when it does.
+  abandoned?.addEventListener("abort", () => pc.close());
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.addTransceiver("audio", { direction: "recvonly" });
   const stream = new MediaStream();
@@ -162,13 +164,14 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   // Autoplay with sound was refused, so the stream started muted; the Unmute button turns it on.
   const [autoMuted, setAutoMuted] = useState(false);
   // Which transport is playing, so board effects wait for this player's own delay.
-  const [transport, setTransport] = useState<"webrtc" | "hls" | null>(null);
+  const [transport, setTransport] = useState<Transport | null>(null);
+  const played = useRef<Transport | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [rewind, setRewind] = useState<string | null>(null);
   // Paused by the viewer (a stray click on the video pauses it): offer the way back to live.
   const [paused, setPaused] = useState(false);
-  // The broadcast they paused, so coming back from a drop doesn't play it for them.
-  const held = useRef<string | null>(null);
+  // What they paused, so no restart plays it for them (held).
+  const pause = useRef<Pause>(null);
   // Closed captions from OBS (docs/COMMUNITY.md). Browsers drop caption data from WebRTC, so
   // turning them on plays the stream over HLS, a few seconds further behind live.
   const captionsOn = useSyncExternalStore(onCaptions, captionsPreferred, () => false);
@@ -311,6 +314,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     if (rewind || warning || !broadcast || !element || (!webrtc && !hlsKey)) return;
     let stop: (() => void) | null = null;
     let cancelled = false;
+    const abandoned = new AbortController();
     // A transport error once playing reconnects; one during startup moves on to the next transport.
     let playing = false;
     let dropStartup = () => {};
@@ -330,27 +334,25 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     };
     (async () => {
       setPhase(down.current === null ? "loading" : "retrying");
-      const current = hlsUrl.current;
-      const order = preferred === "webrtc" && !wantCaptions ? [webrtc, current] : [current, webrtc];
-      for (const url of order) {
+      const hold = () => held(pause.current, element, broadcast);
+      const order = transports(preferred === "webrtc" && !wantCaptions ? "webrtc" : "hls", down.current !== null && awayNow.current, played.current);
+      for (const kind of order) {
+        const url = kind === "webrtc" ? webrtc : hlsUrl.current;
         if (!url || cancelled) continue;
-        // While the streamer is away the other transport would only play the last seconds over.
-        if (down.current !== null && awayNow.current && url !== order[0]) continue;
         try {
           const dropped = new Promise<never>((_, reject) => { dropStartup = () => reject(new Error("transport")); });
           dropped.catch(() => {});
-          stop = url === webrtc ? await startWebRtc(element, url, fail) : await startHls(element, url, fail);
-          if (cancelled) break;
-          const hold = down.current !== null && held.current === broadcast;
-          const started = playingWithin(element, 8000, hold ? "loadeddata" : "playing");
+          stop = kind === "webrtc" ? await startWebRtc(element, url, fail, abandoned.signal) : await startHls(element, url, fail);
+          if (cancelled) { stop(); break; }
+          const started = playingWithin(element, 8000, hold() ? "loadeddata" : "playing");
           started.catch(() => {});
           // Muted autoplay if sound is refused; behind a Play button if even that is refused. The
           // 8-second timeout also covers a play() still waiting for a first frame, so a direct
           // connection that never gets through moves on to HLS instead of loading forever.
           const allowed = await startPlaying(element, started, dropped, () => { if (!cancelled) setAutoMuted(true); }, hold);
-          if (!allowed) { playing = true; if (!cancelled) { setPhase("blocked"); setTransport(url === webrtc ? "webrtc" : "hls"); } return; }
+          if (!allowed) { playing = true; if (!cancelled) { setPhase("blocked"); setTransport(kind); } return; }
           playing = true;
-          if (!cancelled) { down.current = null; setPhase("playing"); setTransport(url === webrtc ? "webrtc" : "hls"); }
+          if (!cancelled) { down.current = null; played.current = kind; setPhase("playing"); setTransport(kind); }
           return;
         } catch {
           stop?.();
@@ -359,7 +361,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
       }
       if (!cancelled) lost(awayNow.current);
     })();
-    return () => { cancelled = true; stop?.(); };
+    return () => { cancelled = true; abandoned.abort(); stop?.(); };
   }, [broadcast, webrtc, hlsKey, preferred, attempt, rewind, warning, wantCaptions, load]);
 
   // An error screen gives way once the server says the streamer dropped.
@@ -461,11 +463,14 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
   // the phone watch page can pin the frame while the rest scrolls (styles/discovery.css).
   return <div className="live-shell"><div className={`live-player${focused ? " focused" : ""}${adOn ? " ad-on" : ""}`}>
     {/* eslint-disable-next-line jsx-a11y/media-has-caption -- captions ride in the stream (CEA-608) and show through CaptionOverlay; there is no caption file to attach */}
-    {rewind ? <RecordedPlayer id={rewind} autoPlay /> : <video ref={video} controls controlsList={theater ? "nofullscreen" : undefined} playsInline muted={muted} onVolumeChange={event => { if (!event.currentTarget.muted) { setAutoMuted(false); onUnmute?.(); } }} onPause={event => { setPaused(true); if (!event.currentTarget.ended) held.current = broadcast; }} onPlay={() => { setPaused(false); held.current = null; }} onPlaying={() => setPhase(now => now === "blocked" ? "playing" : now)} aria-label={`${live.title}, live`} />}
+    {rewind ? <RecordedPlayer id={rewind} autoPlay /> : <video ref={video} controls controlsList={theater ? "nofullscreen" : undefined} playsInline muted={muted} onVolumeChange={event => { if (!event.currentTarget.muted) { setAutoMuted(false); onUnmute?.(); } }} onPause={event => { setPaused(true); if (broadcast && !event.currentTarget.ended) pause.current = { media: event.currentTarget, broadcast }; }} onPlay={() => { setPaused(false); pause.current = null; }} onPlaying={() => setPhase(now => now === "blocked" ? "playing" : now)} aria-label={`${live.title}, live`} />}
     {!rewind && <PlayerEffects username={username} video={video} transport={transport} />}
     {!rewind && status && <p className="player-status" role="status">{status}</p>}
     {!rewind && live.ad_break && (live.ad_break.sample || !live.is_owner) && <AdBreak key={live.ad_break.id} username={username} endsAt={live.ad_break.ends_at} sample={!!live.ad_break.sample} muted={!!muted || autoMuted} signedIn={!!signedIn} captioned={!!captioned} onActive={setAdOn} />}
-    {!rewind && phase === "blocked" && <button type="button" className="player-action" onClick={() => { void video.current?.play().catch(() => {}); }}>Play</button>}
+    {!rewind && phase === "blocked" && <button type="button" className="player-action" onClick={() => {
+      // Nothing loaded yet (paused before the first picture): start again, so a silent connection still moves on.
+      if (video.current && video.current.readyState < 2) { pause.current = null; setAttempt(n => n + 1); } else void video.current?.play().catch(() => {});
+    }}>Play</button>}
     {!rewind && paused && phase === "playing" && <button type="button" className="player-action" onClick={() => {
       const element = video.current;
       if (!element) return;
@@ -476,7 +481,7 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     {!rewind && autoMuted && phase === "playing" && <button type="button" className="player-action" onClick={() => { if (video.current) video.current.muted = false; }}>Unmute</button>}
     {!rewind && captioned && <CaptionOverlay key={transport ?? ""} video={video} on={wantCaptions} channel={live.caption_style} isOwner={live.is_owner} />}
     {!rewind && captioned && <button type="button" className="player-cc small" aria-pressed={captionsOn} onClick={() => setCaptionsPreferred(!captionsOn)} title={captionsOn ? "Turn captions off" : "Turn captions on (the stream plays a few seconds further behind live)"}>CC</button>}
-    {!rewind && phase === "failed" && <div className="player-action" role="alert"><p>The stream couldn&apos;t be played.</p><button type="button" onClick={() => setAttempt(n => n + 1)}>Retry</button></div>}
+    {!rewind && phase === "failed" && <div className="player-action" role="alert"><p>The stream couldn&apos;t be played.</p><button type="button" onClick={() => { pause.current = null; setAttempt(n => n + 1); }}>Retry</button></div>}
     {!rewind && theater && <PlayerView video={video} />}
     {raidBar}
   </div><div className="live-details">

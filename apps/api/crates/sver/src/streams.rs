@@ -228,7 +228,7 @@ async fn authorize_playback(
     // kept WHEP URL can't get around the switch.
     let whep = uri.starts_with("/rebuild/whep/");
     // A resumed broadcast is STARTING again until its media is confirmed; it plays on meanwhile, as
-    // playback::live tells players. One that was never live stays closed.
+    // playback::live tells players. A STARTING broadcast that was never live stays closed.
     let owner: Option<String> = sqlx::query_scalar("SELECT b.owner_id FROM broadcasts b JOIN stream_credentials c ON c.owner_id=b.owner_id AND c.public_id=b.public_id AND c.generation=b.generation WHERE b.public_id=$1 AND c.revoked_at IS NULL AND (b.state='LIVE' OR (b.state='RECONNECTING' AND b.reconnect_deadline>clock_timestamp()) OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL AND b.startup_deadline>clock_timestamp())) AND NOT ($2 AND b.delivery<>'webrtc')")
         .bind(id).bind(whep).fetch_optional(&app.db).await?;
     if let Some(owner) = owner {
