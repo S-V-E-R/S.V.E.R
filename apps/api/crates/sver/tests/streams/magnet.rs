@@ -1129,7 +1129,7 @@ async fn lost_counter(e: &Env) {
         "MAGNet can't read the players-left counter in Fortnite".to_string(),
         "/MgCountB/live".to_string(),
     );
-    assert_eq!(told().await, [fortnite.clone()]);
+    assert_eq!(told().await, std::slice::from_ref(&fortnite));
     assert_eq!(
         count("SELECT count(*) FROM staff_push_jobs WHERE subscription_id='mg-cx-sub'").await,
         0,
