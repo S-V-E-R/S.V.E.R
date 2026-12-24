@@ -1607,6 +1607,7 @@ async fn exercise(e: &Env) {
         StatusCode::OK
     );
     e.fake.lock().unwrap().streams.clear();
+    playback::drops(e, &key).await;
 
     assert_eq!(
         e.hook(&key, "before-rotation", "publish").await,

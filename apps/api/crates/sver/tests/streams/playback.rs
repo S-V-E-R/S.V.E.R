@@ -426,6 +426,170 @@ async fn authorize(e: &Env, uri: &str, peer: &str, secret: &str) -> StatusCode {
     }
     response.status()
 }
+/// A one-second H.264 segment as OBS would send it, with or without B-frames.
+fn segment(b_frames: &str) -> Vec<u8> {
+    let out = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi"])
+        .args(["-i", "testsrc=size=160x90:rate=30", "-t", "1"])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+        .args(["-bf", b_frames, "-b_strategy", "0", "-f", "mpegts", "-"])
+        .output()
+        .expect("FFmpeg unavailable");
+    assert!(out.status.success());
+    out.stdout
+}
+/// OBS drops and comes back in one broadcast: the real publish hooks, five-second worker, probe
+/// and playback gate. What viewers were on (HLS for B-frames, captions) outlives the worker's
+/// rebuild of `health` and the drop, and the gate stays open while the publisher is confirmed.
+pub async fn drops(e: &Env, key: &str) {
+    let video = std::sync::Arc::new(std::sync::Mutex::new(segment("2")));
+    let served = video.clone();
+    // When the playlist's newest segment was cut, which the media server puts in its name.
+    let cut = std::sync::Arc::new(std::sync::Mutex::new(i64::MAX));
+    let named = cut.clone();
+    let media = axum::Router::new().route(
+        "/{file}",
+        axum::routing::get(
+            |axum::extract::Path(file): axum::extract::Path<String>| async move {
+                if file.ends_with(".m3u8") {
+                    let at = *named.lock().unwrap();
+                    format!("#EXTM3U\n#EXTINF:1.0,\nid-{at}-1.ts\n").into_bytes()
+                } else {
+                    served.lock().unwrap().clone()
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = e.app.clone();
+    let mut config = (*app.config).clone();
+    config.playback.hls_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    app.config = std::sync::Arc::new(config);
+    let server = tokio::spawn(async move { axum::serve(listener, media).await.unwrap() });
+    let tick = || async { sver::streams::tick(&e.app).await.unwrap() };
+    let goes_live = |client: &'static str| async move {
+        for bytes in [1000, 2000] {
+            e.publishing(key, client, bytes);
+            sver::streams::tick(&e.app).await.unwrap();
+        }
+        assert_eq!(e.mine().await["broadcast"]["state"], "LIVE");
+    };
+    // What a player is told, and whether the media server may serve it.
+    let id = key.split('?').next().unwrap();
+    let secret = &e.app.config.streaming.as_ref().unwrap().hook_secret;
+    let told = || async {
+        let (_, live) = guest(e, "GET", "/api/channels/streamer/live", Value::Null).await;
+        (
+            live["state"].clone(),
+            live["playback"]["preferred"].clone(),
+            live["captions"].clone(),
+        )
+    };
+    let gate = || async {
+        let mut open = vec![];
+        for uri in [
+            format!("/rebuild/{id}.m3u8"),
+            format!("/rebuild/{id}-1728000000000-1.ts"),
+            format!("/rebuild/{id}_480.m3u8"),
+            format!("/rebuild/whep/?app=rebuild&stream={id}"),
+        ] {
+            open.push(authorize(e, &uri, "127.0.0.1:1234", secret).await == StatusCode::NO_CONTENT);
+        }
+        assert!(open.iter().all(|o| *o == open[0]), "one rule: {open:?}");
+        open[0]
+    };
+
+    assert_eq!(e.hook(key, "drop-1", "publish").await, StatusCode::OK);
+    assert_eq!(told().await.0, Value::Null, "a first start isn't public");
+    assert!(!gate().await, "a first start is refused");
+    goes_live("drop-1").await;
+    assert_eq!(told().await, (json!("LIVE"), json!("webrtc"), json!(false)));
+    sver::probe::tick(&app).await.unwrap();
+    e.sql("UPDATE broadcasts SET health=health||'{\"captions\":true}' WHERE state='LIVE'")
+        .await;
+    let on_hls = |state: &str| (json!(state), json!("hls"), json!(true));
+    assert_eq!(told().await, on_hls("LIVE"));
+    for bytes in [3000, 4000] {
+        e.publishing(key, "drop-1", bytes);
+        tick().await;
+        assert_eq!(told().await, on_hls("LIVE"), "the worker keeps the flags");
+    }
+
+    e.fake.lock().unwrap().streams.clear();
+    assert_eq!(e.hook(key, "drop-1", "unpublish").await, StatusCode::OK);
+    assert_eq!(told().await, on_hls("RECONNECTING"), "a drop keeps them");
+    assert!(gate().await);
+    assert_eq!(e.hook(key, "drop-2", "publish").await, StatusCode::OK);
+    assert_eq!(e.mine().await["broadcast"]["state"], "STARTING");
+    assert_eq!(told().await, on_hls("RECONNECTING"));
+    assert!(gate().await, "a resumed broadcast plays while it starts");
+    // The gate's other rules hold meanwhile: a rotated key, a restricted owner, the CDN switch.
+    for (stop, undo) in [
+        (
+            "UPDATE broadcasts SET generation=generation-1 WHERE state='STARTING'",
+            "UPDATE broadcasts SET generation=generation+1 WHERE state='STARTING'",
+        ),
+        (
+            "UPDATE profiles SET restricted_until=now()+interval '1 day' WHERE user_id='stream-owner'",
+            "UPDATE profiles SET restricted_until=NULL WHERE user_id='stream-owner'",
+        ),
+    ] {
+        e.sql(stop).await;
+        assert!(!gate().await, "{stop}");
+        e.sql(undo).await;
+        assert!(gate().await, "{undo}");
+    }
+    e.sql("UPDATE broadcasts SET delivery='cdn' WHERE state='STARTING'")
+        .await;
+    for (uri, status) in [
+        (format!("/rebuild/{id}.m3u8"), StatusCode::NO_CONTENT),
+        (
+            format!("/rebuild/whep/?app=rebuild&stream={id}"),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let got = authorize(e, &uri, "127.0.0.1:1234", secret).await;
+        assert_eq!(got, status, "{uri}");
+    }
+    e.sql("UPDATE broadcasts SET delivery='webrtc' WHERE state='STARTING'")
+        .await;
+    goes_live("drop-2").await;
+    assert_eq!(told().await, on_hls("LIVE"), "no switch after the drop");
+
+    // The streamer turned B-frames off, which restarts OBS's output: the new connection's first
+    // measurement moves viewers back. A failed measurement (no video) decides nothing.
+    *video.lock().unwrap() = vec![];
+    sver::probe::tick(&app).await.unwrap();
+    assert_eq!(told().await.1, "hls");
+    // The playlist can still end in the dropped connection's segments: they aren't this one's.
+    *video.lock().unwrap() = segment("2");
+    *cut.lock().unwrap() = 1;
+    e.sql("UPDATE broadcasts SET health=health-'probed_at' WHERE state='LIVE'")
+        .await;
+    sver::probe::tick(&app).await.unwrap();
+    *cut.lock().unwrap() = i64::MAX;
+    *video.lock().unwrap() = segment("0");
+    e.sql("UPDATE broadcasts SET health=health-'probed_at' WHERE state='LIVE'")
+        .await;
+    sver::probe::tick(&app).await.unwrap();
+    assert_eq!(told().await.1, "webrtc");
+    e.publishing(key, "drop-2", 5000);
+    tick().await;
+    assert_eq!(told().await.1, "webrtc");
+
+    // Resumed, but no media in time: the broadcast is over, even before the worker ends it.
+    e.fake.lock().unwrap().streams.clear();
+    assert_eq!(e.hook(key, "drop-2", "unpublish").await, StatusCode::OK);
+    assert_eq!(e.hook(key, "drop-3", "publish").await, StatusCode::OK);
+    assert!(gate().await);
+    e.sql("UPDATE broadcasts SET startup_deadline=clock_timestamp() WHERE state='STARTING'")
+        .await;
+    assert!(!gate().await);
+    tick().await;
+    assert_eq!(told().await.0, Value::Null, "ended");
+    assert_eq!(e.hook(key, "drop-3", "unpublish").await, StatusCode::OK);
+    server.abort();
+}
 async fn media_gate(e: &Env) {
     let id = "0123456789abcdef0123456789abcdef";
     let path = format!("/rebuild/{id}.m3u8");

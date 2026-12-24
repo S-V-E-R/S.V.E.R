@@ -46,9 +46,9 @@ const deps = {
   "./WatchLayout": { PlayerView: nothing, WatchViewContext: React.createContext(null) },
   "./Ads": { AdBreak: () => React.createElement("aside", { className: "ad" }) },
 };
-function compile(name) {
+function compile(name, file = `components/${name}.tsx`) {
   const mod = { exports: {} };
-  const source = ts.transpileModule(fs.readFileSync(`apps/web/components/${name}.tsx`, "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
+  const source = ts.transpileModule(fs.readFileSync(`apps/web/${file}`, "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
   vm.runInThisContext(`(function(require,module,exports){${source}\n})`)(from => {
     if (deps[from]) return deps[from];
     if (from === "./MiniPlayer") return compile("MiniPlayer");
@@ -57,6 +57,8 @@ function compile(name) {
   }, mod, mod.exports);
   return mod.exports;
 }
+// The real rules for a dropped stream; only the start of playback is stubbed.
+deps["../lib/playback-start"] = { ...compile("", "lib/playback-start.ts"), ...deps["../lib/playback-start"] };
 const { LivePlayer } = compile("LivePlayer");
 
 (async () => {
@@ -146,6 +148,20 @@ const { LivePlayer } = compile("LivePlayer");
   Object.defineProperty(document, "fullscreenElement", { configurable: true, value: null });
   await at(1, 100);
 
+  // The streamer drops while the player is in the corner: it stays there, says so, and keeps asking.
+  await at(0, -700);
+  streams.first = live("b1", { state: "RECONNECTING" });
+  await act(async () => poll());
+  assert(docked(), "a dropped stream stays in the corner");
+  assert.match(document.querySelector(".mini").textContent, /Reconnecting/);
+  assert.equal(document.querySelector("video"), video, "in the same video element");
+  hidden = true;
+  streams.first = live("b1", { state: "RECONNECTING", title: "still trying" });
+  await act(async () => poll());
+  assert.match(document.body.textContent, /still trying/, "a hidden tab that is trying again still checks");
+  hidden = false;
+  await at(1, 100);
+
   // A channel hosting someone goes live itself: its own player replaces the hosted one.
   streams.first = { live: false, hosting: { username: "guest", display_name: "Guest" } };
   streams.guest = live("b2");
@@ -160,6 +176,6 @@ const { LivePlayer } = compile("LivePlayer");
   await act(async () => root.unmount());
   assert.equal(watching, 0);
   assert.equal(handlers.enterpictureinpicture, null);
-  console.log("Mini player checks passed: docks when scrolled past, keeps its place, closes, returns, floats when the tab is left, holds ad breaks while hidden, and hands over between players.");
+  console.log("Mini player checks passed: docks when scrolled past, keeps its place, closes, returns, floats when the tab is left, holds ad breaks while hidden, waits out a dropped stream, and hands over between players.");
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });
