@@ -1112,6 +1112,13 @@ async fn exercise(app: App) {
         json!(10.0),
         "300 points over 30 members"
     );
+    // Nor does the hub forget who earned influence in it.
+    let hub = call(&app, "GET", "/api/factions/aetheron", None, Value::Null)
+        .await
+        .1;
+    let leaders = hub["weekly_leaders"].as_array().unwrap();
+    assert_eq!(leaders.len(), 30, "everyone from the last battle");
+    assert!(leaders.iter().all(|l| l["influence"] == 10));
     let ended = engine::latest(&mut db).await.unwrap().unwrap();
     assert!(ended.finished_at.is_some());
     assert_eq!(
