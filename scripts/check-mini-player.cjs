@@ -16,25 +16,50 @@ const React = webRequire("react"), { act } = React;
 const { createRoot } = webRequire("react-dom/client");
 const ts = webRequire("typescript");
 
-let observed;
-global.IntersectionObserver = class { constructor(fn) { observed = fn; } observe() {} disconnect() {} };
+let observed, options, watching = 0;
+global.IntersectionObserver = class { constructor(fn, o) { observed = fn; options = o; } observe() { watching++; } disconnect() { watching--; } };
 const handlers = {};
 Object.defineProperty(global, "navigator", { configurable: true, value: { mediaSession: { setActionHandler: (name, handler) => { handlers[name] = handler; } } } });
+let poll;
+const polls = [];
+const every = global.setInterval;
+global.setInterval = (fn, ms) => { if (ms === 15000) { poll = fn; polls.push(fn); } return every(() => {}, 1e6); };
+window.HTMLMediaElement.prototype.load = window.HTMLMediaElement.prototype.pause = () => {};
+global.localStorage = dom.window.localStorage;
+global.sessionStorage = dom.window.sessionStorage;
 
-const mod = { exports: {} };
-const source = ts.transpileModule(fs.readFileSync("apps/web/components/MiniPlayer.tsx", "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
-vm.runInThisContext(`(function(require,module,exports){${source}\n})`)(webRequire, mod, mod.exports);
-const { useMiniPlayer, MiniBar } = mod.exports;
-function Player({ heard }) {
-  const { ref, mini, height, back, close } = useMiniPlayer(heard);
-  return React.createElement("div", { ref, className: "live-slot", style: { minHeight: height } },
-    React.createElement("div", { className: mini ? "mini" : "" }, React.createElement("video"), mini && React.createElement(MiniBar, { back, close })));
+// What the API answers for each channel; the real LivePlayer runs on it, its panels stubbed.
+const streams = {};
+const live = (id, extra = {}) => ({ live: true, broadcast_id: id, state: "LIVE", title: id, category: null, started_at: "2026-12-01T00:00:00Z", viewers: 1, is_owner: false, playback: { webrtc: "/whep", hls: null, preferred: "webrtc" }, ad_break: null, ...extra });
+const nothing = () => null;
+const deps = {
+  "next/link": ({ children, ...props }) => React.createElement("a", props, children),
+  "next/navigation": { useRouter: () => ({}) },
+  "../lib/client-api": { send: async (_method, url) => ({ ok: true, data: streams[url.split("/")[3]] }), useLoad: load => React.useEffect(() => { void load(); }, [load]) },
+  "../lib/playback-start": { startPlaying: () => new Promise(() => {}) },
+  "../lib/view-source": { takeSource: () => ({ source: "direct" }) },
+  "../lib/tags": { tagHref: tag => tag },
+  "./WatchLayout": { PlayerView: nothing, WatchViewContext: React.createContext(null) },
+  "./Ads": { AdBreak: () => React.createElement("aside", { className: "ad" }) },
+};
+function compile(name) {
+  const mod = { exports: {} };
+  const source = ts.transpileModule(fs.readFileSync(`apps/web/components/${name}.tsx`, "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
+  vm.runInThisContext(`(function(require,module,exports){${source}\n})`)(from => {
+    if (deps[from]) return deps[from];
+    if (from === "./MiniPlayer") return compile("MiniPlayer");
+    if (from.startsWith(".")) return new Proxy({}, { get: () => nothing });
+    return webRequire(from);
+  }, mod, mod.exports);
+  return mod.exports;
 }
+const { LivePlayer } = compile("LivePlayer");
 
 (async () => {
   const root = createRoot(document.getElementById("root"));
-  const show = heard => act(async () => root.render(React.createElement(Player, { heard })));
-  await show(true);
+  const show = (username, muted) => act(async () => root.render(React.createElement(LivePlayer, { username, muted })));
+  streams.first = live("b1");
+  await show("first");
   const slot = document.querySelector(".live-slot"), video = document.querySelector("video");
   Object.defineProperty(slot, "offsetHeight", { value: 419 });
   slot.scrollIntoView = () => {};
@@ -45,8 +70,12 @@ function Player({ heard }) {
   const at = (intersectionRatio, top) => act(async () => observed([{ intersectionRatio, boundingClientRect: { top } }]));
   const press = label => act(async () => [...document.querySelectorAll(".mini-bar button")].find(b => (b.getAttribute("aria-label") ?? b.textContent) === label).click());
 
+  assert.equal(options.threshold, 0.25);
+  assert.match(options.rootMargin, /^-\d+px 0px \d{4,}px 0px$/, "the top bar hides the player; below the screen it counts as in view, so a jump past it is seen");
   await at(0, 900);
   assert(!docked(), "a player still below the screen doesn't dock");
+  await at(0.5, -200);
+  assert(!docked(), "half in view, it stays");
   await at(0, -700);
   assert(docked(), "scrolled past, a playing stream docks");
   assert.equal(slot.style.minHeight, "419px", "its slot keeps its height, so the page doesn't jump");
@@ -74,9 +103,50 @@ function Player({ heard }) {
 
   await act(async () => handlers.enterpictureinpicture());
   assert.equal(floated, 1, "leaving the tab floats the stream");
-  await show(false);
+
+  // Floating over other windows, the page is hidden: it keeps checking the stream, but holds an ad break.
+  let hidden = true, floating = null;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  Object.defineProperty(document, "pictureInPictureElement", { configurable: true, get: () => floating });
+  streams.first = live("b1", { title: "renamed", ad_break: { id: "ad1", ends_at: "2099-01-01T00:00:00Z" } });
+  await act(async () => poll());
+  assert.doesNotMatch(document.body.textContent, /renamed/, "a hidden tab that isn't floating doesn't check");
+  floating = video;
+  await act(async () => poll());
+  assert.match(document.body.textContent, /renamed/, "a floating stream is still checked");
+  assert(!document.querySelector(".ad"), "an ad break waits while the tab is hidden");
+  hidden = false; floating = null;
+  await act(async () => poll());
+  assert(document.querySelector(".ad"), "and starts once it's back");
+
+  await show("first", true);
   assert(!docked(), "a co-stream tile that isn't being heard never follows");
   assert.equal(handlers.enterpictureinpicture, null, "nor floats");
+  await show("first", false);
+  await at(1, 100);
+  await act(async () => video.dispatchEvent(new window.Event("playing")));
+  assert(!docked(), "muting and unmuting leaves nothing behind that docks a player in view");
+
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: slot });
+  await at(0, -700);
+  assert(!docked(), "nothing docks in full screen");
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: null });
+  await at(1, 100);
+
+  // A channel hosting someone goes live itself: its own player replaces the hosted one.
+  streams.first = { live: false, hosting: { username: "guest", display_name: "Guest" } };
+  streams.guest = live("b2");
+  await act(async () => poll());
+  assert.match(document.body.textContent, /Hosting Guest/);
+  hidden = false;
+  streams.first = live("b3");
+  await act(async () => polls[0]());
+  assert.doesNotMatch(document.body.textContent, /Hosting Guest/);
+  assert(handlers.enterpictureinpicture, "the player that took over still floats");
+  assert.equal(watching, 1, "and the old one let go");
   await act(async () => root.unmount());
-  console.log("Mini player checks passed: docks when scrolled past, keeps its place, closes, returns, and floats when the tab is left.");
+  assert.equal(watching, 0);
+  assert.equal(handlers.enterpictureinpicture, null);
+  console.log("Mini player checks passed: docks when scrolled past, keeps its place, closes, returns, floats when the tab is left, holds ad breaks while hidden, and hands over between players.");
+  process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });

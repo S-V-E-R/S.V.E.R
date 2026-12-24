@@ -210,7 +210,10 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     // A failed load isn't "offline": before anything has loaded it shows an error with a retry.
     setUnreachable(!result.ok);
     if (!result.ok) return;
-    setLive(result.data);
+    const data = result.data;
+    // An ad break that starts while the tab is hidden waits until it's back: a floating stream would
+    // only go silent, with the ad and its note out of sight.
+    setLive(was => document.hidden && data.live ? { ...data, ad_break: was?.live ? was.ad_break : null } : data);
     if (result.data.live) setLastRaid(result.data.raid ?? null);
   }, [path]);
   useLoad(load);

@@ -1,8 +1,12 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 
 /** The browser's own signal that the tab is being left (Chrome and Edge); TypeScript doesn't list it yet. */
 const ENTER_PIP = "enterpictureinpicture" as MediaSessionAction;
+
+function onLeavingTab(handler: MediaSessionActionHandler | null) {
+  try { navigator.mediaSession.setActionHandler(ENTER_PIP, handler); } catch { /* this browser has no automatic picture-in-picture */ }
+}
 
 /**
  * Keeps a playing stream in sight (docs/DESIGN.md "Mini player"). Scrolled past, the player shrinks
@@ -29,18 +33,14 @@ export function useMiniPlayer(enabled: boolean) {
       const entry = entries[entries.length - 1]!;
       away = entry.intersectionRatio < 0.25 && entry.boundingClientRect.top < 0;
       if (away) dock(); else setPast(null);
-    }, { threshold: 0.25, rootMargin: "-88px 0px 0px 0px" }); // The sticky top bar covers 88px.
+      // The sticky top bar covers 88px. Below the screen counts as in view, so a jump straight past the player is seen.
+    }, { threshold: 0.25, rootMargin: "-88px 0px 99999px 0px" });
     observer.observe(node);
     node.addEventListener("playing", dock, true); // Media events don't bubble.
-    return () => { slot.current = null; observer.disconnect(); node.removeEventListener("playing", dock, true); };
-  }, [enabled]);
-  useEffect(() => {
-    if (!enabled || !("mediaSession" in navigator)) return;
-    const set = (handler: MediaSessionActionHandler | null) => {
-      try { navigator.mediaSession.setActionHandler(ENTER_PIP, handler); } catch { /* this browser has no automatic picture-in-picture */ }
-    };
-    set(() => { void slot.current?.querySelector("video")?.requestPictureInPicture().catch(() => {}); });
-    return () => set(null);
+    // Set and cleared with the slot, not in an effect: React clears every old ref before it sets a new
+    // one, so a player taking over from another (a host going live) is never cleared by it.
+    onLeavingTab(() => { void node.querySelector("video")?.requestPictureInPicture().catch(() => {}); });
+    return () => { slot.current = null; observer.disconnect(); node.removeEventListener("playing", dock, true); onLeavingTab(null); };
   }, [enabled]);
   const focus = () => slot.current?.querySelector("video")?.focus({ preventScroll: true });
   return {

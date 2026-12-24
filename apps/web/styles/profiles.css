@@ -121,15 +121,26 @@ blockquote{border-left:2px solid var(--line);margin:12px 0;padding:2px 16px}cite
 .mini-bar{position:absolute;left:-1px;right:-1px;bottom:100%;display:flex;justify-content:space-between;background:linear-gradient(var(--surface),var(--surface)),var(--bg);border:1px solid var(--line);border-bottom:0}
 .mini-bar button{border:0;background:none;padding:0 12px}.mini-bar button:last-child{min-width:44px;font-size:20px}
 .mini>.player-view{display:none}
+.mini>.raid-countdown{left:0;right:0;bottom:0;transform:none;max-width:none;padding:4px 8px;gap:4px 8px;font-size:13px}
+/* Room to scroll the footer clear of it: Take It Down stays reachable on every page. */
+body:has(.live-player.mini) .site-footer{margin-bottom:304px}
+/* The watch page's column narrows with the window (side menu, chat and gaps take 680px); stay smaller than its player. */
+@media(min-width:960px){.watch .live-slot>.live-player.mini{width:min(400px,80vh,75vw - 510px)}}
 body:has(.song-dock) .live-player.mini{bottom:272px}
+body:has(.song-dock):has(.live-player.mini) .site-footer{margin-bottom:552px}
 @media(max-width:959px){
 .live-slot>.live-player.mini{bottom:calc(64px + env(safe-area-inset-bottom))}
 body:has(.song-dock) .live-player.mini{bottom:calc(248px + env(safe-area-inset-bottom))}
 /* Chat is under the player here, its box at the bottom: stay clear of it. The top bar scrolls away. */
 .watch .live-slot>.live-player.mini{top:52px;bottom:auto}
 }
-/* An ad needs the width a phone's player gives it to be readable. */
-@media(max-width:650px){.live-slot>.live-player.mini.ad-on{width:calc(100vw - 32px)}}
+/* A phone on its side is too short to stack it on the song: they sit side by side. */
+@media(max-width:959px) and (max-height:500px){
+body:has(.song-dock) .live-slot:has(>.mini){justify-content:flex-start}
+body:has(.song-dock) .live-slot>.live-player.mini{bottom:calc(64px + env(safe-area-inset-bottom))}
+}
+/* An ad never gets less room than a phone's player gives it. */
+body .live-slot>.live-player.mini.ad-on{width:min(400px,100vw - 32px)}
 .player-status,.player-action{position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);margin:0;padding:8px 16px;background:var(--surface);border:1px solid var(--line);text-align:center}
 /* Over the player's own buttons (.player-view), which a small player would put on top of them. */
 .player-action,.raid-countdown{z-index:3}
