@@ -79,8 +79,8 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
     // not clips are suggested.
     match category.as_deref() {
         Some(MW4) => {
-            if let Some(title) = win_screen(bytes, area).await {
-                crate::magnet::game_moment(app, &broadcast, title).await?;
+            if let Some(title) = win_screen(bytes, area.clone()).await {
+                game(app, &broadcast, title, bytes, area.as_deref()).await?;
                 if auto_clips {
                     moment(app, &broadcast, "win", title).await?;
                 }
@@ -91,7 +91,7 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
                 && let Some(left) = endgame(counter, video, bytes, area.as_deref()).await
             {
                 let title = format!("Endgame: {left} {} left", counter.unit);
-                crate::magnet::game_moment(app, &broadcast, &title).await?;
+                game(app, &broadcast, &title, bytes, area.as_deref()).await?;
             }
             // ponytail: one decode per banner position (two for League); merge the crops if
             // League streams get numerous.
@@ -100,14 +100,14 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
                 let crop =
                     crate::probe::region(bytes.to_vec(), at, banner.width, banner.height).await;
                 if let Some(title) = crop.as_deref().and_then(|c| banner.read(c)) {
-                    crate::magnet::game_moment(app, &broadcast, title).await?;
+                    game(app, &broadcast, title, bytes, area.as_deref()).await?;
                 }
             }
             if let Some(roster) = super::hud::roster_for_category(name)
                 && let Some(enemies) = clutch(roster, video, bytes, area.as_deref()).await
             {
                 let title = format!("Clutch: 1 vs {enemies}");
-                crate::magnet::game_moment(app, &broadcast, &title).await?;
+                game(app, &broadcast, &title, bytes, area.as_deref()).await?;
             }
         }
         None => {}
@@ -132,6 +132,23 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
     };
     if spike {
         moment(app, &broadcast, "loud", "Loud moment").await?;
+    }
+    Ok(())
+}
+
+/// Records what a detector read as a MAGNet moment, unless the picture isn't moving: a screenshot
+/// of a win or a final circle isn't one. Public so tests can check the guard is in the way.
+pub async fn game(
+    app: &App,
+    broadcast: &str,
+    title: &str,
+    bytes: &[u8],
+    area: Option<&[f32]>,
+) -> Res<()> {
+    let area = within(area, [0.0, 0.0, 1.0, 1.0]);
+    let share = crate::probe::moving(bytes.to_vec(), area).await;
+    if share.is_some_and(|s| s >= app.config.magnet.moving_share) {
+        crate::magnet::game_moment(app, broadcast, title).await?;
     }
     Ok(())
 }

@@ -533,9 +533,9 @@ impl Counter {
 /// counts down from 10 in the counter's place, which falls like an endgame but lasts half a minute.
 #[derive(Default)]
 pub struct Endgame {
-    /// The last plausible count, when it was read, whether the count has been above the endgame
-    /// since this run of plausible reads began, and when that run began.
-    last: Option<(u32, std::time::Instant, bool, std::time::Instant)>,
+    /// The last plausible count, when it was read, the highest count since this run of plausible
+    /// reads began, and when that run began.
+    last: Option<(u32, std::time::Instant, u32, std::time::Instant)>,
 }
 impl Endgame {
     /// The count, if this read is a plausible endgame count (`endgame` or fewer).
@@ -554,17 +554,19 @@ impl Endgame {
             .last
             .filter(|(_, at, ..)| now.duration_since(*at) < Duration::from_secs(30));
         match fresh {
-            Some((last, _, entered, since)) if count + 8 >= last && count <= last + 2 => {
-                let entered = entered || count > endgame;
-                self.last = Some((count, now, entered, since));
-                let held = now.duration_since(since) >= Duration::from_secs(60);
-                (count <= endgame && (entered || held)).then_some(count)
+            Some((last, _, top, since)) if count + 8 >= last && count <= last + 2 => {
+                let top = top.max(count);
+                self.last = Some((count, now, top, since));
+                // Joined in the endgame: it has to last a minute and fall, which a painted-on
+                // number doesn't.
+                let falling = now.duration_since(since) >= Duration::from_secs(60) && count < top;
+                (count <= endgame && (top > endgame || falling)).then_some(count)
             }
             // An implausible fall: a misread.
             Some((last, ..)) if count <= last + 2 => None,
             // The first read, a stale one, or a new match: a fresh run that can't be a moment yet.
             _ => {
-                self.last = Some((count, now, count > endgame, now));
+                self.last = Some((count, now, count, now));
                 None
             }
         }
@@ -824,6 +826,11 @@ mod tests {
         assert_eq!(e.read_at(Some(125), 10, at(0)), None);
         for (s, v) in [(40, 8), (46, 6), (52, 5), (58, 5), (70, 2)] {
             assert_eq!(e.read_at(Some(v), 10, at(s)), None, "countdown {v}");
+        }
+        // A low number that never changes isn't a match.
+        let mut e = Endgame::default();
+        for s in 0..60 {
+            assert_eq!(e.read_at(Some(3), 10, at(s * 10)), None, "painted on");
         }
         // Joined in the endgame: it counts once the low count has held for a minute.
         let mut e = Endgame::default();
