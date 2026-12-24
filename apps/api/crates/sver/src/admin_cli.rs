@@ -352,6 +352,24 @@ async fn main() -> Result<(), String> {
     {
         return seed_game(username, category, dir).await;
     }
+    // Deletes what the Discord bot keeps about someone who asked and has no linked account.
+    if let [scope, verb, member] = args.as_slice()
+        && (scope.as_str(), verb.as_str()) == ("discord", "forget")
+    {
+        if member.is_empty() || !member.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("Give the Discord user ID: digits only.".into());
+        }
+        let db =
+            sver::connect(&std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?)
+                .await?;
+        let mut tx = db.begin().await.map_err(|_| "Database unavailable")?;
+        sver::discord::personal::forget(&mut tx, member)
+            .await
+            .map_err(|_| "Nothing was deleted: the database refused")?;
+        tx.commit().await.map_err(|_| "Database unavailable")?;
+        println!("Deleted. The bot clears their roles, tickets and posts on Discord next.");
+        return Ok(());
+    }
     if args == ["videos", "probe"] {
         let config = sver::Config::from_env()?;
         return video_probe(&config.videos.storage).await;
@@ -359,7 +377,7 @@ async fn main() -> Result<(), String> {
     if args.first().is_some_and(|a| a == "media") {
         return media(&args[1..]).await;
     }
-    let usage = "Usage: sver-admin role grant|revoke <username> | media probe | media sync <dir> | videos probe | games seed <username> <category id> <dir>";
+    let usage = "Usage: sver-admin role grant|revoke <username> | discord forget <discord user id> | media probe | media sync <dir> | videos probe | games seed <username> <category id> <dir>";
     let [scope, verb, username] = args.as_slice() else {
         return Err(usage.into());
     };

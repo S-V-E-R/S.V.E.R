@@ -1,16 +1,24 @@
-//! Automod, the message evidence and the safety layer. Automod runs its checks in the legacy order
-//! (media from new or unverified members, media quarantine, NSFW, mass spam, spam, blocked links,
-//! caps, duplicates, banned words); a hit deletes the message, records a strike, logs it and checks
-//! escalation. Each rate check counts its own window over the stored messages, so the duplicate
-//! window no longer collapses to the spam window.
-use super::{Home, actions, clip, created, done, files, note, post, tickets, upload};
-use crate::{App, discord::home, profiles::Res};
+//! Automod, the message evidence and the safety layer. Automod runs its checks in order (NSFW, mass
+//! spam, spam, blocked links, caps, duplicates, banned words); a hit deletes the message, records a
+//! strike, logs it and checks escalation. Files a newcomer can't post yet come last: they are only
+//! removed, with a note telling the member why (Joe, December 23, 2026). Each rate check counts its
+//! own window over the stored messages, so the duplicate window no longer collapses to the spam
+//! window.
+use super::{Home, actions, clip, created, dm, done, files, note, post, tickets, upload};
+use crate::{
+    App,
+    discord::{community, home, personal},
+    profiles::Res,
+};
 use chrono::{Duration, Utc};
 use reqwest::Method;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 const WARN: u32 = 0xE6_7E22;
 const SAFETY: u32 = 0xF3_9C12;
+
+/// How long the note to a newcomer whose DMs are closed stays in the channel.
+const NOTE_SECONDS: i32 = 30;
 
 /// A message someone wrote (a plain message or a reply), not a system notice such as "pinned a
 /// message" or a join. An edit without its type is taken as written.
@@ -159,6 +167,15 @@ enum Hit {
         restrict: bool,
     },
     MassSpam(i64),
+    /// Files from someone who can't post them yet: removed, no strike.
+    Newcomer {
+        rule: &'static str,
+        detail: String,
+        /// Without Community Member, so the welcome steps may be unfinished.
+        unverified: bool,
+        /// Too new to post files yet, steps or not.
+        waiting: bool,
+    },
 }
 fn rule(rule: &'static str, detail: impl Into<String>, restrict: bool) -> Option<Hit> {
     Some(Hit::Rule {
@@ -168,9 +185,10 @@ fn rule(rule: &'static str, detail: impl Into<String>, restrict: bool) -> Option
     })
 }
 
-/// Messages by `author` in the last `seconds` (the new one included), optionally only this text.
+/// Messages by `author` in the last `seconds` (the new one included), optionally only this text; then
+/// a newcomer's removed files don't count, so posting one again later is never a duplicate.
 async fn recent(app: &App, author: &str, seconds: i64, same: Option<&str>) -> Res<i64> {
-    Ok(sqlx::query_scalar("SELECT count(*) FROM discord_messages WHERE author_id=$1 AND created_at>now()-make_interval(secs=>$2) AND ($3::text IS NULL OR content=$3)")
+    Ok(sqlx::query_scalar("SELECT count(*) FROM discord_messages WHERE author_id=$1 AND created_at>now()-make_interval(secs=>$2) AND ($3::text IS NULL OR (content=$3 AND NOT newcomer_file))")
         .bind(author).bind(seconds as f64).bind(same).fetch_one(&app.db).await?)
 }
 
@@ -248,41 +266,6 @@ async fn check(
     }
     let lower = content.to_lowercase();
     let attached = d["attachments"].as_array().cloned().unwrap_or_default();
-    let now = Utc::now();
-
-    if !edit && !attached.is_empty() {
-        let new = home::number(s, "new_account_days")
-            .zip(created(author))
-            .is_some_and(|(days, at)| now - at < Duration::days(days));
-        let unverified = home::id(s, "community").is_some_and(|c| !roles.contains(&c));
-        if new || unverified {
-            return Ok(rule(
-                "Unverified media",
-                format!(
-                    "{} attachment(s) from a {} member",
-                    attached.len(),
-                    if new { "new" } else { "unverified" }
-                ),
-                true,
-            ));
-        }
-        let joined = d["member"]["joined_at"]
-            .as_str()
-            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
-        if let (Some(hours), Some(joined)) = (home::number(s, "quarantine_hours"), joined)
-            && attached.iter().any(media)
-            && now - joined.to_utc() < Duration::hours(hours)
-        {
-            return Ok(rule(
-                "Media quarantine",
-                format!(
-                    "Media from a member who joined {}h ago (quarantine: {hours}h)",
-                    (now - joined.to_utc()).num_hours()
-                ),
-                true,
-            ));
-        }
-    }
 
     if home::on(s, "nsfw") {
         let words = home::words(s, "nsfw_words");
@@ -367,11 +350,21 @@ async fn check(
         }
     }
 
+    // A newcomer's files go anyway, further down. The caption's caps and repeats don't count, or
+    // posting the picture again could end in a strike.
+    let newcomer = if edit {
+        None
+    } else {
+        newcomer(s, d, author, &roles)
+    };
+
     // The first all-caps message in five minutes is allowed.
-    if let (Some(percent), Some(length)) = (
-        home::number(s, "caps_percent"),
-        home::number(s, "caps_length"),
-    ) && content.chars().count() as i64 >= length
+    if newcomer.is_none()
+        && let (Some(percent), Some(length)) = (
+            home::number(s, "caps_percent"),
+            home::number(s, "caps_length"),
+        )
+        && content.chars().count() as i64 >= length
         && caps(content) >= percent
     {
         let before: i64 = sqlx::query_scalar("SELECT count(*) FROM discord_signals WHERE kind='caps' AND user_id=$1 AND created_at>now()-interval '5 minutes'")
@@ -390,6 +383,7 @@ async fn check(
     }
 
     if !edit
+        && newcomer.is_none()
         && !content.is_empty()
         && let (Some(count), Some(seconds)) = (
             home::number(s, "dupes_count"),
@@ -412,7 +406,129 @@ async fn check(
     {
         return Ok(rule("Banned word", format!("Matched \"{word}\""), false));
     }
-    Ok(None)
+    Ok(newcomer)
+}
+
+/// Files from a brand-new account, a member without Community Member, or (media only) someone who
+/// just joined.
+fn newcomer(s: &Map<String, Value>, d: &Value, author: &str, roles: &[String]) -> Option<Hit> {
+    let attached = d["attachments"].as_array().filter(|a| !a.is_empty())?;
+    let now = Utc::now();
+    let new = home::number(s, "new_account_days")
+        .zip(created(author))
+        .is_some_and(|(days, at)| now - at < Duration::days(days));
+    let unverified = home::id(s, "community").is_some_and(|c| !roles.contains(&c));
+    let joined = d["member"]["joined_at"]
+        .as_str()
+        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+    let quarantined = attached.iter().any(media)
+        && home::number(s, "quarantine_hours")
+            .zip(joined)
+            .is_some_and(|(hours, at)| now - at.to_utc() < Duration::hours(hours));
+    if new || unverified {
+        return Some(Hit::Newcomer {
+            rule: "Unverified media",
+            detail: format!(
+                "{} attachment(s) from a {} member",
+                attached.len(),
+                if new { "new" } else { "unverified" }
+            ),
+            unverified,
+            waiting: new || quarantined,
+        });
+    }
+    if quarantined {
+        return Some(Hit::Newcomer {
+            rule: "Media quarantine",
+            detail: "Media from a member who just joined".into(),
+            unverified,
+            waiting: true,
+        });
+    }
+    None
+}
+
+/// The first of its kind for `user` in the last `seconds`.
+async fn first(app: &App, kind: &str, user: &str, seconds: i32) -> Res<bool> {
+    Ok(sqlx::query_scalar("INSERT INTO discord_signals(kind,user_id) SELECT $1,$2 WHERE NOT EXISTS(SELECT 1 FROM discord_signals WHERE kind=$1 AND user_id=$2 AND created_at>now()-make_interval(secs=>$3)) RETURNING true")
+        .bind(kind).bind(user).bind(f64::from(seconds)).fetch_optional(&app.db).await?.unwrap_or(false))
+}
+
+/// Tells a newcomer why their files went, with the welcome step they're on when they haven't
+/// finished: by DM, once a minute at most, so several pictures at once bring one. When their DMs are
+/// closed it's a note in the channel for half a minute, and the next picture tries the DM again.
+async fn explain(
+    app: &App,
+    h: &Home,
+    author: &str,
+    channel: &str,
+    unverified: bool,
+    waiting: bool,
+) -> Res<()> {
+    if !first(app, "media-dm", author, 60).await? {
+        return Ok(());
+    }
+    let step = if unverified {
+        community::resume(app, author).await?
+    } else {
+        None
+    };
+    // Waiting alone won't help someone without Community Member and with no step left to do.
+    let (why, later) = if actions::restricted(app, author).await? {
+        ("a moderator is still reviewing your access", "")
+    } else if step.is_some() && !waiting {
+        (
+            "pictures and files open up once you finish the welcome steps",
+            "",
+        )
+    } else if step.is_some() || !unverified {
+        (
+            "new members can't post pictures or files right away",
+            " Try again later.",
+        )
+    } else {
+        (
+            "pictures and files need the Community Member role, and you don't have it",
+            "",
+        )
+    };
+    let told = format!("I removed what you posted in <#{channel}>: {why}. It's not a strike.");
+    let mut body = step.clone().unwrap_or_else(|| json!({}));
+    body["content"] = json!(if step.is_some() {
+        format!("{told} Finish the steps here:")
+    } else {
+        // A reply opens a ticket, once tickets are set up.
+        let ask = if home::id(&h.s, "tickets").is_some() {
+            "Reply here to ask a moderator."
+        } else {
+            "A moderator can help."
+        };
+        format!("{told}{later} {ask}")
+    });
+    if dm(app, author, body).await {
+        return Ok(());
+    }
+    sqlx::query("DELETE FROM discord_signals WHERE kind='media-dm' AND user_id=$1")
+        .bind(author)
+        .execute(&app.db)
+        .await?;
+    if !first(app, "media-note", author, NOTE_SECONDS).await? {
+        return Ok(());
+    }
+    let next = if step.is_some() {
+        "Turn on direct messages from this server and post it again: I'll send you the steps."
+            .to_string()
+    } else {
+        format!("{later} A moderator can help.")
+            .trim_start()
+            .to_string()
+    };
+    let body = json!({"content": format!("<@{author}> I removed that: {why}. It's not a strike. {next}"),
+        "allowed_mentions": {"users": [author]}});
+    if let Some(id) = post(app, channel, body).await {
+        personal::delete_later(app, channel, &id, NOTE_SECONDS).await?;
+    }
+    Ok(())
 }
 
 /// Deletes a message the bot removes itself, marking it so its delete event isn't logged twice.
@@ -458,9 +574,34 @@ async fn punish(app: &App, h: &Home, d: &Value, author: &str, hit: Hit) -> Res<(
             )
             .await;
             if restrict {
-                actions::restrict(app, h, author).await?;
+                actions::restrict_for(app, h, author, strikes, rule).await?;
+            } else {
+                actions::escalate(app, h, author, strikes).await?;
             }
-            actions::escalate(app, h, author, strikes).await?;
+        }
+        Hit::Newcomer {
+            rule,
+            detail,
+            unverified,
+            waiting,
+        } => {
+            remove(app, channel, id).await?;
+            note(
+                app,
+                h,
+                "Automod",
+                WARN,
+                format!(
+                    "**Member:** <@{author}>\n**Rule:** {rule}\n**Detail:** {detail}\n**Action:** removed, no strike\n**Message:**\n```{}```",
+                    clip(content, 1000)
+                ),
+            )
+            .await;
+            sqlx::query("UPDATE discord_messages SET newcomer_file=true WHERE id=$1")
+                .bind(id)
+                .execute(&app.db)
+                .await?;
+            explain(app, h, author, channel, unverified, waiting).await?;
         }
         Hit::MassSpam(count) => {
             // Everything they sent in the last minute goes, then a 24-hour timeout for review.

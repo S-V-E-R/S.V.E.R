@@ -12,6 +12,7 @@ export type Affected = {
   earningsCents: number;
   valor: number;
   adTenths: number;
+  discord: boolean;
   partial: boolean;
 };
 
@@ -29,12 +30,13 @@ const tierNames: Record<string, string | undefined> = { wolfsworn: "Wolfsworn", 
 
 /** `send` never fails by throwing, so one failed check leaves the others standing. */
 export async function loadAffected(send: Send): Promise<Affected> {
-  const [subs, supporters, wallet, payouts, adValor] = await Promise.all([
+  const [subs, supporters, wallet, payouts, adValor, me] = await Promise.all([
     send<{ subscriptions: Affected["subs"] }>("GET", "/api/me/subscriptions"),
     send<Supporters>("GET", "/api/supporters"),
     send<{ valor: number }>("GET", "/api/me/wallet"),
     send<{ available_cents: number; pending_cents: number }>("GET", "/api/me/payouts/summary"),
     send<{ balance_tenths: number }>("GET", "/api/me/ad-valor"),
+    send<{ providers: string[] }>("GET", "/api/auth/me"),
   ]);
   return {
     subs: subs.ok ? subs.data.subscriptions : [],
@@ -43,7 +45,8 @@ export async function loadAffected(send: Send): Promise<Affected> {
     earningsCents: payouts.ok ? payouts.data.available_cents + payouts.data.pending_cents : 0,
     valor: wallet.ok ? wallet.data.valor : 0,
     adTenths: adValor.ok ? adValor.data.balance_tenths : 0,
-    partial: !(subs.ok && supporters.ok && wallet.ok && payouts.ok && adValor.ok),
+    discord: me.ok && me.data.providers.includes("discord"),
+    partial: !(subs.ok && supporters.ok && wallet.ok && payouts.ok && adValor.ok && me.ok),
   };
 }
 
@@ -56,6 +59,7 @@ export function deletionWarnings(affected: Affected): string[] {
   if (affected.earningsCents > 0) lines.push(`${dollars(affected.earningsCents)} in earnings will be paid to your bank before the account is erased. Erasure waits until it's paid.`);
   if (affected.valor > 0) lines.push(`Your ${affected.valor} Valor will be lost. Valor can't be refunded or moved.`);
   if (affected.adTenths > 0) lines.push(`Your ${adDollars(affected.adTenths)} in Ad Valor will be lost. It can't be cashed out yet.`);
+  if (affected.discord) lines.push("What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records and the private staff log stay.");
   lines.push("Your username stays reserved for 30 days after the account is erased, then anyone can take it.");
   if (affected.partial) lines.push("We couldn't check everything tied to your account. You can still continue.");
   return lines;

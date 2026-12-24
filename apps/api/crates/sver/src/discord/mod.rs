@@ -20,6 +20,7 @@ pub mod gateway;
 pub mod home;
 pub mod levels;
 pub mod moderation;
+pub mod personal;
 pub mod quests;
 pub mod streamers;
 pub mod sync;
@@ -668,6 +669,7 @@ pub async fn tick(app: &App) -> Res<()> {
         sweep(app, &channel).await?;
     }
     moderation::tick(app).await?;
+    personal::tick(app).await?;
     community::tick(app).await
 }
 

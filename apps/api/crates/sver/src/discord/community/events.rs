@@ -595,7 +595,11 @@ async fn giveaway_post(app: &App, g: &Giveaway) -> Res<Value> {
             .fetch_one(&app.db)
             .await?;
     let open = g.status == "active";
-    let mut lines = vec![format!("**Hosted by:** <@{}>", g.created_by)];
+    let mut lines = vec![];
+    // Empty once the host's data was deleted (`personal::forget`).
+    if !g.created_by.is_empty() {
+        lines.push(format!("**Hosted by:** <@{}>", g.created_by));
+    }
     if let Some(d) = &g.description {
         lines.push(d.clone());
     }
