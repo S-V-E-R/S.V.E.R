@@ -17,7 +17,8 @@ global.IS_REACT_ACT_ENVIRONMENT = true;
 let isWide = true;
 window.matchMedia = () => ({ get matches() { return isWide; }, addEventListener() {}, removeEventListener() {} });
 const React = webRequire("react"), { act } = React;
-const { createRoot } = webRequire("react-dom/client");
+const { createRoot, hydrateRoot } = webRequire("react-dom/client");
+const { renderToString } = webRequire("react-dom/server");
 const ts = webRequire("typescript");
 
 // Timers run only when the test says, and time stands still between.
@@ -30,13 +31,14 @@ const fire = ms => act(async () => { for (const t of [...timers.values()]) if (t
 
 const control = (id, over = {}) => ({ id, kind: "button", label: id, cost: 0, cooldown_seconds: 0, per_stream_limit: null, audience: "everyone", effect: "none", target: null, width: 1, ...over });
 const board = { screens: [{ name: "Board", controls: [control("Hearts", { cooldown_seconds: 30 }), control("Boom", { cost: 50 })] }] };
-let view, loads = 0, offline = false;
+let view, loads = 0, offline = false, refusal = "";
 const fresh = () => ({ board, version: 1, disabled: false, live: true, overlay: false, goals: {}, used: {}, last_press: {}, balance: 20, signed_in: true, can_run: false, blocks: null });
 const presses = [];
 const send = async (method, url, body) => {
   if (method === "GET" && offline) return { ok: false, status: 0, error: "The service could not be reached. Please try again." };
   if (method === "GET") { loads++; return { ok: true, status: 200, data: structuredClone(view) }; }
   presses.push(body);
+  if (refusal) return { ok: false, status: 403, error: refusal };
   return { ok: true, status: 200, data: { balance: view.balance } };
 };
 const cache = {};
@@ -74,7 +76,14 @@ const button = text => [...document.querySelectorAll("button")].find(b => b.text
 const click = text => act(async () => button(text).click());
 const panel = () => document.querySelector(".board-panel");
 const frame = () => document.querySelector(".watch").dataset;
-const event = detail => act(async () => { window.dispatchEvent(new window.CustomEvent("sver:board", { detail: { channel: "streamer", event: detail } })); });
+const later = setTimeout;
+/** Sends the page a live event `times` times. A board change reloads within three seconds: here, at once. */
+const event = (detail, times = 1) => act(async () => {
+  global.setTimeout = fn => later(fn, 0);
+  for (let i = 0; i < times; i++) window.dispatchEvent(new window.CustomEvent("sver:board", { detail: { channel: "streamer", event: detail } }));
+  global.setTimeout = later;
+  await new Promise(done => later(done, 20));
+});
 
 (async () => {
   // Open from the start, over chat, with the balance and what can't be pressed yet.
@@ -115,6 +124,25 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   assert.equal(document.querySelector(".board-ring"), null, "ready again");
   assert.ok(!button("Hearts").disabled);
 
+  // A refused press says why, in the panel itself, where the styles keep it in view however far it is scrolled.
+  refusal = "Watch the stream to take part.";
+  await click("Hearts");
+  refusal = "";
+  assert.equal(panel().lastElementChild.textContent, "Watch the stream to take part.");
+  assert.match(fs.readFileSync("apps/web/styles/boards.css", "utf8"), /\.board-panel>\.form-message\{position:sticky;bottom:0;/);
+
+  // "Reduce effects" stops the spread.
+  await watch();
+  const reduce = () => act(async () => panel().querySelector("input[type=checkbox]").click());
+  await reduce();
+  await click("Hearts");
+  assert.ok(!document.querySelector(".board-ripple"));
+  await reduce();
+  assert.ok(!document.querySelector(".board-ripple"), "nor does an old press replay when it is turned off");
+  view = fresh();
+  view.balance = 60;
+  await watch();
+
   // Where it sits and whether it shows are remembered; hidden, it asks the server for nothing.
   await click("Move under the player");
   assert.equal(frame().board, "under");
@@ -127,8 +155,19 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   const before = loads;
   await fire(60000);
   assert.equal(loads, before);
+  // The server's page can't know it is hidden: the browser reads the choice before anything loads.
+  await act(async () => root.unmount());
+  const page = h(WatchLayout, { plays: false, board: true }, h(Board, { username: "Streamer", published: true }));
+  document.getElementById("root").innerHTML = renderToString(page);
+  await act(async () => { root = hydrateRoot(document.getElementById("root"), page); });
+  assert.ok(button("Show"));
+  assert.equal(loads, before, "a hidden board loads nothing with the page");
   await click("Show");
   assert.ok(button("Hearts"));
+  // Several changes in a row are one reload.
+  const settled = loads;
+  await event({ type: "board" }, 3);
+  assert.equal(loads, settled + 1);
   await click("Move above chat");
   assert.equal(frame().board, "side");
 
@@ -177,6 +216,15 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   await click("Board");
   assert.equal(frame().pane, "board");
 
+  // Storage blocked: a choice still holds on this page.
+  const store = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, get() { throw new Error("blocked"); } });
+  await click("Hide");
+  assert.ok(button("Show") && !button("Hearts"));
+  await click("Show");
+  assert.ok(button("Hearts"));
+  Object.defineProperty(globalThis, "localStorage", store);
+
   // Plays opens first; a phone has nowhere to move the board.
   view = fresh();
   isWide = false;
@@ -190,5 +238,5 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   assert.equal(frame().pane, "play");
   assert.ok(!button("Move"));
   await act(async () => root.unmount());
-  console.log("PASS board panel: open by default, refresh, ripple and cooldown ring, failed loads, remembered place and hiding, boards that come and go, phone tabs");
+  console.log("PASS board panel: open by default, refresh, ripple and cooldown ring, failed loads, refused presses, reduced effects, remembered place and hiding, boards that come and go, phone tabs");
 })().catch(error => { console.error(error); process.exit(1); });

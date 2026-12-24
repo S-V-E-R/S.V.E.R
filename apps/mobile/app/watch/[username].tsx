@@ -286,9 +286,7 @@ export default function WatchScreen() {
               </ScrollView>
             </View>
             <View style={[styles.fill, (landscape || tab !== "board") && styles.hidden]}>
-              <ScrollView contentContainerStyle={[styles.play, { paddingBottom: insets.bottom + space.m }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-                <Board username={username} onHas={onHas} />
-              </ScrollView>
+              <Board username={username} onHas={onHas} />
             </View>
             <View style={[styles.fill, !landscape && tab !== "chat" && styles.hidden]}>
               <Chat key={sharedChat ?? username} username={username} squad={sharedChat} host={squadHost} onRoomGone={loadSquad} active={landscape ? sidePanel : tab === "chat"} onUnread={onUnread} readOnly={readOnly} />

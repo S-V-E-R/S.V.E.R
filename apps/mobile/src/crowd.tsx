@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AccessibilityInfo, DeviceEventEmitter, Pressable, StyleSheet, Text, View } from "react-native";
+import { AccessibilityInfo, DeviceEventEmitter, Keyboard, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { router, useFocusEffect } from "expo-router";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
 import { send } from "./api";
 import { useAuth } from "./auth";
@@ -8,7 +9,7 @@ import { blocker, cooling, counterText, type BoardView, type Control, type Count
 import { ArrowIcon, BanIcon, BellIcon, ChatIcon, CheckIcon, ClockIcon, CloseIcon, FactionIcon, HeartIcon, LockIcon, MusicIcon, SearchIcon, ShieldIcon } from "./icons";
 import { useLoad } from "./load";
 import { newId } from "./session";
-import { fill, font, hexAlpha, ink, onAccent, palette, scrim, space } from "./theme";
+import { bg, fill, font, hexAlpha, ink, onAccent, palette, scrim, space } from "./theme";
 import { Button, Field, Notice, Panel, type } from "./ui";
 
 /**
@@ -57,9 +58,10 @@ const ICONS: Record<string, (props: { color: string; size?: number }) => ReactNo
   message: ChatIcon, check: CheckIcon, cross: CloseIcon, ban: BanIcon, lock: LockIcon, search: SearchIcon,
 };
 
-/** The channel's board. `onHas` says whether there is one now: it can be published or taken down mid-stream. */
+/** The channel's board, filling its pane. `onHas` says whether there is one now: it can be published or taken down mid-stream. */
 export function Board({ username, onHas }: { username: string; onHas: (has: boolean) => void }) {
   const { colors } = useAuth();
+  const bottom = useSafeAreaInsets().bottom + space.m;
   const path = `/api/channels/${encodeURIComponent(username)}/board`;
   const [view, setView] = useState<BoardView | null>(null);
   const [screen, setScreen] = useState(0);
@@ -89,8 +91,11 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
   }, []);
+  // Every open app hears a board change at once, so the reloads spread over three seconds (as on the website).
+  const soon = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => { clearTimeout(soon.current); soon.current = undefined; }, [load]);
   useBoardEvents(username, e => {
-    if (e.type === "board") void load();
+    if (e.type === "board") soon.current ??= setTimeout(() => { soon.current = undefined; void load(); }, Math.random() * 3000);
     else if (e.type === "board_state") setView(v => v && { ...v, state: e.state, goals: e.goals ?? v.goals });
     else if (e.type === "board_result" && e.id) {
       const label = held.current.get(e.id);
@@ -108,6 +113,8 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
     if (!view) return;
     setBusy(control.kind !== "joystick");
     setNote("");
+    // The keyboard would cover the answer.
+    if (control.kind === "text") Keyboard.dismiss();
     const id = newId();
     if (control.confirm) held.current.set(id, control.label);
     const r = await send<{ balance?: number; held?: boolean }>("POST", `${path}/press`, { id, version: view.version, control: control.id, ...extra });
@@ -131,7 +138,7 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
   }
 
   const board = view?.board;
-  if (!view) return failed ? <Notice onRetry={() => { void load(); }}>{failed}</Notice> : <Text style={type.small}>Loading…</Text>;
+  if (!view) return <View style={styles.wait}>{failed ? <Notice onRetry={() => { void load(); }}>{failed}</Notice> : <Text style={type.small}>Loading…</Text>}</View>;
   if (!board) return null;
   // A game may put the viewer in a group that sees one screen.
   const grouped = view.screen ?? null;
@@ -143,70 +150,74 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
     : "Presses spend this channel's Engagement Valor, earned by watching and chatting.";
 
   return (
-    <Panel style={styles.panel}>
-      <View style={styles.rowBetween}>
-        <Text style={type.display} accessibilityRole="header">Board</Text>
-        {view.balance != null ? <Text style={type.small}>{view.balance.toLocaleString()} Engagement Valor</Text> : null}
-      </View>
-      <Text style={type.small}>{status}</Text>
-      {!view.signed_in ? <Button label="Log in" tone="quiet" compact onPress={() => router.push("/sign-in")} /> : null}
-      {grouped !== null && current ? <Text style={type.small}>Your group: {current.name}</Text> : null}
-      {grouped === null && board.screens.length > 1 ? (
-        <View style={styles.tabs} accessibilityRole="tablist">
-          {board.screens.map((s, i) => (
-            <Pressable key={s.name + i} accessibilityRole="tab" accessibilityState={{ selected: i === screen }} onPress={() => setScreen(i)}
-              style={[styles.tab, { borderColor: colors.accent, backgroundColor: i === screen ? colors.accent : "transparent" }]}>
-              <Text style={[styles.tabText, { color: i === screen ? onAccent : colors.accentLight }]}>{s.name}</Text>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-      <View style={styles.grid}>
-        {current?.controls.map(base => ({ ...base, label: view.state?.[base.id]?.label ?? base.label })).map(c => {
-          const why = blocker(c, view, now);
-          const off = !canPress || busy || !!why;
-          // Phones get two columns, like the website below 600 px: wide controls take the whole row.
-          const accent = palette[COLORS[c.color ?? ""]] ?? colors;
-          const left = cooling(c, view, now);
-          const look = { accent, icon: ICONS[c.icon ?? ""], ring: left / (c.cooldown_seconds * 1000 || 1) };
-          const span = { width: c.width >= 2 || c.kind !== "button" ? "100%" : "48.5%" } as const;
-          if (c.kind === "label") return <Text key={c.id} style={[type.strong, styles.label, span]}>{c.label}</Text>;
-          if (c.kind === "joystick") return (
-            <View key={c.id} style={[span, styles.stickPad]} accessibilityLabel={c.label}>
-              <Text style={type.small}>{c.label}</Text>
-              {[[STICK[0]], [STICK[1], STICK[2]], [STICK[3]]].map((row, r) => (
-                <View key={r} style={styles.stickRow}>
-                  {row.map(([dir, x, y]) => (
-                    <Pressable key={dir} accessibilityRole="button" accessibilityLabel={`${c.label} ${dir}`} disabled={!canPress} onPress={e => move(c, x, y, e.nativeEvent.timestamp)}
-                      style={[styles.stick, { borderColor: colors.accent, opacity: canPress ? 1 : 0.5 }]}>
-                      <ArrowIcon dir={dir} color={colors.accentLight} />
-                    </Pressable>
-                  ))}
-                </View>
+    <View style={styles.grow}>
+      <ScrollView contentContainerStyle={{ padding: space.m, paddingBottom: bottom }} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+        <Panel style={styles.panel}>
+          <View style={styles.rowBetween}>
+            <Text style={type.display} accessibilityRole="header">Board</Text>
+            {view.balance != null ? <Text style={type.small}>{view.balance.toLocaleString()} Engagement Valor</Text> : null}
+          </View>
+          <Text style={type.small}>{status}</Text>
+          {!view.signed_in ? <Button label="Log in" tone="quiet" compact onPress={() => router.push("/sign-in")} /> : null}
+          {grouped !== null && current ? <Text style={type.small}>Your group: {current.name}</Text> : null}
+          {grouped === null && board.screens.length > 1 ? (
+            <View style={styles.tabs} accessibilityRole="tablist">
+              {board.screens.map((s, i) => (
+                <Pressable key={s.name + i} accessibilityRole="tab" accessibilityState={{ selected: i === screen }} onPress={() => setScreen(i)}
+                  style={[styles.tab, { borderColor: colors.accent, backgroundColor: i === screen ? colors.accent : "transparent" }]}>
+                  <Text style={[styles.tabText, { color: i === screen ? onAccent : colors.accentLight }]}>{s.name}</Text>
+                </Pressable>
               ))}
             </View>
-          );
-          if (c.kind === "text") return (
-            <View key={c.id} style={[span, styles.gapS]}>
-              <Field label={`${c.label} · ${price(c)}`} value={texts[c.id] ?? ""} maxLength={200} editable={canPress} onChangeText={t => setTexts(all => ({ ...all, [c.id]: t }))} />
-              <ControlButton label={why ?? "Send"} detail={null} disabled={off || !(texts[c.id] ?? "").trim()} onPress={() => { void press(c, { text: texts[c.id] ?? "" }); }} {...look} />
-            </View>
-          );
-          if (c.kind === "goal") {
-            const progress = view.goals[c.id] ?? 0;
-            return (
-              <View key={c.id} style={[span, styles.gapS]}>
-                <Text style={type.small}>{c.label} · {progress.toLocaleString()} / {c.target?.toLocaleString()}</Text>
-                <Bar share={c.target ? progress / c.target : 0} color={colors.accent} label={c.label} />
-                <ControlButton label={why ?? "Add"} detail={why ? null : price(c)} disabled={off} onPress={() => { void press(c); }} ring={look.ring} accent={colors} />
-              </View>
-            );
-          }
-          return <View key={c.id} style={span}><ControlButton label={c.label} detail={why ?? price(c)} disabled={off} onPress={() => { void press(c); }} {...look} /></View>;
-        })}
-      </View>
-      {note ? <Text style={type.small} accessibilityRole="alert">{note}</Text> : null}
-    </Panel>
+          ) : null}
+          <View style={styles.grid}>
+            {current?.controls.map(base => ({ ...base, label: view.state?.[base.id]?.label ?? base.label })).map(c => {
+              const why = blocker(c, view, now);
+              const off = !canPress || busy || !!why;
+              // Phones get two columns, like the website below 600 px: wide controls take the whole row.
+              const accent = palette[COLORS[c.color ?? ""]] ?? colors;
+              const left = cooling(c, view, now);
+              const look = { accent, icon: ICONS[c.icon ?? ""], ring: left / (c.cooldown_seconds * 1000 || 1) };
+              const span = { width: c.width >= 2 || c.kind !== "button" ? "100%" : "48.5%" } as const;
+              if (c.kind === "label") return <Text key={c.id} style={[type.strong, styles.label, span]}>{c.label}</Text>;
+              if (c.kind === "joystick") return (
+                <View key={c.id} style={[span, styles.stickPad]} accessibilityLabel={c.label}>
+                  <Text style={type.small}>{c.label}</Text>
+                  {[[STICK[0]], [STICK[1], STICK[2]], [STICK[3]]].map((row, r) => (
+                    <View key={r} style={styles.stickRow}>
+                      {row.map(([dir, x, y]) => (
+                        <Pressable key={dir} accessibilityRole="button" accessibilityLabel={`${c.label} ${dir}`} disabled={!canPress} onPress={e => move(c, x, y, e.nativeEvent.timestamp)}
+                          style={[styles.stick, { borderColor: colors.accent, opacity: canPress ? 1 : 0.5 }]}>
+                          <ArrowIcon dir={dir} color={colors.accentLight} />
+                        </Pressable>
+                      ))}
+                    </View>
+                  ))}
+                </View>
+              );
+              if (c.kind === "text") return (
+                <View key={c.id} style={[span, styles.gapS]}>
+                  <Field label={`${c.label} · ${price(c)}`} value={texts[c.id] ?? ""} maxLength={200} editable={canPress} onChangeText={t => setTexts(all => ({ ...all, [c.id]: t }))} />
+                  <ControlButton label={why ?? "Send"} detail={null} disabled={off || !(texts[c.id] ?? "").trim()} onPress={() => { void press(c, { text: texts[c.id] ?? "" }); }} {...look} />
+                </View>
+              );
+              if (c.kind === "goal") {
+                const progress = view.goals[c.id] ?? 0;
+                return (
+                  <View key={c.id} style={[span, styles.gapS]}>
+                    <Text style={type.small}>{c.label} · {progress.toLocaleString()} / {c.target?.toLocaleString()}</Text>
+                    <Bar share={c.target ? progress / c.target : 0} color={colors.accent} label={c.label} />
+                    <ControlButton label={why ?? "Add"} detail={why ? null : price(c)} disabled={off} onPress={() => { void press(c); }} ring={look.ring} accent={colors} />
+                  </View>
+                );
+              }
+              return <View key={c.id} style={span}><ControlButton label={c.label} detail={why ?? price(c)} disabled={off} onPress={() => { void press(c); }} {...look} /></View>;
+            })}
+          </View>
+        </Panel>
+      </ScrollView>
+      {note ? <View style={[styles.note, { borderColor: colors.accent, paddingBottom: bottom }]}><Text style={type.small} accessibilityRole="alert">{note}</Text></View> : null}
+    </View>
   );
 }
 
@@ -433,6 +444,9 @@ export function PlayerEffects({ username }: { username: string }) {
 
 const styles = StyleSheet.create({
   panel: { gap: space.xs },
+  wait: { padding: space.m },
+  // Below the scrolling part, so what a press did or why it was refused is always in view.
+  note: { paddingTop: space.s, paddingHorizontal: space.m, borderTopWidth: 1, backgroundColor: bg },
   stack: { gap: space.l },
   eyebrow: { marginBottom: space.s },
   question: { fontSize: 17, lineHeight: 23 },

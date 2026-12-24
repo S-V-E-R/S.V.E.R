@@ -96,10 +96,12 @@ export function Board({ username, published }: { username: string; published: bo
   const report = layout?.setHasBoard;
   useEffect(() => { report?.(has); }, [report, has]);
   useEffect(() => {
+    let soon: ReturnType<typeof setTimeout> | undefined;
     const on = (event: Event) => {
       const { channel, event: e } = (event as CustomEvent<{ channel: string; event: BoardEvent }>).detail;
       if (channel !== username.toLowerCase()) return;
-      if (e.type === "board") void load();
+      // Every open page hears this at once, so the reloads spread over three seconds (as chat's do).
+      if (e.type === "board") soon ??= setTimeout(() => { soon = undefined; void load(); }, Math.random() * 3000);
       // A connected game changed labels, availability or goal progress.
       else if ((e as { type: string }).type === "board_state") {
         const update = e as unknown as { state: View["state"]; goals: Record<string, number> };
@@ -119,7 +121,7 @@ export function Board({ username, published }: { username: string; published: bo
       }
     };
     window.addEventListener("sver:board", on);
-    return () => window.removeEventListener("sver:board", on);
+    return () => { clearTimeout(soon); window.removeEventListener("sver:board", on); };
   }, [username, load]);
 
   async function press(control: Control, extra: Record<string, unknown> = {}) {
@@ -131,7 +133,7 @@ export function Board({ username, published }: { username: string; published: bo
       return;
     }
     setBusy(true); setNote("");
-    setRipple(r => ({ id: control.id, n: r.n + 1 }));
+    if (calmed !== "1") setRipple(r => ({ id: control.id, n: r.n + 1 }));
     // A press that got no answer may have been charged: pressing again sends the same ID, so it's charged once.
     const key = `${control.id}
 ${String(extra.text ?? "")}`;
@@ -203,7 +205,7 @@ ${String(extra.text ?? "")}`;
   };
 
   if (!has) return null;
-  return <section className="board-panel panel" aria-labelledby={heading} data-calm={calmed === "1" || undefined}>
+  return <section className="board-panel panel" aria-labelledby={heading}>
     <div className="board-head">
       <h2 id={heading}>Board</h2>
       {layout?.boardPlace && <button type="button" className="link-button" onClick={layout.moveBoard}>{layout.boardPlace === "side" ? "Move under the player" : "Move above chat"}</button>}

@@ -169,7 +169,7 @@ export default function StudioBoard() {
         <Status state={state} />
       </Section>
       <Section title="Library and files" intro={`Keep up to ${mine.library_max} boards beside your draft, and share a board as a file. Nothing here is live: load a board into the draft, then publish it.`}>
-        <p><Link href="/crowdsync">Find games and ready-made boards in the catalog</Link></p>
+        <p><Link href="/crowdsync">How CrowdSync works, and any games and boards other people have shared</Link></p>
         {mine.library.length > 0 && <ul className="list">{mine.library.map(b => <li key={b.id}>
           <span><strong>{b.name}</strong> · {b.from_game ? "from a game · " : b.from_catalog ? "from the catalog · " : ""}saved {new Date(b.updated_at).toLocaleDateString()}</span>
           <span className="row wrap">

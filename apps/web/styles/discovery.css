@@ -90,10 +90,12 @@
 .channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel)>.chat{position:relative;top:auto;flex:1 0 468px;height:auto;max-height:none}
 .channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel) .chat-messages{flex:1 1 0px;min-height:96px}
 .channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side>.board-panel:has(.board-grid){min-height:160px}
+/* The panel scrolls here, so its message sits past the panel's own padding. */
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side>.board-panel>.form-message{bottom:-12px}
 .channel.watch[data-board=side]:fullscreen:not([data-chat=hidden])>.watch-side:has(>.board-panel){position:static;height:100dvh;max-height:none;gap:0}
 }
-/* Laptop-height windows: the week's most loyal fold away while the board is open, so it keeps a usable height. */
-@media(min-width:960px) and (max-height:960px){.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel .board-grid) .effort-leaders{display:none}}
+/* The week's most loyal fold away while the board is open, so board and chat keep a usable height. */
+@media(min-width:960px){.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel .board-grid) .effort-leaders{display:none}}
 @media(min-width:960px) and (max-height:840px){.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel)>.chat{flex-basis:356px}.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel) .chat-messages{min-height:80px}}
 @media(min-width:960px) and (hover:none){.channel.watch:not(:fullscreen) .watch-stage>.watch-view{display:flex}}
 .watch-side>.board-panel{grid-area:board;min-width:0;margin-bottom:0}
