@@ -268,6 +268,7 @@ async fn category_search_puts_the_closest_names_first() {
     let app = App::new(db.clone(), crate::Config::from_env().unwrap())
         .await
         .unwrap();
+    let db2 = db.clone();
     let result = tokio::spawn(async move {
         sqlx::query("INSERT INTO game_catalog(source_id,name,suggested_genre) SELECT 'Q'||n,'A'||n||' Earth',(SELECT min(id) FROM faction_genres) FROM generate_series(100,160) n UNION ALL SELECT 'Q200','Art of Rally',min(id) FROM faction_genres")
             .execute(&app.db).await.unwrap();
@@ -280,7 +281,12 @@ async fn category_search_puts_the_closest_names_first() {
         assert_eq!(found.len(), 50);
         let kept = names("q=art&include=minecraft").await;
         assert_eq!(kept[..2], ["Minecraft", "Art"], "the chosen one stays: {kept:?}");
-        // An empty search opens on S.V.E.R's own eight, then the catalog.
+        // A whole alternative title beats a name that only starts with it.
+        sqlx::query("INSERT INTO game_catalog(source_id,name,aliases,suggested_genre) SELECT 'Q201','Tales of Earth','{Another Name,ToE}'::text[],min(id) FROM faction_genres UNION ALL SELECT 'Q202','Toe Clone','{}',min(id) FROM faction_genres")
+            .execute(&db2).await.unwrap();
+        assert_eq!(names("q=toe").await, ["Tales of Earth", "Toe Clone"]);
+        assert_eq!(names("q=name%20toe").await, ["Tales of Earth"]);
+        // An empty search opens on the eight categories S.V.E.R already has, then the catalog.
         let open = names("").await;
         assert_eq!(open[..2], ["Art", "Coding"], "{open:?}");
         assert_eq!(open[8], "A100 Earth", "{open:?}");
