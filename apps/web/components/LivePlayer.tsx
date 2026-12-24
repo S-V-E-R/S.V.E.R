@@ -468,8 +468,13 @@ export function LivePlayer({ username, focused = false, signedIn = false, nested
     {!rewind && status && <p className="player-status" role="status">{status}</p>}
     {!rewind && live.ad_break && (live.ad_break.sample || !live.is_owner) && <AdBreak key={live.ad_break.id} username={username} endsAt={live.ad_break.ends_at} sample={!!live.ad_break.sample} muted={!!muted || autoMuted} signedIn={!!signedIn} captioned={!!captioned} onActive={setAdOn} />}
     {!rewind && phase === "blocked" && <button type="button" className="player-action" onClick={() => {
+      const element = video.current;
+      if (!element) return;
+      const empty = element.readyState < 2;
+      // Inside the tap, because some browsers (an iPhone saving power) refuse any later play().
+      void element.play().catch(() => {});
       // Nothing loaded yet (paused before the first picture): start again, so a silent connection still moves on.
-      if (video.current && video.current.readyState < 2) { pause.current = null; setAttempt(n => n + 1); } else void video.current?.play().catch(() => {});
+      if (empty) { pause.current = null; setAttempt(n => n + 1); }
     }}>Play</button>}
     {!rewind && paused && phase === "playing" && <button type="button" className="player-action" onClick={() => {
       const element = video.current;
