@@ -11,7 +11,11 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 const BASE: &str = "/api/channels/streamer";
 
+/// Appointing and removing moderators needs a sign-in from the last five minutes, and a slow run
+/// gets here later than that.
 async fn owner(e: &Env, method: &str, path: &str, body: Value) -> (StatusCode, Value) {
+    e.sql("UPDATE sessions SET authenticated_at=now() WHERE user_id='stream-owner'")
+        .await;
     e.request(method, path, body, true, true, false).await
 }
 async fn say(e: &Env, token: &str, body: &str) -> (StatusCode, Value) {
