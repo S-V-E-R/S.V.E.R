@@ -288,6 +288,29 @@ pub async fn exercise(e: &Env) {
     assert!(step.contains("Choose your faction"), "{step}");
     let again = ask("ob2", "950", MEMBER, 3, button("onb:rules"), false).await;
     assert!(again.contains("already done"), "{again}");
+    // Someone whose data was deleted partway: the old button starts the steps over, once.
+    let lost = ask("ob2b", "949", MEMBER, 3, button("onb:faction:glint"), false).await;
+    assert!(lost.contains("onb:rules"), "{lost}");
+    let lost = ask("ob2c", "949", MEMBER, 3, button("onb:faction:glint"), false).await;
+    assert!(lost.contains("already done"), "{lost}");
+    // Restricted partway: the steps wait for staff, then go on from the same button.
+    let on_rules =
+        "SELECT count(*) FROM discord_members WHERE discord_user='949' AND onboarding='rules'";
+    e.sql("UPDATE discord_members SET restricted_at=now() WHERE discord_user='949'")
+        .await;
+    let held = ask("ob2d", "949", MEMBER, 3, button("onb:rules"), false).await;
+    assert!(
+        held.contains("still reviewing your access") && !held.contains("components"),
+        "{held}"
+    );
+    assert_eq!(count(on_rules).await, 1);
+    e.sql("UPDATE discord_members SET restricted_at=NULL WHERE discord_user='949'")
+        .await;
+    let step = ask("ob2e", "949", MEMBER, 3, button("onb:rules"), false).await;
+    assert!(
+        step.contains("Choose your faction") && step.contains(r#""content":"""#),
+        "{step}"
+    );
     let step = ask("ob3", "950", MEMBER, 3, button("onb:faction:glint"), false).await;
     assert!(step.contains("Where do you stream"), "{step}");
     assert_eq!(

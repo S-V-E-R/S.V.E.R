@@ -57,6 +57,26 @@ export default function PrivacyPage() {
       <p>Ordinary chat messages expire after seven days. Reports may preserve a separate copy of reported text or media for review; report snapshots are scheduled for removal 90 days after resolution. Some moderation audit records remain to document actions taken.</p>
       <p>Deletion from the active service does not immediately erase backup copies. Backups expire through their retention cycle. Information needed for legal obligations, security investigations or preservation of an earlier account may require separate review. Contact us if you need help with such a record.</p>
     </> },
+    { title: "Our Discord server", content: <>
+      <p>In the S.V.E.R Discord server, our bot keeps these under your Discord user ID, whether or not you have a S.V.E.R account:</p>
+      <ul>
+        <li><strong>Activity:</strong> when you joined, your XP, rank, faction, points, quests and achievements, and totals such as messages sent and minutes in voice. While you&apos;re in a voice channel, which one.</li>
+        <li><strong>What you give it:</strong> your birthday and time zone, streamer profile, linked channels, schedule, World of Warcraft character and runs, reminders and mentoring, and your part in events, polls, giveaways and collabs.</li>
+        <li><strong>Messages:</strong> a copy of each message for 1 day, or for 30 days if it&apos;s deleted, so staff can act on abuse. If you edit or delete it, or the bot removes it, its text also goes in the staff log below. Signs of spam or abuse, and which messages were support questions, are kept 30 days.</li>
+        <li><strong>Tickets:</strong> the messages for 30 days after the ticket closes. A record of the ticket and a transcript in a private staff channel stay after that.</li>
+        <li><strong>Moderation records:</strong> warnings, mutes, kicks, bans, open restrictions and staff notes, with no set end date.</li>
+        <li><strong>Staff log:</strong> a private channel only staff can see. With your user ID, the bot posts the text of messages you edit or delete and of posts it removes, when you join or leave, when a ticket opens or closes, and moderation actions and alerts. These posts have no set end date.</li>
+      </ul>
+      <p>In other streamers&apos; servers that use our bot, it keeps which roles it gave you. If you add it to a server, it keeps that you did. A World of Warcraft run you submit also goes to Chromely&apos;s leaderboard, without your Discord ID. Deleting your account here doesn&apos;t remove it there.</p>
+      <p>If your Discord account is linked when your S.V.E.R account is erased, we delete what the bot keeps about you, including your tickets and their transcripts. It can&apos;t be brought back: if you return, you start at zero XP. These stay:</p>
+      <ul>
+        <li>Moderation records and the staff log, with the message text copied there.</li>
+        <li>Events, polls and giveaways you started, for the people in them, without your ID.</li>
+        <li>What you did as staff, and that you added the bot to a server another channel uses.</li>
+      </ul>
+      <p>Other posts in the server&apos;s channels stay on Discord, including the bot&apos;s posts that name you, such as welcomes, rank-ups, achievements and birthdays. You can delete your own; the staff log keeps the text of one you delete.</p>
+      <p>Not linked, or no S.V.E.R account? Email <a href="mailto:privacy@sver.tv">privacy@sver.tv</a> with your Discord user ID and we&apos;ll delete the same things once you&apos;ve shown the account is yours.</p>
+    </> },
     { title: "Your choices and requests", content: <>
       <p>You can update your public information in <Link href="/settings/profile">Profile settings</Link>. In <Link href="/account">Account security</Link>, you can manage connected providers, revoke sessions and request deletion. You must keep at least one usable sign-in method when unlinking a provider.</p>
       <p>For a copy of your personal information, corrections, deletion or other privacy requests, email <a href="mailto:privacy@sver.tv">privacy@sver.tv</a>. You do not need to sign in to contact us. We may ask for information needed to verify ownership before disclosing or changing private data. Your rights and any exceptions depend on the law that applies to you.</p>
