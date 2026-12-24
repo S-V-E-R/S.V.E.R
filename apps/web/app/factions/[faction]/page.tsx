@@ -51,7 +51,7 @@ export default async function Page({ params }: { params: Promise<{ faction: stri
     </section>
     <section id="clips"><h2>{f.name} clips and Beacons</h2><p className="muted">Made by {f.name} channels; each keeps the faction it was made under.</p>{clips.data?.clips.length ? <VideoGrid items={clips.data.clips} /> : <p className="panel">No clips from {f.name} channels yet.</p>}<Link href={`/beacons?faction=${faction}`}>Watch {f.name} Beacons</Link></section>
     <section id="contributions"><h2>Contributions</h2><div className="contribution-columns">{([["This week", data.weekly_leaders], ["This season", data.season_leaders]] as const).map(([label, leaders]) => <div className="panel" key={label}><h3>{label}</h3>{leaders.length ? <ol className="faction-leaders">{leaders.map(l => <li key={l.user.username}><UserChip user={l.user} /><strong>{l.influence.toLocaleString()}<small> influence</small></strong></li>)}</ol> : <p>No contributions yet.</p>}</div>)}</div><p className="muted">Influence belongs to the faction you represented when you earned it.</p></section>
-    <details className="panel" id="standings"><summary>Genre standings · {data.genres.length} genres</summary><GenreBoard genres={data.genres} /><p><Link href="/war-map">View the full war map</Link></p></details>
+    <details className="panel" id="standings"><summary>Genre standings · {data.genres.length} genres</summary><GenreBoard genres={data.genres} onBreak={!!data.season?.finished} /><p><Link href="/war-map">View the full war map</Link></p></details>
     <div id="directory"><MemberDirectory faction={faction} /></div>
     <RecoveryNote war={data} />
     <RivalryNote faction={faction} />

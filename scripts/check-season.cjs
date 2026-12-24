@@ -41,6 +41,7 @@ const { FactionCommunity } = compile("apps/web/components/FactionCommunity.tsx",
 });
 const crest = { Crest: () => null };
 const { TerritoryGrid } = compile("apps/web/components/Territories.tsx", { "next/link": link, "./Crest": crest, "../lib/factions": factions, "../lib/war": war });
+const { TerritoryMap } = compile("apps/web/components/TerritoryMap.tsx", { "../lib/factions": factions, "../lib/lore": compile("apps/web/lib/lore.ts", { "./factions": factions }), "../lib/war": war, "../lib/warmap": compile("apps/web/lib/warmap.ts") });
 const { TurfStrip } = compile("apps/web/components/TurfStrip.tsx", { "next/link": link, "./Crest": crest, "../lib/factions": factions });
 let standing;
 const { Onboarding } = compile("apps/web/app/welcome/Onboarding.tsx", {
@@ -109,7 +110,20 @@ const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote
   const strip = onBreak => show(h(TurfStrip, { genre: genres[0], holder: "glint", viewer: "myria", onBreak }));
   assert.match(await strip(false), /Held by Glint · enemy turf: your watching here counts 1\.5× for Myria/);
   assert.match(await strip(true), /Held by Glint · enemy turf$/);
+
+  // Nor is anything contested in the break, on the tiles, the map or the genre board, even where the holder was outscored.
+  const fought = [{ id: "art", name: "Art", home: "myria", holder: "glint", neighbors: [], position: 0, map: { q: 0, r: 0 }, scores: [{ faction: "myria", influence: 9, score: 100 }, { faction: "glint", influence: 9, score: 97 }, { faction: "aetheron", influence: 0, score: 0 }] }];
+  const map = (genres, onBreak) => show(h(TerritoryMap, { genres, onBreak, selected: "art", onSelect() {}, season: 1 }));
+  const everywhere = async w => {
+    const g = { ...w, genres: fought, history: [] };
+    return [await show(h(TerritoryGrid, { genres: [{ id: "art", name: "Art", home: null, live: 0, categories: [{ id: "ink", name: "Ink", live: 0 }] }], war: g, viewerFaction: "myria", href: () => "/browse" })), await show(h(WarMap, { initial: g })), await map(fought, w.season.finished)];
+  };
+  for (const text of await everywhere(last)) assert.match(text, /Contested/, "the last battle is still fought over");
+  for (const text of await everywhere(over(["glint"]))) assert.doesNotMatch(text, /Contested/i);
+  assert.equal(document.querySelectorAll(".hatch, .hatched, .contested").length, 0, "no hatching or map key either");
+  assert.doesNotMatch(await map(fought, true), /3% lead/, "Myria's lead isn't printed on ground Glint holds");
+  assert.match(await map([{ ...fought[0], holder: "myria" }], true), /3% lead/);
   await act(async () => root.unmount());
-  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open, the switching page and turf in the break.");
+  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open, the switching page, and turf and contested ground in the break.");
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });

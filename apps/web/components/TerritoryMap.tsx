@@ -11,7 +11,7 @@ const nameLines = (name: string) => name.includes(" & ") ? name.split(" & ") : n
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 /** The RISK-style war map: hex-tiled territories, hover to lift and read standings, select to zoom in. */
-export function TerritoryMap({ genres, selected, onSelect, season, rules }: { genres: Genre[]; selected: string | null; onSelect: (id: string | null) => void; season?: number | null; rules?: React.ReactNode }) {
+export function TerritoryMap({ genres, selected, onSelect, season, onBreak, rules }: { genres: Genre[]; selected: string | null; onSelect: (id: string | null) => void; season?: number | null; onBreak: boolean; rules?: React.ReactNode }) {
   const layoutKey = genres.map(g => `${g.id}:${g.home}:${g.map?.q},${g.map?.r}`).join("|");
   // Geometry depends only on the layout, not on live scores, so the 30-second refresh never redraws tiles.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -47,7 +47,7 @@ export function TerritoryMap({ genres, selected, onSelect, season, rules }: { ge
   const lifted = dragging ? undefined : geo.territories.find(t => t.genre.id === hover);
   const shown = byId.get(hover ?? selected ?? "");
   const label = (t: Territory) => {
-    const g = byId.get(t.genre.id) ?? t.genre, c = contest(g), words = nameLines(g.name), capital = g.capital && g.home ? g.home : null, top = capital ? 16 : -((words.length - 1) * 11) / 2 - 2;
+    const g = byId.get(t.genre.id) ?? t.genre, c = contest(g, onBreak), words = nameLines(g.name), capital = g.capital && g.home ? g.home : null, top = capital ? 16 : -((words.length - 1) * 11) / 2 - 2;
     return <g className="territory-label" transform={`translate(${t.x.toFixed(1)} ${t.y.toFixed(1)})`}>
       {capital && <g className="capital" data-theme={capital}>
         {capital === "myria" && <g className="crater"><circle cy={-22} r={19} /><circle cy={-22} r={25} /></g>}
@@ -55,7 +55,8 @@ export function TerritoryMap({ genres, selected, onSelect, season, rules }: { ge
         <text textAnchor="middle" y={2} className="capital-name">{homelands[capital].city}</text>
       </g>}
       <text textAnchor="middle" y={top}>{words.map((w, n) => <tspan key={n} x="0" dy={n ? 11 : 0}>{w}</tspan>)}</text>
-      <text textAnchor="middle" y={top + words.length * 11 + 1} className="territory-detail">{c.contested ? "Contested" : c.top?.score ? `${c.lead.toFixed(0)}% lead` : ""}</text>
+      {/* Only the holder's own lead: in the break, an outscored holder no longer reads "Contested". */}
+      <text textAnchor="middle" y={top + words.length * 11 + 1} className="territory-detail">{c.contested ? "Contested" : c.top?.score && c.top.faction === g.holder ? `${c.lead.toFixed(0)}% lead` : ""}</text>
     </g>;
   };
   // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- catches Escape bubbling up from the map's controls; the div itself is never focused
@@ -71,7 +72,7 @@ export function TerritoryMap({ genres, selected, onSelect, season, rules }: { ge
         <path d={geo.sea} className="war-sea" /><path d={geo.shallows} className="war-shallows" />
         {geo.moon && <g className="pale-moon" transform={`translate(${geo.moon.x.toFixed(1)} ${geo.moon.y.toFixed(1)})`} aria-hidden="true"><circle r="19" className="moon-halo" /><path d="M0 -15A15 15 0 1 0 0 15A11 15 0 1 1 0 -15Z" /><text y="30" textAnchor="middle">The Pale Moon</text></g>}
         {geo.territories.map(t => {
-          const g = byId.get(t.genre.id) ?? t.genre, c = contest(g);
+          const g = byId.get(t.genre.id) ?? t.genre, c = contest(g, onBreak);
           return <g key={g.id} data-theme={g.holder ?? "neutral"} className={`territory${c.contested ? " contested" : ""}${selected === g.id ? " selected" : ""}`} role="button" tabIndex={0}
             aria-label={`${g.name}${g.capital && g.home ? `, ${factionInfo(g.home).name} capital` : ""}, held by ${g.holder ? factionInfo(g.holder).name : "nobody"}${c.contested ? ", contested" : ""}`} aria-pressed={selected === g.id}
             onPointerEnter={() => { if (!drag.current?.moved) setHover(g.id); }} onFocus={() => setHover(g.id)} onBlur={() => setHover(null)} onClick={() => pick(g.id)}
@@ -81,7 +82,7 @@ export function TerritoryMap({ genres, selected, onSelect, season, rules }: { ge
           </g>;
         })}
         <path d={geo.borders} className="war-border" /><path d={geo.frontiers} className="war-frontier" /><path d={geo.coast} className="war-coast" />
-        {geo.territories.map(t => { const g = byId.get(t.genre.id) ?? t.genre; return (contest(g).contested || selected === g.id) && <path key={g.id} d={t.outline} className={selected === g.id ? "war-outline selected" : "war-outline contested"} />; })}
+        {geo.territories.map(t => { const g = byId.get(t.genre.id) ?? t.genre; return (contest(g, onBreak).contested || selected === g.id) && <path key={g.id} d={t.outline} className={selected === g.id ? "war-outline selected" : "war-outline contested"} />; })}
         <g className="territory-labels" aria-hidden="true">{geo.territories.map(t => <g key={t.genre.id}>{t.genre.id !== lifted?.genre.id && label(t)}</g>)}</g>
         {geo.regions.map(r => <text key={r.home} data-theme={r.home} className="war-region" x={r.x} y={r.y} textAnchor="middle" aria-hidden="true">{factionInfo(r.home).name}</text>)}
         {lifted && <g className="territory-lift" data-theme={(byId.get(lifted.genre.id) ?? lifted.genre).holder ?? "neutral"} aria-hidden="true" key={lifted.genre.id}>
@@ -95,13 +96,13 @@ export function TerritoryMap({ genres, selected, onSelect, season, rules }: { ge
       <g className="war-compass" transform={`translate(${geo.width - 34} ${geo.height - 36})`} aria-hidden="true"><circle r="20" /><path d="M0 -17L4 0L0 17L-4 0Z M-17 0L0 -3L17 0L0 3Z" /><text y="-23" textAnchor="middle">N</text></g>
     </svg>
     <div className="war-controls"><button type="button" className="quiet" onClick={() => zoom(1.4)} aria-label="Zoom in">+</button><button type="button" className="quiet" onClick={() => zoom(1 / 1.4)} aria-label="Zoom out" disabled={camera.s <= 1}>−</button><button type="button" className="quiet" onClick={() => { onSelect(null); setCamera(FULL); }} disabled={camera.s <= 1 && !selected}>Full map</button></div>
-    <ul className="war-legend" aria-label="Map key">{(["myria", "aetheron", "glint"] as const).map(f => <li key={f} data-theme={f}><span className="swatch" />{factionInfo(f).name}</li>)}<li data-theme="neutral"><span className="swatch" />Unclaimed</li><li><span className="swatch hatched" />Contested</li><li><span className="swatch capital-key" />Capital</li><li><span className="swatch static-key" />The Static</li></ul></div>
-    <aside className="war-plate" data-theme={shown?.holder ?? "neutral"}>{shown ? <TerritoryPlate genre={shown} /> : <AccordPlate rules={rules} />}</aside>
+    <ul className="war-legend" aria-label="Map key">{(["myria", "aetheron", "glint"] as const).map(f => <li key={f} data-theme={f}><span className="swatch" />{factionInfo(f).name}</li>)}<li data-theme="neutral"><span className="swatch" />Unclaimed</li>{!onBreak && <li><span className="swatch hatched" />Contested</li>}<li><span className="swatch capital-key" />Capital</li><li><span className="swatch static-key" />The Static</li></ul></div>
+    <aside className="war-plate" data-theme={shown?.holder ?? "neutral"}>{shown ? <TerritoryPlate genre={shown} onBreak={onBreak} /> : <AccordPlate rules={rules} />}</aside>
   </div>;
 }
 
-function TerritoryPlate({ genre: g }: { genre: Genre }) {
-  const c = contest(g), max = Math.max(1, ...g.scores.map(s => s.score)), founder = founders[g.id];
+function TerritoryPlate({ genre: g, onBreak }: { genre: Genre; onBreak: boolean }) {
+  const c = contest(g, onBreak), max = Math.max(1, ...g.scores.map(s => s.score)), founder = founders[g.id];
   return <>
     <p className="eyebrow">{g.capital && g.home ? `${homelands[g.home].city} · capital of ${factionInfo(g.home).name}` : g.home ? `${factionInfo(g.home).name} home turf` : "Open ground"}</p>
     <h3>{g.name}</h3>
