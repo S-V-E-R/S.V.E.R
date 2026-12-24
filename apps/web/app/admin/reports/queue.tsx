@@ -18,6 +18,7 @@ export function StrikeFields() {
   return <fieldset className="editor"><legend>Strike</legend>
     <label className="field narrow"><span>Reason</span><select name="strike_reason" defaultValue="">{[<option key="" value="">No strike</option>, ...reasons.map(([v, l]) => <option key={v} value={v}>{l}</option>)]}</select></label>
     <label className="field narrow"><span>Severity</span><select name="strike_severity" defaultValue="STANDARD"><option value="STANDARD">Standard (counts 90 days)</option><option value="SEVERE">Severe (level 3, counts 365 days)</option></select></label>
+    <p className="muted">A severe strike, or a third active one, restricts the account with no end date. That also ends every card subscription to and from it and emails each subscriber. Lifting it doesn&apos;t bring those back.</p>
     <label className="field"><span>Message to the user (optional)</span><textarea name="strike_message" maxLength={500} rows={2} /></label>
   </fieldset>;
 }

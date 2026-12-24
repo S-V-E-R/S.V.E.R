@@ -50,6 +50,67 @@ pub(crate) async fn restricted(db: &mut PgConnection, user: &str) -> Res<bool> {
     .fetch_one(db)
     .await?)
 }
+/// Whether a restriction with no end date is running (a ban for good, or a restriction until
+/// further review): no card subscription renews from or to the account while it does.
+pub(crate) async fn restricted_for_good(db: &mut PgConnection, user: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM profiles WHERE user_id=$1 AND restricted_until>=$2)",
+    )
+    .bind(user)
+    .bind(crate::safety::indefinite())
+    .fetch_one(db)
+    .await?)
+}
+/// Refuses a renewal that `stop_restricted` (subs.rs, supporters.rs) would stop straight away.
+pub(crate) async fn ensure_can_renew(db: &mut PgConnection, user: &str) -> Res<()> {
+    if restricted_for_good(db, user).await? {
+        return Err(Fail::denied(
+            "A card subscription can't renew while your account is restricted. See Settings, Account standing.",
+        ));
+    }
+    Ok(())
+}
+/// Why a restricted member's own subscriptions stop, without saying what the restriction is for.
+pub(crate) fn standing_reason(app: &App) -> String {
+    format!(
+        "This follows a change to your account standing: see {}/settings/standing.",
+        app.config.origin
+    )
+}
+/// The one email about a card subscription that `stop_restricted` stopped. Nothing queues it again,
+/// so it is mail that a ban or a password change doesn't clear and that is retried for a week.
+pub(crate) async fn stopped_notice(
+    app: &App,
+    tx: &mut PgConnection,
+    user: &str,
+    what: &str,
+    why: &str,
+    paid_through: chrono::DateTime<chrono::Utc>,
+) -> Res<()> {
+    let last = if paid_through > chrono::Utc::now() {
+        format!(
+            "Your benefits last until {}.",
+            paid_through.format("%B %-d, %Y")
+        )
+    } else {
+        "The month you paid for has ended.".to_owned()
+    };
+    let subject = format!("{what} won't renew");
+    let body = format!(
+        "{subject}. {why}\n\nYou won't be charged again. {last}\n\nYour subscriptions are listed at {}/wallet.",
+        app.config.origin
+    );
+    let email: Option<String> = sqlx::query_scalar(
+        "SELECT email FROM users WHERE id=$1 AND email_verified AND deleted_at IS NULL",
+    )
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(email) = email {
+        crate::jobs::queue_address(app, tx, Some(user), &email, &subject, &body).await?;
+    }
+    Ok(())
+}
 /// Who can earn: verified, authenticator 2FA, Stripe onboarding (with the tax form) finished, and
 /// not restricted.
 pub async fn can_earn(db: &mut PgConnection, owner: &str) -> Res<bool> {

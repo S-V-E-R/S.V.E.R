@@ -5,7 +5,13 @@ export type SupporterPlan = {
   tier: SupporterTier; pending_tier: SupporterTier | null; paid_through: string; auto_renew: boolean;
   card: boolean; months: number; since: string; next_cents: number;
 };
-export type SupporterMine = { plan: SupporterPlan | null; founder: { number: number; hidden: boolean } | null };
+export type SupporterMine = {
+  plan: SupporterPlan | null; founder: { number: number; hidden: boolean } | null;
+  /** Past its paid month while Stripe still retries the card. */
+  lapsed: { tier: SupporterTier; paid_through: string } | null;
+  /** Restricted with no end date: nothing can be set to renew. */
+  renewal_blocked: boolean;
+};
 export type SupportersData = {
   available: boolean; sales_open: boolean; signed_in: boolean;
   tiers: { tier: SupporterTier; cents: number; terms: string }[];
