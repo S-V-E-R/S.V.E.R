@@ -40,8 +40,12 @@ fn fake(calls: Calls) -> Router {
         .route(
             "/channels/{id}/messages",
             post(move |Path(id): Path<String>, body: String| async move {
+                // A channel the bot may not post in.
+                if id == "403" {
+                    return (StatusCode::FORBIDDEN, Json(json!({"code": 50013})));
+                }
                 h(format!("SEND {id} {body}"));
-                Json(json!({"id": "m2"}))
+                (StatusCode::OK, Json(json!({"id": "m2"})))
             }),
         )
         .route(
@@ -1162,12 +1166,13 @@ async fn factions(e: &Env) {
     factions::season_result(&e.app).await.unwrap();
     assert!(!has(&taken(), "is over"));
     e.sql("UPDATE faction_seasons SET finished_at=now(),winners='{myria,glint}',next_starts_at='2100-01-12T03:13:57Z'").await;
-    // A post Discord refuses is reported and tried again: this channel doesn't exist.
+    // A post Discord refuses is reported and tried again: the bot can't post in this channel.
     let settings: Value = sqlx::query_scalar("SELECT settings FROM discord_home")
         .fetch_one(&e.app.db)
         .await
         .unwrap();
-    e.sql(r#"UPDATE discord_home SET settings=settings||'{"factions_channel":"404","announcements":"404"}'"#).await;
+    e.sql(r#"UPDATE discord_home SET settings=settings||'{"factions_channel":"403"}'"#)
+        .await;
     assert!(factions::season_result(&e.app).await.is_err());
     sqlx::query("UPDATE discord_home SET settings=$1")
         .bind(settings)
