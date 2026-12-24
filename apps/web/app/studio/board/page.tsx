@@ -83,7 +83,7 @@ export default function StudioBoard() {
     edit({ screens: board.screens.map((s, i) => (i === screen ? { ...s, ...change } : s)) }, key);
   }
   async function act(method: string, path: string, body?: unknown, done?: string, keepDraft = false) {
-    setBusy(true); setState({});
+    setBusy(true); setState({}); setStarterState({});
     const r = await send<Mine>(method, path, body);
     setBusy(false);
     if (!r.ok) { setState({ error: r.error }); return null; }
@@ -124,12 +124,12 @@ export default function StudioBoard() {
   const starter = mine.templates[0].board;
   async function switchOn() {
     if (board.screens.some(s => s.controls.length) && !window.confirm("The starter board replaces the draft you're building. Switch it on?")) return;
-    setBusy(true); setStarterState({});
+    setBusy(true); setState({}); setStarterState({});
     let r = await send<Mine>("PUT", "/api/me/board/draft", { board: starter });
-    if (r.ok) { accept(r.data, "settle"); setScreen(0); r = await send<Mine>("POST", "/api/me/board/publish"); }
+    if (r.ok) { accept(r.data, "push"); setScreen(0); r = await send<Mine>("POST", "/api/me/board/publish"); }
     setBusy(false);
     if (r.ok) accept(r.data, "settle");
-    setStarterState(r.ok ? { saved: "Your board is on your channel." } : { error: r.error });
+    setStarterState(!r.ok ? { error: r.error } : { saved: r.data.disabled ? "Your board is on your channel, and paused. Resume it under Test and publish." : "Your board is on your channel." });
   }
   const required = mine.checklist.filter(c => c.required && !c.ok);
   const live = `/api/channels/${encodeURIComponent(mine.username)}/board`;
@@ -199,7 +199,7 @@ export default function StudioBoard() {
         <ul className="list">{mine.checklist.map(c => <li key={c.label}><StatusMark ok={c.ok} optional={!c.required} />{c.label}</li>)}</ul>
         <div className="row wrap">
           <button type="button" disabled={busy || dirty || required.length > 0} title={dirty ? "Save the draft first" : undefined} onClick={() => act("POST", "/api/me/board/publish", undefined, "Published.")}>Publish</button>
-          {mine.published && <button type="button" className="quiet" disabled={busy} onClick={async () => { const r = await send("PUT", `${live}/disabled`, { disabled: !mine.disabled }); if (r.ok) await load(); else setState({ error: r.error }); }}>{mine.disabled ? "Resume the board" : "Pause all effects (panic)"}</button>}
+          {(mine.published || mine.disabled) && <button type="button" className="quiet" disabled={busy} onClick={async () => { const r = await send("PUT", `${live}/disabled`, { disabled: !mine.disabled }); if (r.ok) setMine({ ...mine, disabled: !mine.disabled }); else setState({ error: r.error }); }}>{!mine.disabled ? "Pause all effects (panic)" : mine.published ? "Resume the board" : "Resume effects"}</button>}
           {mine.published && !mine.set_by && <button type="button" className="quiet" disabled={busy} onClick={() => { if (window.confirm("Take the board off your channel? Your draft stays here.")) void act("DELETE", "/api/me/board/publish", undefined, "Your board is off your channel.", dirty); }}>Take it down</button>}
         </div>
         <Status state={state} />

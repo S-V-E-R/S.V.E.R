@@ -59,13 +59,14 @@ export function Board({ username, published }: { username: string; published: bo
   const path = `/api/channels/${encodeURIComponent(username)}/board`;
   const heading = useId();
   const layout = useContext(WatchViewContext);
-  const [shown, setShown] = useStored("sver:board", "open");
+  const [shown, setShown] = useStored("sver:board", "open", "");
   const open = shown !== "hidden";
   const [calmed, setCalmed] = useStored(REDUCE_KEY, "0");
   const [view, setView] = useState<View | null>(null);
   const [screen, setScreen] = useState(0);
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
+  const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   // The control pressed last, counted so the same one can ripple again.
@@ -78,10 +79,11 @@ export function Board({ username, published }: { username: string; published: bo
   const unsure = useRef(new Map<string, string>());
   const load = useCallback(async () => {
     const r = await send<View>("GET", path);
-    if (r.ok) setView(r.data); else setNote(r.error);
+    if (r.ok) { setView(r.data); setFailed(""); } else setFailed(r.error);
   }, [path]);
   const has = view ? !!view.board : published;
-  const active = open && has;
+  // Nothing loads until the browser says whether this viewer keeps the board hidden.
+  const active = open && shown !== "" && has;
   // The panel stays open for whole streams, so it re-reads what no event announces: the balance
   // earned by watching, and the stream starting or ending.
   useLoad(useCallback(async () => { if (active) await load(); }, [active, load]));
@@ -195,7 +197,7 @@ ${String(extra.text ?? "")}`;
   const marks = (c: Control) => {
     const left = cooling(c);
     return <>
-      {ripple.id === c.id && <span key={ripple.n} className="board-ripple" aria-hidden="true" />}
+      {ripple.id === c.id && <span key={ripple.n} className="board-ripple" aria-hidden="true" onAnimationEnd={() => setRipple(r => ({ ...r, id: "" }))} />}
       {left > 0 && <svg className="board-ring" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" pathLength={1} strokeDasharray="1" strokeDashoffset={1 - Math.min(1, left / (c.cooldown_seconds * 1000))} /></svg>}
     </>;
   };
@@ -207,7 +209,7 @@ ${String(extra.text ?? "")}`;
       {layout?.boardPlace && <button type="button" className="link-button" onClick={layout.moveBoard}>{layout.boardPlace === "side" ? "Move under the player" : "Move above chat"}</button>}
       <button type="button" className="link-button" aria-expanded={open} onClick={() => setShown(open ? "hidden" : "open")}>{open ? "Hide" : "Show"}<span className="sr-only"> the board</span></button>
     </div>
-    {!open ? null : !view || !board ? <p className="loading">{note || "Loading…"}</p> : <>
+    {!open ? null : !view || !board ? <p className="loading">{failed || "Loading…"}</p> : <>
       {view.balance != null && <p className="board-balance"><strong>{view.balance.toLocaleString("en-US")}</strong> Engagement Valor <span className="muted">· earned by watching</span></p>}
       {!canPress && <p className="small-text">{view.disabled ? "The board is paused." : view.starting ? "Starting… the game isn't listening yet." : !view.live ? "The board works while the stream is live." : !view.signed_in ? <><Link href="/login">Sign in</Link> and watch to use the board.</> : "This is your board. Try it in Creator Studio's test mode."}</p>}
       {grouped !== null && current && <p className="small-text">Your group: <strong>{current.name}</strong></p>}

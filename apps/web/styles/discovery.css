@@ -80,19 +80,21 @@
 .channel.watch:fullscreen:has(.hosting .turnstile) .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:calc(100dvh - 172px)}
 .channel.watch:fullscreen .live-player:has(.player-view:not(.shown))>video{cursor:none}
 .channel.watch:fullscreen .watch-stage>.watch-view{padding:4px 8px}
-.channel.watch:fullscreen .hosting-bar{display:none}
+.channel.watch:fullscreen .hosting-bar,.channel.watch:fullscreen>.watch-next{display:none}
 .channel.watch:fullscreen>.watch-side>.chat{position:static;height:100dvh;max-height:none;border-radius:0}
 /* Theater keeps the board only where it sits over chat. */
 .channel.watch:fullscreen>.watch-side>.board-panel{display:none}
-/* The board over chat (components/Board.tsx): they share chat's column, and chat keeps the room its own parts need. */
-.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel){grid-area:chat;position:sticky;top:84px;height:calc(100dvh - 108px);max-height:920px;display:flex;flex-direction:column;gap:12px}
+/* The board over chat (components/Board.tsx): they share chat's column. Chat is never smaller than its own parts, the board keeps a usable height, and a column too short for both scrolls. */
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel){grid-area:chat;position:sticky;top:84px;height:calc(100dvh - 108px);max-height:920px;display:flex;flex-direction:column;gap:12px;overflow-y:auto}
 .channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side>.board-panel{display:block;flex:0 1 auto;min-height:0;overflow-y:auto;margin:0}
-.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel)>.chat{position:relative;top:auto;flex:1 0 468px;min-height:0;height:auto;max-height:none}
-.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel) .chat-messages{min-height:96px}
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel)>.chat{position:relative;top:auto;flex:1 0 468px;height:auto;max-height:none}
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel) .chat-messages{flex:1 1 0px;min-height:96px}
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side>.board-panel:has(.board-grid){min-height:160px}
 .channel.watch[data-board=side]:fullscreen:not([data-chat=hidden])>.watch-side:has(>.board-panel){position:static;height:100dvh;max-height:none;gap:0}
 }
-/* Short windows: the week's most loyal fold away so the board keeps a usable height. */
-@media(min-width:960px) and (max-height:840px){.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel)>.chat{flex-basis:356px}.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel) .effort-leaders{display:none}.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel) .chat-messages{min-height:80px}}
+/* Laptop-height windows: the week's most loyal fold away while the board is open, so it keeps a usable height. */
+@media(min-width:960px) and (max-height:960px){.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel .board-grid) .effort-leaders{display:none}}
+@media(min-width:960px) and (max-height:840px){.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel)>.chat{flex-basis:356px}.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel) .chat-messages{min-height:80px}}
 @media(min-width:960px) and (hover:none){.channel.watch:not(:fullscreen) .watch-stage>.watch-view{display:flex}}
 .watch-side>.board-panel{grid-area:board;min-width:0;margin-bottom:0}
 .watch-interact{grid-area:interact;min-width:0;display:flex;flex-direction:column;gap:16px}

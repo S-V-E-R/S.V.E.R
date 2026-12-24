@@ -437,6 +437,14 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
     else if (loaded.current && newest > newestSeen.current) setBehind(true);
     if (loaded.current) setLive(true);
   }, [messages]);
+  // The list changes height as the board above it grows or chat is shown again: stay at the newest.
+  useEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const resized = new ResizeObserver(() => { if (follow.current) el.scrollTop = el.scrollHeight; });
+    resized.observe(el);
+    return () => resized.disconnect();
+  }, []);
   // Back at the bottom: drop the extra scrollback again.
   const atBottom = () => { follow.current = true; setBehind(false); newestSeen.current = messages.at(-1)?.seq ?? 0; setMessages(m => m.length > 100 ? m.slice(-100) : m); };
   const toNewest = () => { const el = list.current; if (el) el.scrollTop = el.scrollHeight; atBottom(); };

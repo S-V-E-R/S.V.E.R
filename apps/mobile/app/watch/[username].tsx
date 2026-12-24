@@ -53,6 +53,10 @@ export default function WatchScreen() {
   const [dots, setDots] = useState({ play: false, board: false, chat: false });
   // What the board panel last said; until it has loaded, the channel header answers.
   const [board, setBoard] = useState<boolean | null>(null);
+  // The channel had no board at some point: from then on only a tap opens one, so a board that arrives
+  // or comes back never pulls anyone out of chat (as on the website, WatchLayout.tsx).
+  const [lost, setLost] = useState(false);
+  const onHas = useCallback((has: boolean) => { setBoard(has); if (!has) setLost(true); }, []);
   const [panel, setPanel] = useState(panelWasOpen);
   const [keyboard, setKeyboard] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -119,9 +123,9 @@ export default function WatchScreen() {
   const hasPlay = !!(channel?.plays || crowd);
   const hasBoard = board ?? !!channel?.board;
   // Plays opens first, then the board the channel had when Watch opened; once the viewer picks, it never flips on its own.
-  const opens: Pane = channel?.plays ? "play" : channel?.board && hasBoard ? "board" : "chat";
-  const tab: Pane = (picked === "play" && !hasPlay) || (picked === "board" && !hasBoard) ? opens : picked ?? opens;
-  const choose = (pane: Pane) => { setPicked(pane); setDots(d => ({ ...d, [pane]: false })); };
+  const opens: Pane = channel?.plays ? "play" : channel?.board && hasBoard && !lost ? "board" : "chat";
+  const tab: Pane = (picked === "play" && !hasPlay) || (picked === "board" && (!hasBoard || lost)) ? opens : picked ?? opens;
+  const choose = (pane: Pane) => { if (pane === "board") setLost(false); setPicked(pane); setDots(d => ({ ...d, [pane]: false })); };
   const onUnread = useCallback(() => setDots(d => (d.chat ? d : { ...d, chat: true })), []);
   useEffect(() => {
     const sub = DeviceEventEmitter.addListener(BOARD_EVENT, (detail: { channel: string; event: { type: string } }) => {
@@ -283,7 +287,7 @@ export default function WatchScreen() {
             </View>
             <View style={[styles.fill, (landscape || tab !== "board") && styles.hidden]}>
               <ScrollView contentContainerStyle={[styles.play, { paddingBottom: insets.bottom + space.m }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-                <Board username={username} onHas={setBoard} />
+                <Board username={username} onHas={onHas} />
               </ScrollView>
             </View>
             <View style={[styles.fill, !landscape && tab !== "chat" && styles.hidden]}>

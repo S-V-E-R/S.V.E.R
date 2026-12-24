@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, DeviceEventEmitter, Pressable, StyleSheet, Text, View } from "react-native";
-import { router } from "expo-router";
+import { router, useFocusEffect } from "expo-router";
 import Svg, { Circle } from "react-native-svg";
 import { send } from "./api";
 import { useAuth } from "./auth";
@@ -65,6 +65,7 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
   const [screen, setScreen] = useState(0);
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
+  const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const lastMove = useRef(0);
@@ -72,11 +73,17 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
   const held = useRef(new Map<string, string>());
   const load = useCallback(async () => {
     const r = await send<BoardView>("GET", path);
-    if (r.ok) setView(r.data); else setNote(r.error);
+    if (r.ok) { setView(r.data); setFailed(""); } else setFailed(r.error);
   }, [path]);
   const has = view ? !!view.board : null;
   // Re-read what no event announces: the balance earned by watching, and the stream starting or ending.
-  useLoad(load, has ? 60000 : undefined);
+  // Apart from the first load, so learning there is a board doesn't load it twice.
+  useLoad(load);
+  useFocusEffect(useCallback(() => {
+    if (has === false) return;
+    const timer = setInterval(() => { void load(); }, 60000);
+    return () => clearInterval(timer);
+  }, [has, load]));
   useEffect(() => { if (has !== null) onHas(has); }, [has, onHas]);
   useEffect(() => {
     const tick = setInterval(() => setNow(Date.now()), 1000);
@@ -124,7 +131,8 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
   }
 
   const board = view?.board;
-  if (!view || !board) return null;
+  if (!view) return failed ? <Notice onRetry={() => { void load(); }}>{failed}</Notice> : <Text style={type.small}>Loading…</Text>;
+  if (!board) return null;
   // A game may put the viewer in a group that sees one screen.
   const grouped = view.screen ?? null;
   const current = board.screens[Math.min(grouped ?? screen, board.screens.length - 1)];

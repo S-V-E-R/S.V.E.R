@@ -40,6 +40,9 @@ class Socket {
   emit(value) { this.onmessage({ data: JSON.stringify(value) }); }
 }
 global.WebSocket = Socket;
+// jsdom lays nothing out: the test says when the list's height changed.
+let resized;
+global.ResizeObserver = class { constructor(fn) { resized = fn; } observe() {} disconnect() {} };
 window.prompt = () => "Synthetic reason";
 const message = (id, body, extra = {}) => ({ id, seq: Number(id), author: { username: "Writer", display_name: "Writer" }, body, created_at: "2026-10-04T12:00:00Z", role: null, mentions: [], reply: null, ...extra });
 const first = message("1", "<img src=x onerror=alert(1)> @Viewer @Unknown hi@Viewer @@Viewer", { role: "owner", mentions: ["Viewer"] });
@@ -87,6 +90,16 @@ async function draft(value) {
 (async () => {
   try {
     await act(async () => root.render(React.createElement(Chat, { username: "Streamer", account: "Viewer" })));
+    const list = document.querySelector(".chat-messages");
+    Object.defineProperties(list, { scrollHeight: { value: 900 }, clientHeight: { value: 200 } });
+    list.scrollTop = 0; resized();
+    assert.equal(list.scrollTop, 900, "A list that changes height stays at the newest message");
+    list.scrollTop = 100;
+    await act(async () => list.dispatchEvent(new window.Event("scroll", { bubbles: true })));
+    resized();
+    assert.equal(list.scrollTop, 100, "unless the reader scrolled up");
+    list.scrollTop = 900;
+    await act(async () => list.dispatchEvent(new window.Event("scroll", { bubbles: true })));
     const socket = sockets.at(-1);
     await act(async () => { socket.onopen(); socket.emit({ type: "snapshot", ...snapshot }); });
     assert.equal(document.querySelector("img"), null, "Message and quote markup stays text");

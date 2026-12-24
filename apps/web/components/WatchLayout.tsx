@@ -42,7 +42,7 @@ const NATIVE_BAR = 72;
 
 type View = {
   canTheater: boolean; theater: boolean; hidden: boolean; toggleTheater: () => void; toggleChat: () => void;
-  /** Where the board sits on wide screens; null where there is no choice (a phone, or chat hidden). */
+  /** Where the board sits on wide screens; null where there is no choice (a phone, theater, or chat hidden). */
   boardPlace: "side" | "under" | null; moveBoard: () => void;
   /** The board panel says whether the channel has a board now: one can be published or taken down mid-stream. */
   setHasBoard: (has: boolean) => void;
@@ -61,10 +61,15 @@ export const WatchViewContext = createContext<View | null>(null);
  * `plays` and `board`: what the channel has, so that opens first.
  */
 export function WatchLayout({ plays, board, children }: { plays: boolean; board: boolean; children: React.ReactNode }) {
-  const [hasBoard, setHasBoard] = useState(board);
+  const [hasBoard, setHas] = useState(board);
+  // The page had no board, now or earlier: from then on only a tap opens one, so a board that arrives
+  // or comes back never pulls anyone out of chat.
+  const [lost, setLost] = useState(!board);
+  const setHasBoard = useCallback((has: boolean) => { setHas(has); if (!has) setLost(true); }, []);
+  const [boardShown] = useStored("sver:board", "open");
   const picked = useSyncExternalStore(subscribe, saved, () => null);
-  // The default follows how the page loaded, so a board published mid-stream never pulls anyone out of chat.
-  const pane = (picked === "board" && !hasBoard ? null : picked) ?? (plays ? "play" : board && hasBoard ? "board" : "chat");
+  // A board the viewer keeps hidden doesn't open first.
+  const pane = (picked === "board" && lost ? null : picked) ?? (plays ? "play" : !lost && boardShown !== "hidden" ? "board" : "chat");
   const [place, setPlace] = useStored("sver:board-place", "side");
   const hidden = useSyncExternalStore(subscribe, chatHidden, () => false);
   const root = useRef<HTMLDivElement>(null);
@@ -77,24 +82,25 @@ export function WatchLayout({ plays, board, children }: { plays: boolean; board:
     else void root.current?.requestFullscreen().catch(() => {});
   }, []);
   const toggleChat = useCallback(() => { const was = chatHidden(); setChatHidden(!was); if (was) toNewest(); }, []);
-  const boardPlace = !wide || hidden ? null : place === "under" ? "under" : "side";
+  const boardPlace = !wide || hidden || theater ? null : place === "under" ? "under" : "side";
   const view = useMemo(() => ({ canTheater: fullscreen && wide, theater, hidden, toggleTheater, toggleChat, boardPlace, moveBoard: () => setPlace(boardPlace === "side" ? "under" : "side"), setHasBoard }) satisfies View,
     // setPlace only writes to the module's store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [fullscreen, wide, theater, hidden, toggleTheater, toggleChat, boardPlace]);
+    [fullscreen, wide, theater, hidden, toggleTheater, toggleChat, boardPlace, setHasBoard]);
   // A window or tablet going narrow leaves theater.
   useEffect(() => { if (theater && !wide) void document.exitFullscreen(); }, [theater, wide]);
   const [unread, setUnread] = useState(false);
+  // Chat can also open by itself, when a board is taken down.
+  if (unread && pane === "chat") setUnread(false);
   useEffect(() => {
     const onMessage = () => { if (pane !== "chat") setUnread(true); };
     window.addEventListener("sver:chat-message", onMessage);
     return () => window.removeEventListener("sver:chat-message", onMessage);
   }, [pane]);
   function show(next: Pane) {
+    if (next === "board") setLost(false);
     choose(next);
-    if (next !== "chat") return;
-    setUnread(false);
-    toNewest();
+    if (next === "chat") toNewest();
   }
   return <WatchViewContext.Provider value={view}><div ref={root} className="channel watch" data-pane={pane} data-chat={hidden ? "hidden" : undefined} data-board={place === "under" ? "under" : "side"}>
     <div className="watch-switch" role="group" aria-label="Show">

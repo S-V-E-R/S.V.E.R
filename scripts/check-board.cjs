@@ -30,10 +30,11 @@ const fire = ms => act(async () => { for (const t of [...timers.values()]) if (t
 
 const control = (id, over = {}) => ({ id, kind: "button", label: id, cost: 0, cooldown_seconds: 0, per_stream_limit: null, audience: "everyone", effect: "none", target: null, width: 1, ...over });
 const board = { screens: [{ name: "Board", controls: [control("Hearts", { cooldown_seconds: 30 }), control("Boom", { cost: 50 })] }] };
-let view, loads = 0;
+let view, loads = 0, offline = false;
 const fresh = () => ({ board, version: 1, disabled: false, live: true, overlay: false, goals: {}, used: {}, last_press: {}, balance: 20, signed_in: true, can_run: false, blocks: null });
 const presses = [];
 const send = async (method, url, body) => {
+  if (method === "GET" && offline) return { ok: false, status: 0, error: "The service could not be reached. Please try again." };
   if (method === "GET") { loads++; return { ok: true, status: 200, data: structuredClone(view) }; }
   presses.push(body);
   return { ok: true, status: 200, data: { balance: view.balance } };
@@ -63,6 +64,10 @@ let root;
 async function watch({ published = true, plays = false } = {}) {
   if (root) await act(async () => root.unmount());
   root = createRoot(document.getElementById("root"));
+  await draw({ published, plays });
+}
+/** Draws the page, or draws it again with new server data (as following the channel does). */
+async function draw({ published = true, plays = false } = {}) {
   await act(async () => root.render(h(WatchLayout, { plays, board: published }, h(Board, { username: "Streamer", published }))));
 }
 const button = text => [...document.querySelectorAll("button")].find(b => b.textContent.startsWith(text));
@@ -86,6 +91,13 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   await fire(60000);
   assert.ok(!button("Boom").disabled, "the balance refreshes while the panel is open");
   assert.match(panel().textContent, /60 Engagement Valor/);
+
+  // A refresh that fails says nothing over a working board, and the next one carries on.
+  offline = true;
+  await fire(60000);
+  assert.ok(!/could not be reached/.test(panel().textContent));
+  assert.ok(button("Hearts"));
+  offline = false;
 
   // A press ripples, and a cooldown shows as a ring that empties.
   assert.equal(document.querySelector(".board-ring"), null);
@@ -111,6 +123,7 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   await watch();
   assert.equal(frame().board, "under");
   assert.ok(button("Show") && !button("Hearts"), "still hidden on the next stream");
+  assert.equal(frame().pane, "chat", "phones don't open on a hidden board");
   const before = loads;
   await fire(60000);
   assert.equal(loads, before);
@@ -118,6 +131,14 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   assert.ok(button("Hearts"));
   await click("Move above chat");
   assert.equal(frame().board, "side");
+
+  // The first load failing says so, and the next try draws the board.
+  offline = true;
+  await watch();
+  assert.match(panel().textContent, /could not be reached/);
+  offline = false;
+  await fire(60000);
+  assert.ok(button("Hearts") && !/could not be reached/.test(panel().textContent));
 
   // Signed out: the prices, nothing to press, and the way in.
   view = { ...fresh(), signed_in: false, balance: null };
@@ -137,6 +158,8 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   assert.ok(button("Hearts"), "it appears without a reload");
   assert.ok(button("Board"), "with its tab");
   assert.equal(frame().pane, "chat");
+  await draw({ published: true });
+  assert.equal(frame().pane, "chat", "nor when the page's data catches up");
   // Taken down: panel and tab go, and someone on that tab gets chat.
   await click("Board");
   assert.equal(frame().pane, "board");
@@ -145,6 +168,14 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   assert.equal(panel(), null);
   assert.ok(!button("Board"));
   assert.equal(frame().pane, "chat");
+
+  // It comes back: the tab returns, and they stay in chat until they tap it.
+  view = fresh();
+  await event({ type: "board" });
+  assert.ok(button("Board"));
+  assert.equal(frame().pane, "chat");
+  await click("Board");
+  assert.equal(frame().pane, "board");
 
   // Plays opens first; a phone has nowhere to move the board.
   view = fresh();
@@ -159,5 +190,5 @@ const event = detail => act(async () => { window.dispatchEvent(new window.Custom
   assert.equal(frame().pane, "play");
   assert.ok(!button("Move"));
   await act(async () => root.unmount());
-  console.log("PASS board panel: open by default, refresh, ripple and cooldown ring, remembered place and hiding, boards that come and go, phone tabs");
+  console.log("PASS board panel: open by default, refresh, ripple and cooldown ring, failed loads, remembered place and hiding, boards that come and go, phone tabs");
 })().catch(error => { console.error(error); process.exit(1); });

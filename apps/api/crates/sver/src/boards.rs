@@ -1,5 +1,5 @@
 //! Module 7 CrowdSync, phase 1 (docs/CROWDSYNC.md "Boards"): streamer-built boards of controls
-//! under the player. A press by a verified viewer on a counted or trusted playback session spends
+//! beside the stream. A press by a verified viewer on a counted or trusted playback session spends
 //! the channel's Engagement Valor and is recorded, with its goal progress and webhook delivery, in
 //! one transaction; effects go out on the chat hub carrying stream time, so each player shows them
 //! when its own video reaches that moment. Webhooks leave through the Postgres outbox.
@@ -402,7 +402,7 @@ pub fn templates() -> Vec<(&'static str, Board)> {
     ]
 }
 
-/// Whether the channel has a published board (the channel page shows the panel's opener).
+/// Whether the channel has a published board (the watch page then opens with its panel and phone tab).
 pub async fn published(db: &mut sqlx::PgConnection, channel: &str) -> Res<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM boards WHERE channel_id=$1 AND published IS NOT NULL)",

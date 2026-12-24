@@ -74,11 +74,11 @@ export default async function Live({ params }: { params: ChannelParams }) {
       {c.plays && <PlaysControls username={c.username} />}
       <Crowd username={c.username} signedIn={!!account} />
     </div>
-    <section className="watch-next" aria-labelledby="up-next"><SectionHead id="up-next" title="Up next" note="Same genre first, then same faction" href="/browse" link="Browse" />{next.length ? <StreamGrid streams={next} viewerFaction={account?.faction ?? null} /> : <p className="shelf-empty panel">{suggestions.data ? "No other streams are live right now." : "Live channels couldn’t be loaded."} <Link href="/">Explore the homepage</Link></p>}</section>
     </div>
     <div className="watch-side">
       <Board username={c.username} published={!!c.board} />
       <CoStreamChat initial={squad} username={c.username} account={account?.username ?? null} top={<EffortLeaders username={c.username} />} />
     </div>
+    <section className="watch-next" aria-labelledby="up-next"><SectionHead id="up-next" title="Up next" note="Same genre first, then same faction" href="/browse" link="Browse" />{next.length ? <StreamGrid streams={next} viewerFaction={account?.faction ?? null} /> : <p className="shelf-empty panel">{suggestions.data ? "No other streams are live right now." : "Live channels couldn’t be loaded."} <Link href="/">Explore the homepage</Link></p>}</section>
   </WatchLayout>;
 }

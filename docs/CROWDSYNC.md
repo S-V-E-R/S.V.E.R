@@ -14,7 +14,7 @@ The S.V.E.R Plays controller is the first CrowdSync board. It is built when Play
 
 ## Parts
 
-1. **Boards:** streamer-built panels of controls under the player. Presses cost the channel's Engagement Valor (or are free) and trigger on-stream effects.
+1. **Boards:** streamer-built panels of controls beside the stream (above chat or under the player; a tab on phones). Presses cost the channel's Engagement Valor (or are free) and trigger on-stream effects.
 2. **Skills:** premium animated effects a viewer buys with Purchased Valor, shown on stream and in chat.
 3. **Polls and predictions:** one poll system; predictions use Engagement Valor only.
 4. **Faction Rally and emote combos:** free, crowd-made moments.
@@ -232,14 +232,14 @@ From a review against MixPlay: the server side holds up, but a developer can't s
 
 **Viewer panel, as built (December 24, 2026; no migration; `components/Board.tsx`, `components/WatchLayout.tsx`, `lib/stored.ts`, `boards.rs`, `scripts/check-board.cjs`, `tests/streams/boards.rs`).** Joe's decision: viewers barely saw the board, so the panel comes before game control. Analytics, crowd input and the new controls above are not built.
 
-- **Open from the start.** On wide screens the board sits at the top of chat's column, in view without scrolling. The player keeps its size, chat keeps the room it needs, and a taller board scrolls inside its own panel. In a short window, chat's list of the week's most loyal steps aside for it. "Move under the player" and "Move above chat" switch between the two places, and "Hide" folds it to its heading; both choices are remembered in the browser. With chat hidden, the board goes under the player. In theater it shows only above chat.
-- **Phones:** a Board tab between Play and Chat, on the website and in the app. A channel's board opens first (Plays does on a Plays channel). Play keeps Plays, polls, predictions, counters, rallies and Surge.
-- **Boards that come and go:** a board published while someone is watching appears, with its tab, without a reload, and never moves anyone out of chat. One taken down goes the same way.
+- **Open from the start.** On wide screens the board sits at the top of chat's column, in view without scrolling. The player keeps its size, chat keeps the room it needs, and a taller board scrolls inside its own panel. A window too short for both scrolls the column. In windows up to 960 px tall, chat's list of the week's most loyal steps aside while the board is open. "Move under the player" and "Move above chat" switch between the two places, and "Hide" folds it to its heading; both choices are remembered in the browser. With chat hidden, the board goes under the player. In theater it shows only above chat, with no choice of place.
+- **Phones:** a Board tab between Play and Chat, on the website and in the app. A channel's board opens first (Plays does on a Plays channel; chat does for someone who keeps boards hidden). Play keeps Plays, polls, predictions, counters, rallies and Surge.
+- **Boards that come and go:** a board published while someone is watching appears, with its tab, without a reload, and never moves anyone out of chat. One taken down goes the same way, and if it comes back only a tap opens its tab again.
 - **Kept current:** the panel re-reads the board every minute while the page is in view, because no event announces the balance a viewer earns by watching or the stream starting and ending.
 - **Feedback:** a press spreads a diamond from the button's middle, and a cooldown draws a ring that empties beside the seconds left. "Reduce effects" and the system's reduced-motion setting turn the spread off. In the app the press uses Android's own ripple.
 - **Narrow panels** (above chat, and on phones) have two columns; goals, text inputs, labels, joysticks and any control two or more columns wide take a whole row, as the app already did. The app now draws a button's color and icon. Costs say "Engagement Valor", not "EV".
 - **Starter board:** while nothing is published, Studio → Board opens with a picture of a ready-made board (Hearts and Stars free, Confetti 25, Shake 50, a message on stream 50, and a 500-point fireworks goal; **Proposed** costs) and "Switch it on", which saves it as the draft and publishes it, asking first when a draft would be replaced. It is also the first template.
-- **Take it down:** Studio → Board → Test and publish takes the published board off the channel and keeps the draft. While a game has set the board, "Take it back" is the way instead.
+- **Take it down:** Studio → Board → Test and publish takes the published board off the channel and keeps the draft. A pause stays on until someone resumes it, because it also holds Skills; Studio keeps the Resume button. While a game has set the board, "Take it back" is the way instead.
 - **`/crowdsync`** now opens with what a board is and how to use one when watching, streaming or making a game, and shows the starter board. The catalog and its search appear once something is listed.
 
 ## Not in this module
