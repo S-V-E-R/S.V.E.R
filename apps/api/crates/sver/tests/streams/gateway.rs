@@ -621,6 +621,19 @@ pub async fn exercise(e: &Env) {
         limited["message"].as_str().unwrap().contains("10 seconds"),
         "{limited}"
     );
+    assert_eq!(
+        call(
+            e,
+            "DELETE",
+            "/api/me/board/publish",
+            Some(&owner),
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+        "a game's board ends with \"Take it back\""
+    );
     // "Take it back" restores the streamer's board as a new version, releases presses held on
     // the game's controls and switches the permission off.
     let (status, held, _) = e_press(e, &viewer, "hop").await;

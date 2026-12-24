@@ -53,7 +53,7 @@ pub async fn exercise(e: &Env) {
     // ---- Studio: templates, validation, drafts, checklist, publish ----
     let (status, me) = call(e, "GET", "/api/me/board", Some(&owner), Value::Null).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(me["templates"].as_array().unwrap().len(), 4);
+    assert_eq!(me["templates"].as_array().unwrap().len(), 5);
     assert_eq!(me["checklist"][0]["ok"], false);
     let draft = |board: Value| {
         call(
@@ -732,6 +732,62 @@ pub async fn exercise(e: &Env) {
     }
     let (_, viewing) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
     assert_eq!(viewing["version"], 2, "none of that touched the live board");
+
+    // ---- Taking the board down, and the starter board ----
+    let take_down = || {
+        call(
+            e,
+            "DELETE",
+            "/api/me/board/publish",
+            Some(&owner),
+            Value::Null,
+        )
+    };
+    let (status, off) = take_down().await;
+    assert_eq!(status, StatusCode::OK, "{off}");
+    assert_eq!(off["published"], Value::Null);
+    assert!(
+        !off["draft"]["screens"][0]["controls"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "the draft stays"
+    );
+    let (_, viewing) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
+    assert_eq!(viewing["board"], Value::Null, "viewers no longer see it");
+    let gone = json!({"id": id(), "version": 2, "control": "free"});
+    assert_eq!(
+        press(e, &viewer, gone).await.0,
+        StatusCode::NOT_FOUND,
+        "nothing left to press"
+    );
+    assert_eq!(
+        take_down().await.0,
+        StatusCode::CONFLICT,
+        "already taken down"
+    );
+    // Studio's one click is a save and a publish of the first template.
+    let starter = me["templates"][0]["board"].clone();
+    assert_eq!(draft(starter.clone()).await.0, StatusCode::OK);
+    let (status, on) = call(
+        e,
+        "POST",
+        "/api/me/board/publish",
+        Some(&owner),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{on}");
+    let (_, viewing) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
+    assert_eq!(viewing["board"], starter, "viewers get the starter board");
+    assert!(
+        starter["screens"][0]["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["cost"] == 0),
+        "a first press is free"
+    );
     drop(chat);
     // End the synthetic broadcast outside discovery's 14-day "recently live" window.
     e.sql("UPDATE broadcasts SET state='ENDED',started_at=now()-interval '30 days',ended_at=now()-interval '30 days',end_reason='test',reconnect_deadline=NULL WHERE id='bd-b'").await;

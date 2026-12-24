@@ -1,5 +1,5 @@
 //! Module 7 CrowdSync, phase 1 (docs/CROWDSYNC.md "Boards"): streamer-built boards of controls
-//! under the player. A press by a verified viewer on a counted or trusted playback session spends
+//! beside the stream. A press by a verified viewer on a counted or trusted playback session spends
 //! the channel's Engagement Valor and is recorded, with its goal progress and webhook delivery, in
 //! one transaction; effects go out on the chat hub carrying stream time, so each player shows them
 //! when its own video reaches that moment. Webhooks leave through the Postgres outbox.
@@ -282,7 +282,12 @@ fn pressable(c: &Control) -> bool {
     c.kind != "label"
 }
 
-/// Starting points in the builder.
+/// The ready-made board Studio switches on in one click, also shown at /crowdsync. Two buttons are
+/// free, so a viewer can play before earning anything.
+pub fn starter() -> Board {
+    templates().swap_remove(0).1
+}
+/// Starting points in the builder; the starter board is first.
 pub fn templates() -> Vec<(&'static str, Board)> {
     let c = |id: &str, kind: &str, label: &str, cost: i32, effect: &str| Control {
         id: id.into(),
@@ -312,9 +317,38 @@ pub fn templates() -> Vec<(&'static str, Board)> {
     let mut goal = c("goal", "goal", "Fill the hype bar", 10, "fireworks");
     goal.target = Some(1000);
     goal.width = 4;
+    let mut fill = c(
+        "fill",
+        "goal",
+        "Fill the bar for fireworks",
+        10,
+        "fireworks",
+    );
+    fill.target = Some(500);
+    fill.width = 4;
+    let mut say = c("say", "text", "Say something on stream", 50, "spotlight");
+    say.width = 4;
+    let icon = |mut control: Control, icon: &str| {
+        control.icon = Some(icon.into());
+        control
+    };
     let mut stick = c("move", "joystick", "Move", 0, "none");
     stick.width = 2;
     vec![
+        (
+            "Starter board",
+            screen(
+                "Board",
+                vec![
+                    icon(c("hearts", "button", "Hearts", 0, "hearts"), "heart"),
+                    c("stars", "button", "Stars", 0, "stars"),
+                    c("confetti", "button", "Confetti", 25, "confetti"),
+                    c("shake", "button", "Shake", 50, "shake"),
+                    icon(say, "message"),
+                    fill,
+                ],
+            ),
+        ),
         (
             "Hype buttons",
             screen(
@@ -368,7 +402,7 @@ pub fn templates() -> Vec<(&'static str, Board)> {
     ]
 }
 
-/// Whether the channel has a published board (the channel page shows the panel's opener).
+/// Whether the channel has a published board (the watch page then opens with its panel and phone tab).
 pub async fn published(db: &mut sqlx::PgConnection, channel: &str) -> Res<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM boards WHERE channel_id=$1 AND published IS NOT NULL)",
@@ -773,6 +807,29 @@ async fn publish(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     .bind(&user.id)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("DELETE FROM board_goals WHERE channel_id=$1")
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    went_live(&app, &user.id).await;
+    studio(&app, &user).await.map(Json)
+}
+/// DELETE /api/me/board/publish: the streamer's board comes off the channel; the draft stays.
+async fn unpublish(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
+    let user = profiles::signed_in(&app, &jar).await?;
+    let mut tx = app.db.begin().await?;
+    // A game's board isn't the streamer's to take down here: "Take it back" ends it.
+    let down = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE boards SET published=NULL, {NEW_VERSION} WHERE channel_id=$1 AND published IS NOT NULL AND set_session IS NULL"
+    )))
+    .bind(&user.id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if down == 0 {
+        return Err(Fail::conflict("None of your boards is on your channel."));
+    }
     sqlx::query("DELETE FROM board_goals WHERE channel_id=$1")
         .bind(&user.id)
         .execute(&mut *tx)
@@ -2201,7 +2258,7 @@ pub fn routes() -> Router<App> {
             "/api/me/board/draft",
             put(save).layer(DefaultBodyLimit::max(64 * 1024)),
         )
-        .route("/api/me/board/publish", post(publish))
+        .route("/api/me/board/publish", post(publish).delete(unpublish))
         .route(
             "/api/me/board/library",
             post(library_save).layer(DefaultBodyLimit::max(64 * 1024)),
@@ -2267,13 +2324,17 @@ mod tests {
         for (name, board) in templates() {
             validate(&board).unwrap_or_else(|e| panic!("{name}: {}", e.message));
         }
-        let mut board = templates()[0].1.clone();
+        let named = |name: &str| {
+            let found = templates().into_iter().find(|(n, _)| *n == name);
+            found.unwrap_or_else(|| panic!("no template {name}")).1
+        };
+        let mut board = named("Hype buttons");
         board.screens[0].controls[1].id = board.screens[0].controls[0].id.clone();
         assert!(validate(&board).is_err(), "duplicate IDs");
-        let mut board = templates()[3].1.clone();
+        let mut board = named("Arcade");
         board.screens[0].controls[0].cost = 5;
         assert!(validate(&board).is_err(), "joysticks are free");
-        let mut board = templates()[1].1.clone();
+        let mut board = named("Community goal");
         board.screens[0].controls[1].target = None;
         assert!(validate(&board).is_err(), "goals need a target");
         assert!(validate(&Board { screens: vec![] }).is_err());
