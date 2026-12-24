@@ -197,7 +197,7 @@ async fn requester_notice(
 }
 async fn alert_staff(app: &App, db: &mut PgConnection, id: i64) -> Res<()> {
     for user in safety::take_down::staff_ids(db).await? {
-        let pushes = crate::staff_push::enqueue(db, &user).await?;
+        let pushes = crate::staff_push::enqueue(db, &user, None).await?;
         if pushes.is_empty() {
             event(app, db, id, None, "staff_push_unavailable", &user).await?;
         }

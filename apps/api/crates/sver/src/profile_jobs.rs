@@ -69,6 +69,8 @@ pub async fn erase(db: &mut PgConnection, user_id: &str) -> Result<()> {
         .bind(&username)
         .execute(&mut *db)
         .await?;
+    // The Discord bot's data about them, while the link to their Discord account still stands.
+    crate::discord::personal::erase(db, user_id).await?;
     sqlx::query("DELETE FROM users WHERE id=$1")
         .bind(user_id)
         .execute(&mut *db)

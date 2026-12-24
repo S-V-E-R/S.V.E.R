@@ -117,6 +117,13 @@ async fn main() -> Result<(), String> {
     let jobs = app.clone();
     tokio::spawn(async move {
         loop {
+            // Takes the time from here, not inside jobs::tick, so tests never depend on the hour.
+            if sver::staff_push::daily(&jobs, chrono::Utc::now())
+                .await
+                .is_err()
+            {
+                eprintln!("staff_push_event=daily_summary outcome=retry");
+            }
             if sver::jobs::tick(&jobs).await.is_err() {
                 eprintln!("Login maintenance will retry.");
             }

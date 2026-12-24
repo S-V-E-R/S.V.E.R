@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sver::security as sec;
 
 /// A fresh sign-in after the ban revoked the old sessions.
-async fn sign_in(e: &Env, user: &str) -> String {
+pub async fn sign_in(e: &Env, user: &str) -> String {
     let token = sec::token();
     sqlx::query("INSERT INTO sessions(id,user_id,token_hash,auth_version,mfa_verified,user_agent) SELECT $1,id,$2,auth_version,false,'synthetic' FROM users WHERE id=$3")
         .bind(id()).bind(sec::digest(&token)).bind(user).execute(&e.app.db).await.unwrap();
@@ -28,7 +28,7 @@ pub async fn staff(e: &Env, user: &str, name: &str) -> String {
     }
     token
 }
-async fn ban(e: &Env, token: &str, name: &str, body: Value) -> (StatusCode, Value) {
+pub async fn ban(e: &Env, token: &str, name: &str, body: Value) -> (StatusCode, Value) {
     call(
         e,
         "POST",
