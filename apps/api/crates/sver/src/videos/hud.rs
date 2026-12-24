@@ -571,8 +571,10 @@ impl Endgame {
                 self.last = Some((count, now, top, since));
                 self.run += 1;
                 // Twenty reads over 90 seconds that fell by 3 or more are a match being played. A
-                // match clock falls too, but its seconds start again every minute, and stray digits
-                // don't line up for that long.
+                // match clock read by its seconds falls too, but starts again every minute, and
+                // stray digits don't line up for that long.
+                // ponytail: a clock read by its minutes, a plain countdown past 90 seconds or a
+                // number that wobbles still passes; if an update puts one here, teach it apart.
                 self.counted |= self.run >= 20
                     && top - count >= 3
                     && now.duration_since(since) >= Duration::from_secs(90);
