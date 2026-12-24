@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Crest } from "./FactionIdentity";
 import { factions, factionInfo, type Faction } from "../lib/factions";
-import { type War, contest, inPlay, lastBattle } from "../lib/war";
+import { type Genre, type War, contest, inPlay, lastBattle } from "../lib/war";
 import { LocalTime } from "./Text";
 
 const utcTime = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso)) + " UTC";
@@ -31,6 +31,12 @@ const names = (factions: Faction[]) => {
 };
 /** "Myria holds the light." or, for joint winners, "Myria and Glint share the light." (docs/MOTION.md §2). */
 export const holdsTheLight = (winners: Faction[]) => `${names(winners)} ${winners.length === 1 ? "holds" : "share"} the light.`;
+/** In the break: how a genre's last battle ended. */
+export function lastBattleLine(genre: Genre) {
+  const { top, lead } = contest(genre, true);
+  if (!top?.score) return "No influence in the last battle.";
+  return lead ? `${factionInfo(top.faction).name} led the last battle by ${lead.toFixed(1)}%.` : "The last battle was a tie.";
+}
 /** After a season ends: "Your side won." for the winners, otherwise the map is redrawn. */
 export const seasonLine = (winners: Faction[], faction: Faction | null) => faction && winners.includes(faction) ? "Your side won." : "Next season, the map is redrawn.";
 
