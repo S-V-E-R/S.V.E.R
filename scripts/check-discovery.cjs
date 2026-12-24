@@ -194,7 +194,13 @@ const position = (html, id) => html.indexOf(`id="${id}"`);
   view = { ...view, featured: { ...solo(first), holding: true }, previous: null };
   const held = createRoot(document.getElementById("root"));
   await act(async () => held.render(React.createElement(Hype, { lane: "global", account: "viewer", viewerFaction: null })));
-  await switchTo({ ...view, featured: solo(second), previous: watched });
+  const holding = () => document.querySelector(".magnet-holding");
+  assert.match(holding().textContent, /MAGNet moves on when it's another stream's turn/);
+  assert.equal(holding().querySelector('[role="status"]').textContent, "This stream isn't available to you.", "only the fixed sentence is announced");
+  assert.equal(holding().closest('[role="status"]'), null);
+  await switchTo({ ...view, next: { stream: second, reason: "Fair turn", switch_at: "2026-10-07T12:06:05Z" } });
+  assert.doesNotMatch(holding().textContent, /MAGNet moves on (in|when)/, "the countdown says when");
+  await switchTo({ ...view, next: null, featured: solo(second), previous: watched });
   assert.equal(card(), null, "no card after a holding card");
   await act(async () => held.unmount());
   // "Moves on" keeps up with the clock, gives no time when none is known, and a background tab

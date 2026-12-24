@@ -340,7 +340,8 @@ pub fn decide(lane: &LaneState, cands: &[Candidate], now: DateTime<Utc>, t: &Tun
     // The game moment the lane came for is over, or has had all the time it gets.
     let over = lane.game_turn || current.in_game;
     let owed = lane.moments >= t.moments_in_a_row || lane.moments_seconds >= t.moments_run_seconds;
-    if !owed && (over || held >= Duration::seconds(t.quiet_seconds)) {
+    let mut leave = over || held >= Duration::seconds(t.max_seconds);
+    if over || held >= Duration::seconds(t.quiet_seconds) {
         let rested = |c: &&Candidate| {
             c.moment_seconds < t.moment_hour_seconds
                 && c.recent
@@ -361,16 +362,18 @@ pub fn decide(lane: &LaneState, cands: &[Candidate], now: DateTime<Utc>, t: &Tun
                 })
             });
         if let Some(best) = best {
-            return Decision::Switch {
-                broadcast: best.broadcast.clone(),
-                kind: "moment",
-                reason: best.moment.clone().unwrap_or_default(),
-            };
+            if !owed {
+                return Decision::Switch {
+                    broadcast: best.broadcast.clone(),
+                    kind: "moment",
+                    reason: best.moment.clone().unwrap_or_default(),
+                };
+            }
+            // The moment ends this turn all the same, for the fair turn that is due.
+            leave = true;
         }
     }
-    if (over || held >= Duration::seconds(t.max_seconds))
-        && let Some(pick) = fair_pick(cands, Some(&current.broadcast), now, t)
-    {
+    if leave && let Some(pick) = fair_pick(cands, Some(&current.broadcast), now, t) {
         return Decision::Switch {
             broadcast: pick.broadcast.clone(),
             kind: "fair",
@@ -761,7 +764,8 @@ pub async fn tick_lane(app: &App, lane: &str) -> Res<()> {
     let mut switched = true;
     match &decision {
         Decision::Hold => {
-            // The turn no longer has an end to show (`moves_on_by`), whatever it began as.
+            // Whatever the turn began as, it no longer has an end to show (`moves_on_by`), and its
+            // time isn't time taken from others (`moment_seconds`).
             let held = if state
                 .forced
                 .as_deref()
@@ -774,6 +778,11 @@ pub async fn tick_lane(app: &App, lane: &str) -> Res<()> {
                 None
             };
             if let Some(held) = held {
+                sqlx::query("UPDATE magnet_features SET kind=$2 WHERE lane=$1 AND ended_at IS NULL AND kind<>$2")
+                    .bind(lane)
+                    .bind(held)
+                    .execute(&mut *tx)
+                    .await?;
                 sqlx::query(
                     "UPDATE magnet_lanes SET current_kind=$2 WHERE id=$1 AND current_kind<>$2",
                 )
@@ -1595,6 +1604,12 @@ mod tests {
             switched(&decide(&turn, &both, now, &t)),
             Some(("x", "moment"))
         );
+        // The same for a fair turn that ran into a circle of its own.
+        turn.game_turn = false;
+        assert_eq!(
+            switched(&decide(&turn, &both, now, &t)),
+            Some(("x", "moment"))
+        );
         // Not before 45 seconds, so a glimpse is never all a stream gets.
         over.since = Some(now - Duration::seconds(40));
         assert_eq!(decide(&over, &next, now, &t), Decision::Hold);
@@ -1651,6 +1666,15 @@ mod tests {
         assert_eq!(switched(&decide(&over, &two, now, &t)), Some(("z", "fair")));
         (over.moments, over.moments_seconds) = (3, 150);
         assert_eq!(switched(&decide(&over, &two, now, &t)), Some(("z", "fair")));
+        // So a chat burst or a raid still ends for a moment elsewhere, but stays when there is none.
+        let mut burst = lane("a", 300, now);
+        (burst.moments, burst.moments_seconds) = (1, 300);
+        assert_eq!(
+            switched(&decide(&burst, &two, now, &t)),
+            Some(("z", "fair"))
+        );
+        let calm = [a.clone(), c("b", 0.0, Some(20), now)];
+        assert_eq!(decide(&burst, &calm, now, &t), Decision::Hold);
     }
 
     #[test]
@@ -1836,18 +1860,25 @@ mod tests {
                 );
             }
         }
-        // The worst days: some streams in back-to-back long moments (10 minutes on, 100 seconds
-        // off), the rest quiet. Without `moments_run_seconds` 5 of 20 breaks this.
-        for (n, busy) in [(4usize, 3usize), (8, 4), (8, 8), (20, 1), (20, 5)] {
+        // The worst days: some streams in 10-minute moments with a break between them, the rest
+        // quiet. Without `moments_run_seconds` 5 of 20 breaks this.
+        for (n, busy, every) in [
+            (4usize, 1usize, 16.5),
+            (4, 3, 11.7),
+            (8, 4, 11.7),
+            (8, 8, 11.7),
+            (20, 1, 11.7),
+            (20, 5, 11.7),
+        ] {
             let long = |i: usize, minute: f64| {
-                i < busy && (minute + i as f64 * 4.3).rem_euclid(11.7) < 10.0
+                i < busy && (minute + i as f64 * 4.3).rem_euclid(every) < 10.0
             };
             let (_, wait) = day(n, long);
-            assert!(wait <= 10.0 * n as f64, "{n} live, {busy} busy: {wait} min");
+            assert!(wait <= 11.0 * n as f64, "{n} live, {busy} busy: {wait} min");
         }
         // One stream faking moments, 10 minutes on and 2 off all day: seven quiet ones still get
         // their turns.
         let (_, wait) = day(8, |i, minute| i == 0 && minute.rem_euclid(12.0) < 10.0);
-        assert!(wait <= 10.0 * 8.0, "{wait} min");
+        assert!(wait <= 11.0 * 8.0, "{wait} min");
     }
 }

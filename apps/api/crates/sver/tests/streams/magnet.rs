@@ -1198,17 +1198,44 @@ async fn turn_ends(e: &Env) {
         let (_, page) = get(e, "/api/magnet/global", None).await;
         page["featured"]["moves_on_by"].clone()
     };
+    // A turn that came for a game moment, if nothing else keeps it here.
+    let for_a_moment = async || {
+        e.sql("INSERT INTO game_moments(broadcast_id,title) VALUES('mg-t-a','Endgame: 4 players left')").await;
+        e.sql("UPDATE magnet_features SET kind='moment',reason='Endgame: 4 players left' WHERE lane='global' AND ended_at IS NULL").await;
+        let (_, page) = get(e, "/api/magnet/global", None).await;
+        e.sql("DELETE FROM game_moments WHERE broadcast_id='mg-t-a'")
+            .await;
+        page["featured"]["until_moment_ends"] == true
+    };
     assert!(moves_on().await.is_string());
     // Staff pick the stream already showing: it stays until released, so there is no time to give.
     e.sql("UPDATE magnet_lanes SET forced_broadcast='mg-t-a' WHERE id='global'")
         .await;
     assert_eq!(moves_on().await, Value::Null, "a staff pick");
+    assert!(!for_a_moment().await, "a staff pick stays when it ends");
     e.sql("UPDATE magnet_lanes SET forced_broadcast=NULL,current_kind='fair' WHERE id='global'")
         .await;
     assert!(moves_on().await.is_string());
     // The other stream goes: the lane has nowhere to move on to.
     e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test',reconnect_deadline=NULL WHERE id='mg-t-b'").await;
+    // Time alone takes nothing from anyone, so it doesn't use up the stream's moments.
+    let counted = async || {
+        let mut db = e.app.db.acquire().await.unwrap();
+        let found = sver::magnet::candidates(&mut db, "global", &e.app.config.magnet)
+            .await
+            .unwrap();
+        found
+            .iter()
+            .find(|c| c.1.broadcast == "mg-t-a")
+            .unwrap()
+            .1
+            .moment_seconds
+    };
+    e.sql("UPDATE magnet_features SET kind='moment',started_at=now()-interval '50 minutes' WHERE lane='global' AND ended_at IS NULL").await;
+    assert!(counted().await >= 3000);
     assert_eq!(moves_on().await, Value::Null, "the only stream live");
+    assert_eq!(counted().await, 0);
+    assert!(!for_a_moment().await, "nowhere to go when it ends");
     // An hour later, in a final circle, another stream goes live: the circle is shown to its end.
     e.sql("UPDATE magnet_lanes SET current_since=now()-interval '1 hour' WHERE id='global'")
         .await;
@@ -1268,6 +1295,7 @@ async fn moment_limits(e: &Env) {
             .unwrap()
     };
     let moment = Some("moment".to_string());
+    let owed = Some("fair".to_string());
     let fair = ("mg-t-a", "fair", 1200, 1000);
     assert_eq!(next(130, &[fair]).await, moment);
     // Two moments before this one make three in a row; before a fair turn they don't count.
@@ -1276,12 +1304,12 @@ async fn moment_limits(e: &Env) {
         ("mg-t-a", "moment", 180, 130),
     );
     assert_eq!(next(130, &[fair, two]).await, moment);
-    assert_eq!(next(130, &[fair, one, two]).await, None, "three in a row");
+    assert_eq!(next(130, &[fair, one, two]).await, owed, "three in a row");
     // Two only, but four minutes of them.
     let long = ("mg-t-a", "moment", 260, 130);
     assert_eq!(
         next(130, &[fair, long]).await,
-        None,
+        owed,
         "four minutes in a row"
     );
     // The stream's own moments this hour: 9 minutes leave room for another, 11 don't.

@@ -80,7 +80,7 @@ export function MagnetHype({ lane, account, viewerFaction }: { lane: string; acc
     {featured && <>
       {featured.holding
         ? <div className="magnet-holding panel">
-          <p><strong role="status">This stream isn&apos;t available to you.</strong> MAGNet moves on {movesOn}. Chat resumes when MAGNet moves on.</p>
+          <p><strong role="status">This stream isn&apos;t available to you.</strong>{!state!.next && ` MAGNet moves on ${movesOn}.`} Chat resumes when MAGNet moves on.</p>
           {state!.others.length > 0 && <><p>Other live streams in this lane:</p><div className="stream-grid">{state!.others.map(s => <StreamCard key={s.username} s={s} viewerFaction={viewerFaction} />)}</div></>}
         </div>
         : <div className="watch-player"><LivePlayer key={shown!.broadcast_id} username={shown!.username} focused signedIn={signedIn} magnetLane={lane} /></div>}
