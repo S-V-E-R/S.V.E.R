@@ -1162,6 +1162,19 @@ async fn factions(e: &Env) {
     factions::season_result(&e.app).await.unwrap();
     assert!(!has(&taken(), "is over"));
     e.sql("UPDATE faction_seasons SET finished_at=now(),winners='{myria,glint}',next_starts_at='2100-01-12T03:13:57Z'").await;
+    // A post Discord refuses is reported and tried again: this channel doesn't exist.
+    let settings: Value = sqlx::query_scalar("SELECT settings FROM discord_home")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    e.sql(r#"UPDATE discord_home SET settings=settings||'{"factions_channel":"404","announcements":"404"}'"#).await;
+    assert!(factions::season_result(&e.app).await.is_err());
+    sqlx::query("UPDATE discord_home SET settings=$1")
+        .bind(settings)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    taken();
     factions::season_result(&e.app).await.unwrap();
     factions::season_result(&e.app).await.unwrap();
     let c = taken();

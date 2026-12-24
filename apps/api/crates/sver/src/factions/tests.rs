@@ -287,6 +287,36 @@ async fn exercise(app: App) {
     .1;
     assert_eq!(council["my_vote"], "art");
     assert!(!council.to_string().contains("faction-user"));
+    // In the season's last battle no week follows, so a vote is refused rather than thrown away.
+    let ends: DateTime<Utc> = sqlx::query_scalar("SELECT ends_at FROM faction_seasons")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    sql(
+        &app.db,
+        "UPDATE faction_seasons SET ends_at=(SELECT max(ends_at) FROM faction_weeks)",
+    )
+    .await;
+    for (path, vote) in [
+        ("council", json!({"genre":"music"})),
+        ("election", json!({"username":"Faction3"})),
+    ] {
+        let (code, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/factions/aetheron/{path}"),
+            Some(&tokens[1]),
+            vote,
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT, "{path}: {body}");
+        assert!(body.to_string().contains("last battle"), "{path}: {body}");
+    }
+    sqlx::query("UPDATE faction_seasons SET ends_at=$1")
+        .bind(ends)
+        .execute(&app.db)
+        .await
+        .unwrap();
     let post_id = profiles::new_id();
     let body = json!({"id":post_id,"body":"Let us build something together."});
     assert_eq!(
@@ -1039,6 +1069,20 @@ async fn exercise(app: App) {
         .execute(&app.db).await.unwrap();
     sqlx::query("INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES('faction-late','myria',$1,$1)")
         .bind(season.ends_at - chrono::Duration::hours(1)).execute(&app.db).await.unwrap();
+    // A suspended member isn't told.
+    sqlx::query("INSERT INTO users(id,email,username,email_verified,date_of_birth) VALUES('faction-gone','faction-gone@example.test','FactionGone',true,'1990-01-01')")
+        .execute(&app.db).await.unwrap();
+    let mut db = app.db.acquire().await.unwrap();
+    profiles::ensure_profile(&mut db, "faction-gone")
+        .await
+        .unwrap();
+    drop(db);
+    sql(&app.db, "INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES('faction-gone','myria',now(),now())").await;
+    sql(
+        &app.db,
+        "UPDATE profiles SET restricted_until=now()+interval '1 day' WHERE user_id='faction-gone'",
+    )
+    .await;
     advance(&app, season.ends_at).await;
     let mut db = app.db.acquire().await.unwrap();
     let ended = engine::latest(&mut db).await.unwrap().unwrap();
@@ -1057,6 +1101,12 @@ async fn exercise(app: App) {
     // Every member hears the result once: the badge only for those who earned it.
     let notices: Vec<(String, String, String, bool, bool)> = sqlx::query_as("SELECT m.faction,n.payload->>'title',n.payload->>'body',r.user_id IS NOT NULL,n.user_id='faction-late' FROM notifications n JOIN faction_members m ON m.user_id=n.user_id LEFT JOIN faction_rewards r ON r.user_id=n.user_id WHERE n.kind='season'")
         .fetch_all(&mut *db).await.unwrap();
+    let gone: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id='faction-gone'")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+    assert_eq!(gone, 0, "a suspended member isn't told");
     let told: i64 = sqlx::query_scalar("SELECT count(*) FROM faction_members m JOIN channel_users c ON c.id=m.user_id AND c.eligible")
         .fetch_one(&mut *db).await.unwrap();
     assert_eq!(notices.len() as i64, told);
@@ -1132,6 +1182,13 @@ async fn exercise(app: App) {
     let reset:bool=sqlx::query_scalar("SELECT bool_and(t.holder IS NOT DISTINCT FROM g.home) FROM faction_territories t JOIN faction_genres g ON g.id=t.genre WHERE t.season_id=$1").bind(new.id).fetch_one(&mut *db).await.unwrap();
     assert!(reset);
     drop(db);
+    // Down for longer than the next break: season 3 has already started, so nobody is told that
+    // switching is open.
+    advance(&app, new.next_starts_at).await;
+    let late: Vec<String> = sqlx::query_scalar("SELECT payload->>'body' FROM notifications WHERE kind='season' AND payload->>'title' LIKE 'Season 2 is over%'")
+        .fetch_all(&app.db).await.unwrap();
+    assert!(!late.is_empty());
+    assert!(late.iter().all(|b| !b.contains("switch")), "{late:?}");
     // Erasure removes attribution without rewriting season totals.
     sql(&app.db, "DELETE FROM users WHERE id='faction-user-2'").await;
     assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM faction_influence WHERE user_id IS NULL AND faction='glint')").fetch_one(&app.db).await.unwrap());

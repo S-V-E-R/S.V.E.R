@@ -9,6 +9,8 @@ const utcTime = (iso: string) => new Intl.DateTimeFormat("en-US", { timeZone: "U
 
 export function WarStanding({ war }: { war: War }) {
   const skirmish = war.season && !war.season.finished ? war.skirmish : undefined;
+  // The Spotlight runs to midnight UTC; on the season's last UTC day the season ends first.
+  const endsToday = !!war.season && war.as_of?.slice(0, 10) === war.season.ends_at.slice(0, 10);
   return <div className="war-standing">{war.season ? <p className="eyebrow">Season {war.season.number} · {war.season.finished ? <>Break · next season <LocalTime iso={war.season.next_starts_at} /></> : <>Ends <LocalTime iso={war.season.ends_at} /></>}</p> : <p>The first season has not started.</p>}
     {war.season?.finished && war.season.winners.length > 0 && <p><strong>{holdsTheLight(war.season.winners)}</strong></p>}
     {war.season && !war.season.finished && war.previous_winners.length > 0 && <p className="muted">Season {war.season.number - 1} was won by {names(war.previous_winners)}.</p>}
@@ -18,7 +20,7 @@ export function WarStanding({ war }: { war: War }) {
       : skirmish?.raid_night?.next && <p className="notice skirmish-notice"><strong>Next Raid Night:</strong> {utcTime(skirmish.raid_night.next.starts_at)}. For three hours, cross-faction raids bring {skirmish.multiplier}× watch influence.</p>}
     {war.season?.finished && war.skirmish?.hill?.holder && <p className="notice skirmish-notice"><strong>King of the Hill: {war.skirmish.hill.name}.</strong> {factionInfo(war.skirmish.hill.holder).name} held it when the season ended, which counts as {war.skirmish.hill.bonus} extra territories.</p>}
     {skirmish?.hill && <p className="notice skirmish-notice"><strong>King of the Hill: {skirmish.hill.name}.</strong> Influence there counts {skirmish.multiplier}× all season, and whoever holds it when the season ends gets {skirmish.hill.bonus} extra territories. {skirmish.hill.holder ? `${factionInfo(skirmish.hill.holder).name} holds it now.` : "Nobody holds it yet."}</p>}
-    {skirmish?.spotlight && <p className="notice skirmish-notice"><strong>Territory Spotlight today:</strong> {skirmish.spotlight.name ?? skirmish.spotlight.genre}. Influence earned there counts {skirmish.multiplier}× until midnight UTC.</p>}
+    {skirmish?.spotlight && <p className="notice skirmish-notice"><strong>Territory Spotlight today:</strong> {skirmish.spotlight.name ?? skirmish.spotlight.genre}. Influence earned there counts {skirmish.multiplier}× until {endsToday ? "the season ends" : "midnight UTC"}.</p>}
     <div className="war-bar" aria-label="Territories held">{war.scoreboard.filter(s => s.territories > 0).map(s => <span key={s.faction} data-theme={s.faction} style={{ flex: s.territories }} title={`${factionInfo(s.faction).name}: ${s.territories} territories`} />)}</div>
     <ul className="war-scoreboard">{war.scoreboard.map(s => <li key={s.faction}><Link href={`/factions/${s.faction}`}><Crest faction={s.faction} size={24} />{factionInfo(s.faction).name}</Link><strong>{s.territories} {s.territories === 1 ? "territory" : "territories"}</strong><span className="muted" title="Weeks each category was held this season, added up. It breaks ties at the end of the season.">{s.genre_weeks} weeks of ground held</span></li>)}</ul>
   </div>;

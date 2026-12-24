@@ -69,7 +69,7 @@ function ChooseSide({ current, pick, onJoined, onKeep }: { current: FactionSlug 
       <h1 id="side-title">Choose your side</h1>
       <p>Every kind of creator belongs here. Your faction isn&apos;t about what you stream; it&apos;s about how you show up. Pick the people whose beliefs feel like yours.</p>
     </header>
-    {locked && standing && current && <p className="notice">You&apos;re in {factionOf(current)?.name}. Your free switch has been used or has ended. {switchLine(standing, when)}</p>}
+    {standing && current && <p className="notice">You&apos;re in {factionOf(current)?.name}. {locked && "Your free switch has been used or has ended. "}{switchLine(standing, when)}</p>}
     {error && <p className="notice error" role="alert">{error}</p>}
     <div className="faction-picks" role="radiogroup" aria-label="Faction">
       {FACTIONS.map(f => <button key={f.slug} type="button" role="radio" aria-checked={choice === f.slug} className={`faction-pick ${f.slug}`} disabled={locked && f.slug !== current} onClick={() => setChoice(f.slug)}>

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { send } from "../lib/client-api";
 import { factionInfo, factionOf, type Faction } from "../lib/factions";
-import { contest, lastBattle, type Genre, type War, utcDate } from "../lib/war";
+import { contest, lastBattle, type Genre, type War } from "../lib/war";
 import { Crest } from "./FactionIdentity";
 import { TerritoryMap } from "./TerritoryMap";
 import { LocalTime } from "./Text";
@@ -38,6 +38,6 @@ export default function WarMap({ initial, faction }: { initial: War; faction?: F
     <RivalryNote faction={faction} />
     {war.genres.length > 0 && <div className={view === "map" ? "map-board" : ""}><GenreBoard genres={war.genres} /></div>}
     {war.genres.length === 0 && <div className="war-rules panel">{rules}</div>}
-    {!!war.history.length && <details className="panel"><summary>Checkpoint history</summary>{war.history.map(h => <section key={h.ends_at}><h3>{utcDate(h.ends_at)}</h3><ul>{h.genres.map(g => <li key={g.id}>{g.name}: {g.holder ? factionInfo(g.holder).name : "Neutral"}</li>)}</ul></section>)}</details>}
+    {!!war.history.length && <details className="panel"><summary>Checkpoint history</summary>{war.history.map(h => <section key={h.ends_at}><h3><LocalTime iso={h.ends_at} /></h3><ul>{h.genres.map(g => <li key={g.id}>{g.name}: {g.holder ? factionInfo(g.holder).name : "Neutral"}</li>)}</ul></section>)}</details>}
   </div>;
 }

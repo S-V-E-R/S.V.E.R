@@ -608,9 +608,12 @@ pub async fn season_result(app: &App) -> Res<()> {
         app.config.origin
     );
     let message = json!({"content": text, "allowed_mentions": {"parse": []}});
-    if send(app, &channel, message).await.is_some() {
-        tx.commit().await?;
-    }
+    // An error, so a channel the bot can't post in shows in the log at every retry.
+    // ponytail: a reply lost after Discord took the post repeats it, like the territory posts.
+    send(app, &channel, message)
+        .await
+        .ok_or_else(crate::profiles::Fail::internal)?;
+    tx.commit().await?;
     Ok(())
 }
 

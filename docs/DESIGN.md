@@ -197,7 +197,7 @@ Approved by Joe after the Fable UI review. These hold for every page from now on
 
 Faction membership supplies the site's server-rendered theme, player-card crest and hub navigation. The War map link is active; Browse and Beacons remain labeled with their planned modules. The front-line banner now uses real weekly ownership and a three-part season bar. Guest crest links preselect the signup choice, and signed-in members can review switching rules at `/choose-faction`. Channel content uses its owner's theme while the shell stays in the viewer's theme. No levels, XP or active daily orders are implied.
 
-The map is inline SVG generated from each genre's map spot (no images besides the small capital crests) and colored by current ownership; the side panel shows balanced scores. Keyboard users can tab through territories and select one with Enter or Space. Motion is off under reduced-motion settings. Phones use the complete genre board with standing bars. Hub data and the map refresh every 30 seconds while visible. Winning season banners use a small crest and CSS frame alongside the channel's existing uploaded banner.
+The map is inline SVG generated from each genre's map spot (no images besides the small capital crests) and colored by current ownership; the side panel shows balanced scores. Keyboard users can tab through territories and select one with Enter or Space. Motion is off under reduced-motion settings. Phones use the complete genre board with standing bars. Hub data and the map refresh every 30 seconds while visible. A won season shows as a "Season N champion" tile with a small crest ([PROFILES.md](PROFILES.md), "Showcase strip"); there is no season banner.
 
 
 ### Dedicated Plays channel

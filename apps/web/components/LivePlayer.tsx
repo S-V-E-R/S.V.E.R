@@ -5,6 +5,7 @@ import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalSt
 import { send, useLoad } from "../lib/client-api";
 import { PlayerEffects } from "./BoardEffects";
 import { ReportButton, TakeDownLink } from "./Report";
+import { LocalTime } from "./Text";
 import { Turnstile } from "./Turnstile";
 import { UpNext } from "./UpNext";
 import { RecordedPlayer } from "./RecordedPlayer";
@@ -423,7 +424,7 @@ function WarActivityNote({ war }: { war: WarActivity }) {
     seen.current = war.code;
     setSpoken(war.title);
   }, [war.code, war.title]);
-  const when = war.checkpoint_at ? new Date(war.checkpoint_at).toLocaleString("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" }) + " UTC" : null;
+  const when = war.checkpoint_at ? <LocalTime iso={war.checkpoint_at} /> : null;
   return <aside className="war-activity panel" aria-labelledby="war-activity-title">
     <h2 id="war-activity-title">{war.title}</h2>
     <p className="war-activity-links">{war.code === "signed_out" && <><Link href="/login">Log in</Link>{" · "}</>}{war.code === "no_faction" && <><Link href="/welcome">Choose your side</Link>{" · "}</>}{war.code === "unverified" && <><Link href="/account">Account security</Link>{" · "}</>}{war.faction && <Link href={`/factions/${war.faction}#objective`}>This week&apos;s objective</Link>}{war.faction && " · "}<Link href="/war-map">War map</Link></p>
