@@ -749,8 +749,8 @@ pub async fn view(
     .await?;
     let (slow, links, words, fade, signatures, min_loyalty) =
         settings.unwrap_or((0, false, vec![], 30, true, 0));
-    let min_account_days: i16 = sqlx::query_scalar(
-        "SELECT coalesce((SELECT min_account_days FROM chat_settings WHERE channel_id=$1),0::smallint)",
+    let (min_account_days, keep_history): (i16, bool) = sqlx::query_as(
+        "SELECT coalesce(s.min_account_days,0::smallint),coalesce(s.keep_history,false) FROM (SELECT 1) x LEFT JOIN chat_settings s ON s.channel_id=$1",
     )
     .bind(&channel)
     .fetch_one(&app.db)
@@ -784,7 +784,7 @@ pub async fn view(
         "role": role.name(),
         "spike": spike,
         "followers_only_until": followers_only(&app, &channel).await?,
-        "settings": {"slow_mode_seconds": slow, "block_links": links, "banned_words": words, "overlay_fade_seconds": fade, "allow_signatures": signatures, "min_loyalty": min_loyalty, "min_account_days": min_account_days, "gifs": crate::chat::gif_setting(&app, &channel).await?},
+        "settings": {"slow_mode_seconds": slow, "block_links": links, "banned_words": words, "overlay_fade_seconds": fade, "allow_signatures": signatures, "min_loyalty": min_loyalty, "min_account_days": min_account_days, "keep_history": keep_history, "gifs": crate::chat::gif_setting(&app, &channel).await?},
         "moderators": moderators, "vips": vips, "restrictions": restrictions, "log": log, "reviews": reviews,
     })))
 }
@@ -1210,6 +1210,9 @@ pub struct Settings {
     /// Minimum account age to chat, in days (0 off, up to 90).
     #[serde(default)]
     min_account_days: Option<i16>,
+    /// Past streams' chat still shows in a new one (default off: each stream starts fresh).
+    #[serde(default)]
+    keep_history: Option<bool>,
 }
 pub async fn save_settings(
     State(app): State<App>,
@@ -1277,9 +1280,9 @@ pub async fn save_settings(
     .bind(&channel)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("UPDATE chat_settings SET slow_mode_seconds=$2,block_links=$3,banned_words=$4,overlay_fade_seconds=coalesce($5,overlay_fade_seconds),allow_signatures=coalesce($6,allow_signatures),min_loyalty=coalesce($7,min_loyalty),gifs=coalesce($8,gifs),min_account_days=coalesce($9,min_account_days) WHERE channel_id=$1")
-        .bind(&channel).bind(input.slow_mode_seconds).bind(input.block_links).bind(&words).bind(input.overlay_fade_seconds).bind(input.allow_signatures).bind(input.min_loyalty).bind(&input.gifs).bind(input.min_account_days).execute(&mut *tx).await?;
-    log(&mut tx, &channel, &user.id, role, "settings", None, None, json!({"slow_mode_seconds": input.slow_mode_seconds, "block_links": input.block_links, "banned_words": words.len(), "min_loyalty": input.min_loyalty, "gifs": input.gifs, "min_account_days": input.min_account_days}), &reason).await?;
+    sqlx::query("UPDATE chat_settings SET slow_mode_seconds=$2,block_links=$3,banned_words=$4,overlay_fade_seconds=coalesce($5,overlay_fade_seconds),allow_signatures=coalesce($6,allow_signatures),min_loyalty=coalesce($7,min_loyalty),gifs=coalesce($8,gifs),min_account_days=coalesce($9,min_account_days),keep_history=coalesce($10,keep_history) WHERE channel_id=$1")
+        .bind(&channel).bind(input.slow_mode_seconds).bind(input.block_links).bind(&words).bind(input.overlay_fade_seconds).bind(input.allow_signatures).bind(input.min_loyalty).bind(&input.gifs).bind(input.min_account_days).bind(input.keep_history).execute(&mut *tx).await?;
+    log(&mut tx, &channel, &user.id, role, "settings", None, None, json!({"slow_mode_seconds": input.slow_mode_seconds, "block_links": input.block_links, "banned_words": words.len(), "min_loyalty": input.min_loyalty, "gifs": input.gifs, "min_account_days": input.min_account_days, "keep_history": input.keep_history}), &reason).await?;
     tx.commit().await?;
     if input.allow_signatures.is_some() {
         // Open chats pick up the signature setting now, with their emotes.

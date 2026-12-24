@@ -290,6 +290,7 @@ struct Broadcast {
     reconnect_deadline: Option<DateTime<Utc>>,
     recv_bytes: Option<i64>,
     checked_at: Option<DateTime<Utc>>,
+    confirmed_live_at: Option<DateTime<Utc>>,
 }
 async fn current(db: &mut PgConnection, owner: &str) -> Result<Option<Broadcast>> {
     Ok(
@@ -1396,6 +1397,7 @@ pub async fn tick(app: &App) -> Result<()> {
     let owners: Vec<String> = sqlx::query_scalar("SELECT owner_id FROM broadcasts WHERE state<>'ENDED' ORDER BY checked_at NULLS FIRST,id LIMIT 100")
         .fetch_all(&app.db).await?;
     for owner in owners {
+        let mut started = false;
         let mut tx = app.db.begin().await?;
         // Checkpoints can grant FK-backed rewards; acquire their barrier before account locks.
         crate::factions::lock(&mut tx)
@@ -1439,13 +1441,14 @@ pub async fn tick(app: &App) -> Result<()> {
                             "height":stream["video"]["height"].as_u64(),"input_kbps":kbps,
                             "codec_warning":video.is_some()&&!compatible,
                             "bitrate_warning":kbps.is_some_and(|n|n>8000.0),"bitrate_warning_provisional":true});
-                        sqlx::query("UPDATE broadcasts SET confirmed_live_at=CASE WHEN $2 AND $3 THEN coalesce(confirmed_live_at,clock_timestamp()) ELSE confirmed_live_at END,state=CASE WHEN $2 AND $3 THEN 'LIVE' ELSE state END,recv_bytes=$4,health=$5::jsonb||jsonb_strip_nulls(jsonb_build_object('keyframe_seconds',health->'keyframe_seconds','b_frames',health->'b_frames','b_frames_seen',health->'b_frames_seen','keyframe_warning',health->'keyframe_warning','probed_at',health->'probed_at','captions',health->'captions')),observed_at=CASE WHEN $3 THEN clock_timestamp() ELSE observed_at END WHERE id=$1 AND state IN ('STARTING','LIVE')")
+                        sqlx::query("UPDATE broadcasts SET chat_seq=CASE WHEN $2 AND $3 AND confirmed_live_at IS NULL THEN nextval(pg_get_serial_sequence('chat_messages','seq')) ELSE chat_seq END,confirmed_live_at=CASE WHEN $2 AND $3 THEN coalesce(confirmed_live_at,clock_timestamp()) ELSE confirmed_live_at END,state=CASE WHEN $2 AND $3 THEN 'LIVE' ELSE state END,recv_bytes=$4,health=$5::jsonb||jsonb_strip_nulls(jsonb_build_object('keyframe_seconds',health->'keyframe_seconds','b_frames',health->'b_frames','b_frames_seen',health->'b_frames_seen','keyframe_warning',health->'keyframe_warning','probed_at',health->'probed_at','captions',health->'captions')),observed_at=CASE WHEN $3 THEN clock_timestamp() ELSE observed_at END WHERE id=$1 AND state IN ('STARTING','LIVE')")
                             .bind(&b.id).bind(compatible).bind(fresh).bind(bytes).bind(health).execute(&mut *tx).await?;
                         // Going live: a charity chosen beforehand makes it a charity stream.
                         if compatible && fresh && b.state == "STARTING" {
                             crate::shine::sync(&mut tx, Some(&owner))
                                 .await
                                 .map_err(|_| Error::internal())?;
+                            started = b.confirmed_live_at.is_none();
                         }
                     }
                 } else if b.state != "STARTING" {
@@ -1460,6 +1463,10 @@ pub async fn tick(app: &App) -> Result<()> {
                 .await?;
         }
         tx.commit().await?;
+        // The mark is saved; a failure here only leaves open chats as they are until they reload.
+        if started && crate::chat::stream_started(app, &owner).await.is_err() {
+            eprintln!("chat_event=fresh outcome=failed");
+        }
     }
     if let Some(state) = snapshot {
         // Catch a publish accepted just after a rotation/stop's first SRS check.

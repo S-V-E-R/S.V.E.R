@@ -702,3 +702,169 @@ pub async fn exercise(e: &Env) {
     // Later lifecycle checks update every user row, so leave only the stream owner behind.
     e.sql("DELETE FROM users WHERE id LIKE 'chat-%'").await;
 }
+
+/// Each stream starts with a fresh chat, for pages already open too, unless the channel keeps its
+/// past chat (docs/LIVE_STREAMS.md, "Fresh chat each stream").
+pub async fn fresh_each_stream(e: &Env, key: &str) {
+    e.sql("DELETE FROM chat_messages WHERE channel_id='stream-owner'")
+        .await;
+    e.sql("DELETE FROM outside_chat_messages WHERE channel_id='stream-owner'")
+        .await;
+    // A new viewer for each line: one person may only send two a second.
+    let line = |n: u8, body: &'static str| async move {
+        let viewer = person(e, &format!("fresh-{n}"), &format!("FreshViewer{n}"), true).await;
+        let (status, sent) = say(e, &viewer, body).await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        sent["message"]["id"].clone()
+    };
+    let goes_live = |client: &'static str| async move {
+        assert_eq!(e.hook(key, client, "publish").await, StatusCode::OK);
+        for bytes in [1000, 2000] {
+            e.publishing(key, client, bytes);
+            sver::streams::tick(&e.app).await.unwrap();
+        }
+        assert_eq!(e.mine().await["broadcast"]["state"], "LIVE");
+    };
+    // The media server goes quiet, and the minute to reconnect (or to start) runs out.
+    let ends = || async {
+        e.fake.lock().unwrap().streams.clear();
+        sver::streams::tick(&e.app).await.unwrap();
+        e.sql(
+            "UPDATE broadcasts SET reconnect_deadline=clock_timestamp() WHERE state='RECONNECTING'",
+        )
+        .await;
+        e.sql("UPDATE broadcasts SET startup_deadline=clock_timestamp() WHERE state='STARTING'")
+            .await;
+        sver::streams::tick(&e.app).await.unwrap();
+        assert_eq!(e.mine().await["broadcast"]["state"], "ENDED");
+    };
+    let shown = || async {
+        bodies(
+            &call(e, "GET", "/api/channels/streamer/chat", None, Value::Null)
+                .await
+                .1,
+        )
+    };
+    let settings = |extra: Value| async move {
+        let mut body = json!({"slow_mode_seconds":0,"block_links":false,"banned_words":[]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (status, saved) = e
+            .request(
+                "PUT",
+                "/api/channels/streamer/chat/settings",
+                body,
+                true,
+                true,
+                false,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        e.call("GET", "/api/channels/streamer/chat/moderation", Value::Null)
+            .await["settings"]["keep_history"]
+            .clone()
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = sver::router(e.app.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let mut request = format!("ws://{address}/api/chat/ws?channel=streamer")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("origin", e.app.config.origin.parse().unwrap());
+
+    // Chat from before the stream, with a pin and a line from a linked platform.
+    let pinned = line(1, "from last time").await;
+    e.sql("INSERT INTO outside_chat_messages(id,channel_id,platform,sender_id,sender_name,sender_login,body) VALUES('twitch:fresh','stream-owner','twitch','f1','Fresh','fresh','from Twitch last time')").await;
+    let (status, _) = e
+        .request(
+            "PUT",
+            "/api/channels/streamer/chat/pin",
+            json!({"message_id":pinned}),
+            true,
+            true,
+            false,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (mut open, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let before = next_json(&mut open).await;
+    assert_eq!(bodies(&before), ["from last time", "from Twitch last time"]);
+    assert!(before["fresh"].is_null());
+
+    // A new stream clears it, on pages already open too. The pin stays.
+    goes_live("fresh-1").await;
+    let fresh = next_of(&mut open, "snapshot").await;
+    assert_eq!(fresh["fresh"], true);
+    assert_eq!(fresh["messages"], json!([]));
+    assert_eq!(fresh["pinned"]["id"], pinned);
+    assert!(fresh["emotes"].is_array());
+    assert!(shown().await.is_empty());
+    line(2, "hello stream").await;
+    assert_eq!(
+        next_of(&mut open, "message").await["message"]["body"],
+        "hello stream"
+    );
+    assert_eq!(shown().await, ["hello stream"]);
+
+    // A dropped connection that comes back is the same stream: its chat goes on.
+    assert_eq!(e.hook(key, "fresh-1", "unpublish").await, StatusCode::OK);
+    goes_live("fresh-2").await;
+    line(3, "still here").await;
+    loop {
+        let frame = next_json(&mut open).await;
+        assert_ne!(frame["type"], "snapshot", "a reconnect clears nothing");
+        if frame["type"] == "message" {
+            break;
+        }
+    }
+    // Offline, and after a start that never went live, the last stream's chat is still there.
+    ends().await;
+    assert_eq!(shown().await, ["hello stream", "still here"]);
+    assert_eq!(e.hook(key, "fresh-failed", "publish").await, StatusCode::OK);
+    ends().await;
+    assert_eq!(shown().await, ["hello stream", "still here"]);
+
+    // Kept: everything from before shows again, and the next stream leaves open pages alone.
+    assert_eq!(settings(json!({})).await, false, "fresh is the default");
+    assert_eq!(settings(json!({"keep_history":true})).await, true);
+    assert_eq!(settings(json!({})).await, true, "left out, it stays");
+    let all = [
+        "from last time",
+        "from Twitch last time",
+        "hello stream",
+        "still here",
+    ];
+    assert_eq!(shown().await, all);
+    goes_live("fresh-3").await;
+    assert_eq!(shown().await, all);
+    line(4, "third stream").await;
+    loop {
+        let frame = next_json(&mut open).await;
+        assert_ne!(frame["type"], "snapshot", "a kept chat isn't cleared");
+        if frame["type"] == "message" {
+            break;
+        }
+    }
+    // Turned off again: only this stream's.
+    assert_eq!(settings(json!({"keep_history":false})).await, false);
+    assert_eq!(shown().await, ["third stream"]);
+
+    ends().await;
+    server.abort();
+    e.sql("DELETE FROM chat_messages WHERE channel_id='stream-owner'")
+        .await;
+    e.sql("DELETE FROM outside_chat_messages WHERE id='twitch:fresh'")
+        .await;
+}

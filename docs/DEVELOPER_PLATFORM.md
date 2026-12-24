@@ -78,7 +78,7 @@ One WebSocket, `wss://sver.tv/api/events`, where apps subscribe to topics instea
   - `channel:{name}:moderation`
   - `channel:{name}:raid:incoming`
 - **User topics** (that user's token): `user:{name}:notifications` and `user:{name}:whispers`, the latter once DMs exist.
-- **Chat** is a topic, `chat:{name}`, with `chat:write` used through the same socket. Bots can opt out of join and leave noise (Mixer's `optOutEvents`) and fetch the last 50 messages with `history` on connect.
+- **Chat** is a topic, `chat:{name}`, with `chat:write` used through the same socket. Bots can opt out of join and leave noise (Mixer's `optOutEvents`) and fetch the last 50 messages with `history` on connect (from the current or latest stream, unless the channel keeps past chat: docs/LIVE_STREAMS.md, "Fresh chat each stream").
 - **Privacy:**
   - Events never include email, IP address or internal IDs, and they follow blocks: a user's own private stream of events never shows people they've blocked.
   - Under-18 accounts never appear by name in public events.

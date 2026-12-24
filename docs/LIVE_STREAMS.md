@@ -260,6 +260,16 @@ Correlate WebRTC leases with actual SRS sessions where possible. CDN playback he
 - **Proposed:** chat remains available while a public channel is offline. Public history is always capped at the latest 100 visible messages; ordinary message bodies expire after seven days. A report retains its separate snapshot under Module 2's retention rule. No VOD chat replay or archive UI is added.
 - Bound connection count, outbound buffers and send rates. Disconnect a lagging reader with a resumable error instead of retaining an unbounded queue. Deployment initially runs one API instance; multi-instance fanout must be established and tested before adding replicas. Do not introduce Redis only to duplicate Postgres state in this first implementation.
 
+### Fresh chat each stream
+Joe's direction, December 24, 2026 (migration 0231): each stream starts with an empty chat unless the streamer keeps past chat.
+
+- **The setting:** Creator Studio → Chat → Rules, "Keep chat from past streams" (`chat_settings.keep_history`), off by default for every channel, existing ones included. Like the other chat rules, the owner, moderators and staff can change it, and the change is logged. It applies the next time a chat loads.
+- **Where a chat begins:** when a broadcast is first confirmed live, it records the current chat sequence (`broadcasts.chat_seq`). A channel's own chat shows only messages after its latest stream's mark, still at most the latest 100 from the last seven days, linked platforms' lines and the bot's included. That covers the site, pop-out, OBS dock and overlay, the mobile app and the `history` call apps use.
+- **Open chats** are cleared as the stream goes live, by a new `snapshot` frame with `fresh: true`. With past chat kept, they are left alone.
+- **What doesn't clear it:** a dropped connection that returns within its 60 seconds (the same broadcast), or a start that never goes live. After the stream ends, its chat stays until the next stream begins. A drop longer than 60 seconds ends the broadcast, so coming back is a new stream with a fresh chat.
+- **What stays:** the pinned message, until it's removed. Nothing is deleted early: hidden messages keep their seven-day expiry, and reports, moderation evidence, analytics and recordings' chat are unaffected. MAGNet's Hype rooms and a co-stream's shared chat keep their own history.
+- Broadcasts from before the change have no mark, so a channel's chat is first cleared by its next stream.
+
 ## Channel moderation and blocking
 
 **Proposed permissions:**
