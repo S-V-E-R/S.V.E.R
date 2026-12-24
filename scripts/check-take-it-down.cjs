@@ -186,6 +186,25 @@ async function submit(node) { await act(async () => node.dispatchEvent(new Event
     video.currentTime=5;
     await act(async()=>video.dispatchEvent(new Event("ended")));
     assert.deepEqual(beats.map(b=>b.media_time),[0,5],"Short playback reports real boundary positions");
+    // A reported private message: scrambled text never shows, and messages load only on a click.
+    const { default: Reports } = compile("apps/web/app/admin/reports/queue.tsx", { "../../../lib/client-api": client, "next/link": ({ href, children }) => React.createElement("a", { href }, children) });
+    const opens = [];
+    let opened = { ok: false, status: 404, headers: new Headers(), json: async () => ({ error: "Not found" }) };
+    global.fetch = async url => {
+      if (url.includes("/dm-reports/")) { opens.push(url); return opened; }
+      return { ok: true, status: 200, json: async () => ({ next_cursor: null, interim_restrictions: [], pending_appeals: 0, groups: [{ target_type: "dm_message", target_id: "m2", username: "SyntheticSender", count: 1, reasons: ["HARASSMENT"], oldest: now, current: { sealed: true, deleted: false }, history: [],
+        reports: [{ id: "r1", reason: "HARASSMENT", note: "", field: null, created_at: now, snapshot: { field: null, value: { sealed: "SYNTHETIC-SCRAMBLED", messages: 2 } } }] }] }) };
+    };
+    await act(async () => root.render(React.createElement(Reports)));
+    assert.match(document.querySelector("section h2").textContent, /^private message/);
+    assert.doesNotMatch(document.body.textContent, /SYNTHETIC-SCRAMBLED|sealed/);
+    assert.equal(opens.length, 0, "Every opening is logged, so only a click opens one");
+    await act(async () => button("Read the reported messages").click());
+    assert.match(document.querySelector('[role="alert"]').textContent, /signed out/);
+    opened = { ok: true, status: 200, json: async () => ({ reported: "m2", messages: [{ id: "m1", sender: "Reporter", body: "Synthetic earlier", created_at: now }, { id: "m2", sender: "SyntheticSender", body: "Synthetic reported", created_at: now }] }) };
+    await act(async () => button("Read the reported messages").click());
+    assert.deepEqual(opens, ["/api/admin/dm-reports/r1", "/api/admin/dm-reports/r1"]);
+    assert.match(document.activeElement.textContent, /Reported message.*Synthetic reported/, "Focus lands on the reported message");
     console.log("Take It Down form checks passed: anonymous required fields, location prefill, independent challenges, error recovery, receipt and private status lookup.");
     console.log("Staff removal checks passed: saved minor flag and preservation reference, safe audit text, notice failures and refreshed provider acceptance.");
   } finally {

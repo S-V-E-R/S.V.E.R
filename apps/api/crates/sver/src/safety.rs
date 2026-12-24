@@ -316,6 +316,21 @@ pub async fn report(
     } else {
         None
     };
+    // Staff hear at once about the first open report someone files on a live stream or a private
+    // message. S.V.E.R's own match report doesn't count: it only pushes, so staff without push
+    // haven't heard. The lock makes two people reporting it together count as one.
+    let urgent = match crate::staff_push::urgent(&input.target_type) {
+        Some(thing) => {
+            lock_reports(&mut tx, &input.target_type, &target.target_id).await?;
+            let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reports WHERE target_type=$1 AND target_id=$2 AND status='OPEN' AND reason<>'removal_match')")
+                .bind(&input.target_type)
+                .bind(&target.target_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            (!open).then_some(thing)
+        }
+        None => None,
+    };
     // A repeat report on the same open target only updates the note.
     let report:String=sqlx::query_scalar("INSERT INTO reports(id,reporter_id,target_type,target_id,target_user_id,target_username,field,reason,note,snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (reporter_id,target_type,target_id) WHERE status='OPEN' DO UPDATE SET note=EXCLUDED.note RETURNING id")
         .bind(new_id())
@@ -332,6 +347,26 @@ pub async fn report(
         .await?;
     if crate::videos::review::is_video(&input.target_type) {
         crate::videos::review::hold(&mut tx, &target.target_id, "REPORT", &report, false).await?;
+    }
+    if let Some(thing) = urgent {
+        // A savepoint: an alert that can't be queued never loses the report, which the daily
+        // summary still counts.
+        let mut alert = sqlx::Connection::begin(&mut *tx).await?;
+        match crate::staff_push::reported(
+            &app,
+            &mut alert,
+            &input.target_type,
+            thing,
+            &target.owner_id,
+        )
+        .await
+        {
+            Ok(()) => alert.commit().await?,
+            Err(_) => {
+                alert.rollback().await?;
+                log("report_alert", "failed");
+            }
+        }
     }
     tx.commit().await?;
     log("report_filed", "ok");
@@ -1272,6 +1307,16 @@ pub struct ActionInput {
     interim_hours: Option<i64>,
     strike: Option<StrikeInput>,
 }
+/// Filing an urgent report and closing the reports on the same thing wait for each other, so a new
+/// report never counts one that is just closing as already open.
+async fn lock_reports(db: &mut PgConnection, kind: &str, id: &str) -> Res<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('report:'||$1||':'||$2,0))")
+        .bind(kind)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
 /// POST /api/admin/reports/{target_type}/{target_id}/actions: closes every open report on the target.
 pub async fn admin_action(
     State(app): State<App>,
@@ -1291,6 +1336,7 @@ pub async fn admin_action(
     }
     let note = note(input.note.as_deref(), "note", true)?;
     let mut tx = app.db.begin().await?;
+    lock_reports(&mut tx, &kind, &id).await?;
     let reports: Vec<(String, Value)> = sqlx::query_as("SELECT id,snapshot FROM reports WHERE target_type=$1 AND target_id=$2 AND status='OPEN' ORDER BY created_at FOR UPDATE").bind(&kind).bind(&id).fetch_all(&mut *tx).await?;
     // Another staff member (or a double click) already handled these reports: striking again would
     // be a second strike for one violation. Strikes without a report go through the user page;
@@ -1924,4 +1970,22 @@ pub async fn tick(app: &App) -> Res<()> {
     // per tick (channel_moderation_log_evidence finds them).
     sqlx::query("UPDATE channel_moderation_log SET detail=detail-'chat'-'clip' WHERE ctid IN (SELECT ctid FROM channel_moderation_log WHERE detail ? 'chat' AND created_at<=now()-interval '90 days' LIMIT 1000)").execute(&app.db).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_reports_queue_can_filter_every_kind_people_can_report() {
+        let page = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../web/app/admin/reports/queue.tsx"
+        ))
+        .unwrap();
+        for kind in super::TARGETS {
+            assert!(
+                page.contains(&format!("<option value=\"{kind}\">")),
+                "{kind}"
+            );
+        }
+    }
 }
