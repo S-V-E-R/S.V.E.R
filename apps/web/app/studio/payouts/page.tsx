@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useState } from "react";
 import { Section } from "../../../components/Form";
 import { send, useLoad } from "../../../lib/client-api";
+import { dollars as money } from "../../../lib/format";
 
 type Payouts = {
   available: boolean;
@@ -17,7 +18,6 @@ type Tier = { name: string; split: number; next: { name: string } | null };
 type Account = { has_password: boolean; reauthenticated: boolean };
 type Run = { id: string; kind: "payday" | "early_standard" | "early_instant" | "final"; amount_cents: number; fee_cents: number; status: string; error: string | null; created_at: string };
 type Summary = { available_cents: number; pending_cents: number; next_payday: string; early: { limit_cents: number; used_today: boolean; percent: number; instant_fee_percent: number }; enabled: boolean; held: boolean; history: Run[] };
-const money = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 // Earnings accrue in tenths of a cent and round down only at payout.
 const tenths = (t: number) => money(Math.floor(t / 10));
 const KIND = { payday: "Payday", early_standard: "Early Pay (standard)", early_instant: "Early Pay (instant)", final: "Final payout" };
