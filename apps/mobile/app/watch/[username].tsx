@@ -21,7 +21,9 @@ import { isChannelHeader, isChannelRedirect, streamCards, type ChannelHeader, ty
 import { Avatar, Button, IconButton, Notice, SectionHead, Skeleton, type } from "../../src/ui";
 import { playbackKey } from "../../src/urls";
 
-type Pane = "play" | "chat";
+type Pane = "play" | "board" | "chat";
+// CrowdSync events that belong to the Play pane; the board has its own.
+const PLAY_EVENTS = new Set(["poll", "counters", "rally", "surge"]);
 
 // Sideways, the chat panel opens by default only if the viewer had it open last time this session.
 let panelWasOpen = false;
@@ -48,7 +50,9 @@ export default function WatchScreen() {
   const [suggested, setSuggested] = useState<{ items: Card[]; minute: number } | null>(null);
   const [crowd, setCrowd] = useState(false);
   const [picked, setPicked] = useState<Pane | null>(null);
-  const [dots, setDots] = useState({ play: false, chat: false });
+  const [dots, setDots] = useState({ play: false, board: false, chat: false });
+  // What the board panel last said; until it has loaded, the channel header answers.
+  const [board, setBoard] = useState<boolean | null>(null);
   const [panel, setPanel] = useState(panelWasOpen);
   const [keyboard, setKeyboard] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -74,7 +78,7 @@ export default function WatchScreen() {
 
   // The channel header is heavy: once per open (and again after signing in), never on the 15 s poll.
   // A failed fetch tries again in 15 s, since it decides the Play pane (Plays, board) and Follow.
-  // The CrowdSync check decides whether a channel without Plays or a board still has a Play pane.
+  // The CrowdSync check decides whether a channel without Plays still has a Play pane.
   useEffect(() => {
     if (!username) return;
     let gone = false;
@@ -112,16 +116,21 @@ export default function WatchScreen() {
   }, []);
 
   const channel = header?.channel;
-  const hasPlay = !!(channel?.plays || channel?.board || crowd);
-  // Play opens first when the channel has Plays or a board; once the viewer picks, it never flips on its own.
-  const tab: Pane = hasPlay ? picked ?? (channel?.plays || channel?.board ? "play" : "chat") : "chat";
+  const hasPlay = !!(channel?.plays || crowd);
+  const hasBoard = board ?? !!channel?.board;
+  // Plays opens first, then the board the channel had when Watch opened; once the viewer picks, it never flips on its own.
+  const opens: Pane = channel?.plays ? "play" : channel?.board && hasBoard ? "board" : "chat";
+  const tab: Pane = (picked === "play" && !hasPlay) || (picked === "board" && !hasBoard) ? opens : picked ?? opens;
   const choose = (pane: Pane) => { setPicked(pane); setDots(d => ({ ...d, [pane]: false })); };
   const onUnread = useCallback(() => setDots(d => (d.chat ? d : { ...d, chat: true })), []);
   useEffect(() => {
-    const sub = DeviceEventEmitter.addListener(BOARD_EVENT, (detail: { channel: string }) => {
+    const sub = DeviceEventEmitter.addListener(BOARD_EVENT, (detail: { channel: string; event: { type: string } }) => {
       if (detail.channel !== username.toLowerCase()) return;
-      setCrowd(true);
-      if (tab !== "play") setDots(d => (d.play ? d : { ...d, play: true }));
+      // "board": a new version is live. Presses are constant and mark nothing.
+      const pane = PLAY_EVENTS.has(detail.event.type) ? "play" : detail.event.type === "board" ? "board" : null;
+      if (!pane) return;
+      if (pane === "play") setCrowd(true);
+      if (tab !== pane) setDots(d => (d[pane] ? d : { ...d, [pane]: true }));
     });
     return () => sub.remove();
   }, [username, tab]);
@@ -259,18 +268,22 @@ export default function WatchScreen() {
           </View>
         ) : bar}
         {!landscape && error && live ? <Notice onRetry={() => { void load(); }}>{error}</Notice> : null}
-        {!landscape && panes && hasPlay ? (
-          <Tabs value={tab} onChange={choose} items={[{ key: "play", label: "Play", dot: dots.play && tab !== "play" }, { key: "chat", label: "Chat", dot: dots.chat && tab !== "chat" }]} />
+        {!landscape && panes && (hasPlay || hasBoard) ? (
+          <Tabs value={tab} onChange={choose} items={([["play", "Play", hasPlay], ["board", "Board", hasBoard], ["chat", "Chat", true]] as const).filter(([, , on]) => on).map(([key, label]) => ({ key, label, dot: dots[key] && tab !== key }))} />
         ) : null}
         {panes ? (
           <>
             <View style={[styles.fill, (landscape || tab !== "play") && styles.hidden]}>
               <ScrollView contentContainerStyle={[styles.play, { paddingBottom: insets.bottom + space.m }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-                {/* SVER Plays' game controls (Plays channels only), then CrowdSync: polls, rally, counters, Surge and the board. */}
+                {/* SVER Plays' game controls (Plays channels only), then CrowdSync's polls, rally, counters and Surge. */}
                 <PlaysControls username={username} />
                 <Crowd username={username} />
-                <Board username={username} />
                 <Text style={type.small}>Polls, predictions, Rally and Surge show up here when the streamer starts them.</Text>
+              </ScrollView>
+            </View>
+            <View style={[styles.fill, (landscape || tab !== "board") && styles.hidden]}>
+              <ScrollView contentContainerStyle={[styles.play, { paddingBottom: insets.bottom + space.m }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
+                <Board username={username} onHas={setBoard} />
               </ScrollView>
             </View>
             <View style={[styles.fill, !landscape && tab !== "chat" && styles.hidden]}>
@@ -309,7 +322,7 @@ function Actions({ children }: { children: ReactNode }) {
   return <View style={styles.actions}>{children}</View>;
 }
 
-/** The Play / Chat switch. The dot marks a pane that changed while it was tucked away. */
+/** The Play / Board / Chat switch. The dot marks a pane that changed while it was tucked away. */
 function Tabs({ items, value, onChange }: { items: { key: Pane; label: string; dot: boolean }[]; value: Pane; onChange: (pane: Pane) => void }) {
   const { colors } = useAuth();
   return (

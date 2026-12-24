@@ -28,7 +28,7 @@ The S.V.E.R Plays controller is the first CrowdSync board. It is built when Play
 - **No spending leaderboards.** Nothing ranks people by how much they spent.
 - **Fair for every viewer, whatever their delay.** Server events carry the broadcast's stream time. Each viewer's player shows an effect when its own playback reaches that moment, so a CDN viewer (3–5 seconds behind) sees the effect in sync with the video, the same as a WebRTC viewer (about 1 second). Timed windows (polls, prediction locks, Plays votes) close by stream time, not wall-clock time, so delayed viewers get the same window.
 - **One place for effects.** If the streamer's OBS overlay is connected, effects appear only in the video; otherwise they appear on the page over the player, synced to stream time. Never both.
-- **Light pages.** The board panel loads only when opened, shares the existing chat WebSocket, respects reduced-motion settings, and has a "reduce effects" toggle.
+- **Light pages.** The board panel is open when the page loads (Joe, December 24, 2026; before, it loaded only when opened), loads nothing while the viewer keeps it hidden, shares the existing chat WebSocket, respects reduced-motion settings, and has a "reduce effects" toggle.
 - **Channel rules apply.** Channel bans and timeouts block pressing; text inputs go through the channel's banned-word and link rules.
 
 ## Boards
@@ -87,7 +87,7 @@ Decided October 3, 2026: Surge comes back driven by **participation, not money**
 
 Phase 1, Boards (October 6, 2026; migration 0034, `boards.rs`, `tests/streams/boards.rs`):
 
-- **Studio → Board:** four templates (Hype buttons, Community goal, Shout-outs, Arcade), a builder of up to 4 screens × 24 controls on a 4-column grid, drafts, test mode and a publish checklist. Publishing makes a new version and starts goals over; editing never changes the live board.
+- **Studio → Board:** five templates (Starter board, added December 24, 2026, Hype buttons, Community goal, Shout-outs, Arcade), a builder of up to 4 screens × 24 controls on a 4-column grid, drafts, test mode and a publish checklist. Publishing makes a new version and starts goals over; editing never changes the live board.
 - **Controls:** button, label, text input (one line of 1–200 characters, through the channel's banned-word and link rules, with hidden, text-reordering and piled-up characters refused as in chat), goal (each press adds its cost, or 1 when free; it closes when full) and joystick (free, relayed live, not stored). Each has a cost in Engagement Valor (0–100,000), a per-viewer cooldown (up to an hour), an optional per-stream limit (counted across everyone), an audience (everyone signed in, followers, subscribers, moderators) and an effect from the library: confetti, hearts, fireworks, stars, rain, shake, spotlight.
 - **Who can press:** a verified account with a Counted or Trusted playback lease on the channel's live broadcast. Guests, unverified accounts, excluded sessions, banned or timed-out viewers, viewers blocked from the board and blocked users can't. The owner uses test mode.
 - **Reliability:** a press (idempotent by its client ID), its Engagement Valor charge, goal progress and webhook delivery are written in one transaction, under a per-control lock, so a crash never charges without a press.
@@ -229,6 +229,18 @@ From a review against MixPlay: the server side holds up, but a developer can't s
 - **Analytics:** Studio → Analytics gets a Board section: presses and distinct viewers per control per stream, Engagement Valor spent, and refunds. Never per-viewer spend.
 - **Crowd input:** a joystick can be "crowd average": S.V.E.R sends the game one averaged move 10 times a second instead of every viewer's.
 - **New controls:** slider, and a choice button (pick one of up to 4). Click-on-video and custom HTML controls stay deferred ([DEVELOPER_PLATFORM.md](DEVELOPER_PLATFORM.md), Section 4).
+
+**Viewer panel, as built (December 24, 2026; no migration; `components/Board.tsx`, `components/WatchLayout.tsx`, `lib/stored.ts`, `boards.rs`, `scripts/check-board.cjs`, `tests/streams/boards.rs`).** Joe's decision: viewers barely saw the board, so the panel comes before game control. Analytics, crowd input and the new controls above are not built.
+
+- **Open from the start.** On wide screens the board sits at the top of chat's column, in view without scrolling. The player keeps its size, chat keeps the room it needs, and a taller board scrolls inside its own panel. In a short window, chat's list of the week's most loyal steps aside for it. "Move under the player" and "Move above chat" switch between the two places, and "Hide" folds it to its heading; both choices are remembered in the browser. With chat hidden, the board goes under the player. In theater it shows only above chat.
+- **Phones:** a Board tab between Play and Chat, on the website and in the app. A channel's board opens first (Plays does on a Plays channel). Play keeps Plays, polls, predictions, counters, rallies and Surge.
+- **Boards that come and go:** a board published while someone is watching appears, with its tab, without a reload, and never moves anyone out of chat. One taken down goes the same way.
+- **Kept current:** the panel re-reads the board every minute while the page is in view, because no event announces the balance a viewer earns by watching or the stream starting and ending.
+- **Feedback:** a press spreads a diamond from the button's middle, and a cooldown draws a ring that empties beside the seconds left. "Reduce effects" and the system's reduced-motion setting turn the spread off. In the app the press uses Android's own ripple.
+- **Narrow panels** (above chat, and on phones) have two columns; goals, text inputs, labels, joysticks and any control two or more columns wide take a whole row, as the app already did. The app now draws a button's color and icon. Costs say "Engagement Valor", not "EV".
+- **Starter board:** while nothing is published, Studio → Board opens with a picture of a ready-made board (Hearts and Stars free, Confetti 25, Shake 50, a message on stream 50, and a 500-point fireworks goal; **Proposed** costs) and "Switch it on", which saves it as the draft and publishes it, asking first when a draft would be replaced. It is also the first template.
+- **Take it down:** Studio → Board → Test and publish takes the published board off the channel and keeps the draft. While a game has set the board, "Take it back" is the way instead.
+- **`/crowdsync`** now opens with what a board is and how to use one when watching, streaming or making a game, and shows the starter board. The catalog and its search appear once something is listed.
 
 ## Not in this module
 

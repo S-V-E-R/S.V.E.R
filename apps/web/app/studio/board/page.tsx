@@ -2,7 +2,7 @@
 import { StatusMark } from "../../../components/shell/Icons";
 import Link from "next/link";
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import type { BoardDef, Control } from "../../../components/Board";
+import { BoardPreview, type BoardDef, type Control } from "../../../components/Board";
 import { BoardBuilder } from "../../../components/BoardBuilder";
 import { EffectStage, useShown, type BoardEvent } from "../../../components/BoardEffects";
 import { CopyButton } from "../../../components/CopyButton";
@@ -119,14 +119,25 @@ export default function StudioBoard() {
     try { parsed = JSON.parse(await file.text()); } catch { setLibraryState({ error: "That isn't a S.V.E.R board file." }); return; }
     if (replaceDraft(file.name)) await library("POST", "/api/me/board/import", parsed, "Imported into the draft. Check it, then publish.", false);
   }
+  // The API lists the starter board first (boards.rs `templates`).
+  const starter = mine.templates[0].board;
+  async function switchOn() {
+    if (board.screens.some(s => s.controls.length) && !window.confirm("The starter board replaces the draft you're building. Switch it on?")) return;
+    setTab("publish"); // Says how it went, beside the checklist and "Take it down".
+    if (await act("PUT", "/api/me/board/draft", { board: starter })) { setScreen(0); await act("POST", "/api/me/board/publish", undefined, "Your board is on your channel."); }
+  }
   const required = mine.checklist.filter(c => c.required && !c.ok);
   const live = `/api/channels/${encodeURIComponent(mine.username)}/board`;
   const testable = board.screens.flatMap(s => s.controls).filter(c => c.kind !== "label" && c.kind !== "joystick");
   const panel = (id: Tab) => ({ role: "tabpanel", id: `board-panel-${id}`, "aria-labelledby": `board-tab-${id}`, hidden: tab !== id });
 
   return <><h1>Board</h1>
-    <p className="intro">Viewers use your board under the player. Presses spend your channel&apos;s Engagement Valor (or are free) and play effects on stream. <Link href={`/${mine.username}/live`}>See it on your channel</Link>.</p>
+    <p className="intro">Viewers use your board beside the stream. Presses spend your channel&apos;s Engagement Valor (or are free) and play effects on stream. <Link href={`/${mine.username}/live`}>See it on your channel</Link>.</p>
     {mine.set_by && <p role="status" className="form-message">Your board is set by <strong>{mine.set_by}</strong>. Your own board comes back when it disconnects. <button type="button" className="small" disabled={busy} onClick={async () => { await act("POST", "/api/me/board/take-back", undefined, "Your board is back, and that connection may no longer set it.", dirty); setConnectionsKey(k => k + 1); }}>Take it back</button></p>}
+    {!mine.published && <Section title="Start with a ready-made board" intro="One click puts this on your channel. Two buttons are free; the rest cost a little Engagement Valor, which viewers earn here by watching, chatting and following. You can change it or take it down any time.">
+      <BoardPreview board={starter} />
+      <button type="button" disabled={busy} onClick={() => void switchOn()}>Switch it on</button>
+    </Section>}
     <div className="board-screens studio-tabs" role="tablist" aria-label="Board settings">{TABS.map(([id, name]) => <button key={id} type="button" role="tab" id={`board-tab-${id}`} aria-controls={`board-panel-${id}`} aria-selected={tab === id} className={tab === id ? "small" : "small quiet"} onClick={() => { setTab(id); setState({}); }}>{name}</button>)}</div>
 
     <div {...panel("build")}>
@@ -183,6 +194,7 @@ export default function StudioBoard() {
         <div className="row wrap">
           <button type="button" disabled={busy || dirty || required.length > 0} title={dirty ? "Save the draft first" : undefined} onClick={() => act("POST", "/api/me/board/publish", undefined, "Published.")}>Publish</button>
           {mine.published && <button type="button" className="quiet" disabled={busy} onClick={async () => { const r = await send("PUT", `${live}/disabled`, { disabled: !mine.disabled }); if (r.ok) await load(); else setState({ error: r.error }); }}>{mine.disabled ? "Resume the board" : "Pause all effects (panic)"}</button>}
+          {mine.published && !mine.set_by && <button type="button" className="quiet" disabled={busy} onClick={() => { if (window.confirm("Take the board off your channel? Your draft stays here.")) void act("DELETE", "/api/me/board/publish", undefined, "Your board is off your channel.", dirty); }}>Take it down</button>}
         </div>
         <Status state={state} />
       </Section>

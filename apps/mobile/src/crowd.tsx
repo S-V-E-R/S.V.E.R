@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, DeviceEventEmitter, Pressable, StyleSheet, Text, View } from "react-native";
 import { router } from "expo-router";
+import Svg, { Circle } from "react-native-svg";
 import { send } from "./api";
 import { useAuth } from "./auth";
-import { blocker, counterText, type BoardView, type Control, type Counter } from "./board-rules";
-import { ArrowIcon, CheckIcon } from "./icons";
+import { blocker, cooling, counterText, type BoardView, type Control, type Counter } from "./board-rules";
+import { ArrowIcon, BanIcon, BellIcon, ChatIcon, CheckIcon, ClockIcon, CloseIcon, FactionIcon, HeartIcon, LockIcon, MusicIcon, SearchIcon, ShieldIcon } from "./icons";
+import { useLoad } from "./load";
 import { newId } from "./session";
 import { fill, font, hexAlpha, ink, onAccent, palette, scrim, space } from "./theme";
 import { Button, Field, Notice, Panel, type } from "./ui";
@@ -48,7 +50,15 @@ export function setPlayerDelay(ms: number) { delayMs = ms; }
 const AUDIENCE = { everyone: "", followers: "Followers", subscribers: "Subscribers", moderators: "Moderators" };
 const STICK: ["up" | "left" | "right" | "down", number, number][] = [["up", 0, -1], ["left", -1, 0], ["right", 1, 0], ["down", 0, 1]];
 
-export function Board({ username }: { username: string }) {
+/** Button styles, as on the website (apps/web/components/Board.tsx; the lists are fixed in boards.rs). */
+const COLORS: Record<string, keyof typeof palette> = { steel: "neutral", ember: "myria", violet: "aetheron", gold: "glint" };
+const ICONS: Record<string, (props: { color: string; size?: number }) => ReactNode> = {
+  heart: HeartIcon, music: MusicIcon, bell: BellIcon, shield: ShieldIcon, flag: FactionIcon, clock: ClockIcon,
+  message: ChatIcon, check: CheckIcon, cross: CloseIcon, ban: BanIcon, lock: LockIcon, search: SearchIcon,
+};
+
+/** The channel's board. `onHas` says whether there is one now: it can be published or taken down mid-stream. */
+export function Board({ username, onHas }: { username: string; onHas: (has: boolean) => void }) {
   const { colors } = useAuth();
   const path = `/api/channels/${encodeURIComponent(username)}/board`;
   const [view, setView] = useState<BoardView | null>(null);
@@ -64,13 +74,14 @@ export function Board({ username }: { username: string }) {
     const r = await send<BoardView>("GET", path);
     if (r.ok) setView(r.data); else setNote(r.error);
   }, [path]);
-  const first = useRef(load);
-  useEffect(() => { first.current = load; });
+  const has = view ? !!view.board : null;
+  // Re-read what no event announces: the balance earned by watching, and the stream starting or ending.
+  useLoad(load, has ? 60000 : undefined);
+  useEffect(() => { if (has !== null) onHas(has); }, [has, onHas]);
   useEffect(() => {
-    void first.current();
     const tick = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(tick);
-  }, [path]);
+  }, []);
   useBoardEvents(username, e => {
     if (e.type === "board") void load();
     else if (e.type === "board_state") setView(v => v && { ...v, state: e.state, goals: e.goals ?? v.goals });
@@ -147,6 +158,9 @@ export function Board({ username }: { username: string }) {
           const why = blocker(c, view, now);
           const off = !canPress || busy || !!why;
           // Phones get two columns, like the website below 600 px: wide controls take the whole row.
+          const accent = palette[COLORS[c.color ?? ""]] ?? colors;
+          const left = cooling(c, view, now);
+          const look = { accent, icon: ICONS[c.icon ?? ""], ring: left / (c.cooldown_seconds * 1000 || 1) };
           const span = { width: c.width >= 2 || c.kind !== "button" ? "100%" : "48.5%" } as const;
           if (c.kind === "label") return <Text key={c.id} style={[type.strong, styles.label, span]}>{c.label}</Text>;
           if (c.kind === "joystick") return (
@@ -167,7 +181,7 @@ export function Board({ username }: { username: string }) {
           if (c.kind === "text") return (
             <View key={c.id} style={[span, styles.gapS]}>
               <Field label={`${c.label} · ${price(c)}`} value={texts[c.id] ?? ""} maxLength={200} editable={canPress} onChangeText={t => setTexts(all => ({ ...all, [c.id]: t }))} />
-              <ControlButton label={why ?? "Send"} detail={null} disabled={off || !(texts[c.id] ?? "").trim()} onPress={() => { void press(c, { text: texts[c.id] ?? "" }); }} accent={colors} />
+              <ControlButton label={why ?? "Send"} detail={null} disabled={off || !(texts[c.id] ?? "").trim()} onPress={() => { void press(c, { text: texts[c.id] ?? "" }); }} {...look} />
             </View>
           );
           if (c.kind === "goal") {
@@ -176,11 +190,11 @@ export function Board({ username }: { username: string }) {
               <View key={c.id} style={[span, styles.gapS]}>
                 <Text style={type.small}>{c.label} · {progress.toLocaleString()} / {c.target?.toLocaleString()}</Text>
                 <Bar share={c.target ? progress / c.target : 0} color={colors.accent} label={c.label} />
-                <ControlButton label={why ?? "Add"} detail={why ? null : price(c)} disabled={off} onPress={() => { void press(c); }} accent={colors} />
+                <ControlButton label={why ?? "Add"} detail={why ? null : price(c)} disabled={off} onPress={() => { void press(c); }} ring={look.ring} accent={colors} />
               </View>
             );
           }
-          return <View key={c.id} style={span}><ControlButton label={c.label} detail={why ?? price(c)} disabled={off} onPress={() => { void press(c); }} accent={colors} /></View>;
+          return <View key={c.id} style={span}><ControlButton label={c.label} detail={why ?? price(c)} disabled={off} onPress={() => { void press(c); }} {...look} /></View>;
         })}
       </View>
       {note ? <Text style={type.small} accessibilityRole="alert">{note}</Text> : null}
@@ -189,11 +203,19 @@ export function Board({ username }: { username: string }) {
 }
 
 type Accent = { accent: string; accentLight: string; accentDark: string };
-function ControlButton({ label, detail, disabled, onPress, accent }: { label: string; detail: string | null; disabled: boolean; onPress: () => void; accent: Accent }) {
+// The cooldown ring's circumference: a circle of radius 7.
+const RING = 2 * Math.PI * 7;
+/** `ring`: how much of the cooldown is left, 1 to 0, drawn as a ring that empties. */
+function ControlButton({ label, detail, disabled, onPress, accent, icon: Icon, ring = 0 }: { label: string; detail: string | null; disabled: boolean; onPress: () => void; accent: Accent; icon?: (props: { color: string; size?: number }) => ReactNode; ring?: number }) {
   return (
-    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled }} disabled={disabled} onPress={onPress} android_ripple={{ color: accent.accentDark }}
       style={({ pressed }) => [styles.control, { borderColor: accent.accentLight, borderBottomColor: accent.accentDark, backgroundColor: pressed ? accent.accentDark : accent.accent, opacity: disabled ? 0.5 : 1 }]}>
-      <Text style={styles.controlText}>{label}</Text>
+      {ring > 0 ? (
+        <Svg width={18} height={18} viewBox="0 0 18 18" style={styles.ring}>
+          <Circle cx={9} cy={9} r={7} fill="none" stroke={onAccent} strokeWidth={3} strokeDasharray={RING} strokeDashoffset={RING * (1 - Math.min(1, ring))} />
+        </Svg>
+      ) : null}
+      <View style={styles.controlLine}>{Icon ? <Icon color={onAccent} size={16} /> : null}<Text style={styles.controlText}>{label}</Text></View>
       {detail ? <Text style={styles.controlDetail}>{detail}</Text> : null}
     </Pressable>
   );
@@ -419,7 +441,9 @@ const styles = StyleSheet.create({
   grid: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", rowGap: space.s, marginTop: space.m },
   label: { paddingVertical: 6 },
   control: { minHeight: 52, borderWidth: 1, borderBottomWidth: 2, alignItems: "center", justifyContent: "center", paddingHorizontal: space.s, paddingVertical: 6 },
-  controlText: { color: onAccent, fontFamily: font.displayBold, fontSize: 15, letterSpacing: 1, textAlign: "center" },
+  controlLine: { flexDirection: "row", alignItems: "center", gap: space.s },
+  ring: { position: "absolute", top: 6, right: 6, transform: [{ rotate: "-90deg" }] },
+  controlText: { flexShrink: 1, color: onAccent, fontFamily: font.displayBold, fontSize: 15, letterSpacing: 1, textAlign: "center" },
   controlDetail: { color: onAccent, fontFamily: font.labelSemi, fontSize: 12, letterSpacing: 0.6 },
   stickPad: { alignItems: "center", gap: space.xs },
   stickRow: { flexDirection: "row", gap: space.xxxl },

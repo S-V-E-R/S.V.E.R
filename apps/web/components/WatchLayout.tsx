@@ -1,13 +1,14 @@
 "use client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useStored } from "../lib/stored";
 
-type Pane = "play" | "chat";
+type Pane = "play" | "board" | "chat";
 // The viewer's choice, kept for the tab so it holds from stream to stream.
 let chosen: Pane | null = null;
 const listeners = new Set<() => void>();
 function saved(): Pane | null {
   if (chosen) return chosen;
-  try { const value = sessionStorage.getItem("watch-pane"); return value === "play" || value === "chat" ? value : null; } catch { return null; }
+  try { const value = sessionStorage.getItem("watch-pane"); return value === "play" || value === "board" || value === "chat" ? value : null; } catch { return null; }
 }
 function choose(pane: Pane) {
   chosen = pane;
@@ -29,7 +30,7 @@ function setChatHidden(hidden: boolean) {
 function onFullscreen(listener: () => void) { document.addEventListener("fullscreenchange", listener); return () => document.removeEventListener("fullscreenchange", listener); }
 function toNewest() {
   // Hidden chat couldn't follow new messages: open it at the newest.
-  requestAnimationFrame(() => { const list = document.querySelector(".watch > .chat .chat-messages"); if (list) list.scrollTop = list.scrollHeight; });
+  requestAnimationFrame(() => { const list = document.querySelector(".watch-side > .chat .chat-messages"); if (list) list.scrollTop = list.scrollHeight; });
 }
 
 // Theater's layout is wide-screen only (styles/discovery.css); narrower windows keep the video's own full screen.
@@ -39,7 +40,13 @@ function onWide(listener: () => void) { const media = window.matchMedia(WIDE); m
 // shortcut: browsers don't expose its height, so this is the tallest measured; custom controls would replace it.
 const NATIVE_BAR = 72;
 
-type View = { canTheater: boolean; theater: boolean; hidden: boolean; toggleTheater: () => void; toggleChat: () => void };
+type View = {
+  canTheater: boolean; theater: boolean; hidden: boolean; toggleTheater: () => void; toggleChat: () => void;
+  /** Where the board sits on wide screens; null where there is no choice (a phone, or chat hidden). */
+  boardPlace: "side" | "under" | null; moveBoard: () => void;
+  /** The board panel says whether the channel has a board now: one can be published or taken down mid-stream. */
+  setHasBoard: (has: boolean) => void;
+};
 /**
  * Theater (the watch page's stage and chat in the browser's full screen; Esc leaves) and Hide chat.
  * Null outside a watch page, and for co-stream tiles, which keep the browser's own full screen.
@@ -47,13 +54,18 @@ type View = { canTheater: boolean; theater: boolean; hidden: boolean; toggleThea
 export const WatchViewContext = createContext<View | null>(null);
 
 /**
- * The watch page's frame. On phones (under 960 px) a Play / Chat switch under the player shows
- * the stream's panels (Plays, CrowdSync, the board) or chat, one at a time, so both are one tap
- * from the player; wider screens show both and no switch (styles/discovery.css).
- * `play`: the channel has a board or Plays, so its panels open first.
+ * The watch page's frame. On phones (under 960 px) a Play / Board / Chat switch under the player
+ * shows the stream's panels (Plays, polls, rally), the board or chat, one at a time, so each is one
+ * tap from the player; wider screens show all of them and no switch (styles/discovery.css). There the
+ * board sits over chat in its column, or under the player: the viewer's choice, remembered.
+ * `plays` and `board`: what the channel has, so that opens first.
  */
-export function WatchLayout({ play, children }: { play: boolean; children: React.ReactNode }) {
-  const pane = useSyncExternalStore(subscribe, saved, () => null) ?? (play ? "play" : "chat");
+export function WatchLayout({ plays, board, children }: { plays: boolean; board: boolean; children: React.ReactNode }) {
+  const [hasBoard, setHasBoard] = useState(board);
+  const picked = useSyncExternalStore(subscribe, saved, () => null);
+  // The default follows how the page loaded, so a board published mid-stream never pulls anyone out of chat.
+  const pane = (picked === "board" && !hasBoard ? null : picked) ?? (plays ? "play" : board && hasBoard ? "board" : "chat");
+  const [place, setPlace] = useStored("sver:board-place", "side");
   const hidden = useSyncExternalStore(subscribe, chatHidden, () => false);
   const root = useRef<HTMLDivElement>(null);
   const wide = useSyncExternalStore(onWide, () => window.matchMedia(WIDE).matches, () => false);
@@ -65,7 +77,11 @@ export function WatchLayout({ play, children }: { play: boolean; children: React
     else void root.current?.requestFullscreen().catch(() => {});
   }, []);
   const toggleChat = useCallback(() => { const was = chatHidden(); setChatHidden(!was); if (was) toNewest(); }, []);
-  const view = useMemo(() => ({ canTheater: fullscreen && wide, theater, hidden, toggleTheater, toggleChat }), [fullscreen, wide, theater, hidden, toggleTheater, toggleChat]);
+  const boardPlace = !wide || hidden ? null : place === "under" ? "under" : "side";
+  const view = useMemo(() => ({ canTheater: fullscreen && wide, theater, hidden, toggleTheater, toggleChat, boardPlace, moveBoard: () => setPlace(boardPlace === "side" ? "under" : "side"), setHasBoard }) satisfies View,
+    // setPlace only writes to the module's store.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fullscreen, wide, theater, hidden, toggleTheater, toggleChat, boardPlace]);
   // A window or tablet going narrow leaves theater.
   useEffect(() => { if (theater && !wide) void document.exitFullscreen(); }, [theater, wide]);
   const [unread, setUnread] = useState(false);
@@ -80,9 +96,10 @@ export function WatchLayout({ play, children }: { play: boolean; children: React
     setUnread(false);
     toNewest();
   }
-  return <WatchViewContext.Provider value={view}><div ref={root} className="channel watch" data-pane={pane} data-chat={hidden ? "hidden" : undefined}>
+  return <WatchViewContext.Provider value={view}><div ref={root} className="channel watch" data-pane={pane} data-chat={hidden ? "hidden" : undefined} data-board={place === "under" ? "under" : "side"}>
     <div className="watch-switch" role="group" aria-label="Show">
       <button type="button" className={pane === "play" ? "small" : "small quiet"} aria-pressed={pane === "play"} onClick={() => show("play")}>Play</button>
+      {hasBoard && <button type="button" className={pane === "board" ? "small" : "small quiet"} aria-pressed={pane === "board"} onClick={() => show("board")}>Board</button>}
       <button type="button" className={pane === "chat" ? "small" : "small quiet"} aria-pressed={pane === "chat"} onClick={() => show("chat")}>Chat{unread && pane !== "chat" && <><span className="nav-dot" aria-hidden="true" /><span className="sr-only"> (new messages)</span></>}</button>
     </div>
     {children}
