@@ -519,7 +519,7 @@ function WarActivityNote({ war }: { war: WarActivity }) {
   const when = war.checkpoint_at ? <LocalTime iso={war.checkpoint_at} /> : null;
   return <aside className="war-activity panel" aria-labelledby="war-activity-title">
     <h2 id="war-activity-title">{war.title}</h2>
-    <p className="war-activity-links">{war.code === "signed_out" && <><Link href="/login">Log in</Link>{" · "}</>}{war.code === "no_faction" && <><Link href="/welcome">Choose your side</Link>{" · "}</>}{war.code === "unverified" && <><Link href="/account">Account security</Link>{" · "}</>}{war.faction && <Link href={`/factions/${war.faction}#objective`}>This week&apos;s objective</Link>}{war.faction && " · "}<Link href="/war-map">War map</Link></p>
+    <p className="war-activity-links">{war.code === "signed_out" && <><Link href="/login">Log in</Link>{" · "}</>}{war.code === "no_faction" && <><Link href="/welcome">Choose your side</Link>{" · "}</>}{war.code === "unverified" && <><Link href="/account">Account security</Link>{" · "}</>}{war.faction && <Link href={`/factions/${war.faction}#objective`}>Your faction&apos;s objective</Link>}{war.faction && " · "}<Link href="/war-map">War map</Link></p>
     <details>
       <summary>What counts</summary>
       <p>{war.detail}</p>
