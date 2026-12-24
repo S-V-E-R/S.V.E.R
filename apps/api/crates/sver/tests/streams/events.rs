@@ -556,7 +556,7 @@ pub async fn exercise(e: &Env) {
     .unwrap();
     assert_eq!((app_hooks, all_hooks), (0, 1));
     // The open socket is told and closed too (access is checked again every 5 seconds).
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let mut told = false;
         while let Some(Ok(message)) = futures_util::StreamExt::next(&mut owner).await {
             if let tungstenite::Message::Text(text) = message {

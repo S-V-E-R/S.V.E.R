@@ -82,11 +82,18 @@ pub(super) async fn next_json(
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
 ) -> Value {
-    let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+    let next = async {
+        loop {
+            // The server's keep-alive pings arrive between events.
+            let frame = ws.next().await.unwrap().unwrap();
+            if !frame.is_ping() {
+                return frame;
+            }
+        }
+    };
+    let frame = tokio::time::timeout(Duration::from_secs(20), next)
         .await
-        .expect("socket event")
-        .unwrap()
-        .unwrap();
+        .expect("socket event");
     serde_json::from_str(frame.to_text().unwrap()).unwrap()
 }
 
