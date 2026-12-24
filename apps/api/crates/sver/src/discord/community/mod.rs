@@ -318,13 +318,22 @@ async fn advance(app: &App, user: &str, from: &str, to: Option<&str>) -> Res<boo
     Ok(sqlx::query("UPDATE discord_members SET onboarding=$3,onboarded_at=CASE WHEN $3::text IS NULL THEN now() ELSE onboarded_at END WHERE discord_user=$1 AND onboarding=$2")
         .bind(user).bind(from).bind(to).execute(&app.db).await?.rows_affected() == 1)
 }
-fn stale() -> Value {
-    update(json!({"content": "That step is already done.", "embeds": [], "components": []}))
+async fn stale(app: &App, user: &str) -> Res<Value> {
+    // On no step and never finished: their data was deleted while they were in the middle of it, so
+    // the steps start over (`resume`).
+    let lost: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM discord_members WHERE discord_user=$1 AND (onboarding IS NOT NULL OR onboarded_at IS NOT NULL))")
+        .bind(user).fetch_one(&app.db).await?;
+    if lost && let Some(step) = resume(app, user).await? {
+        return Ok(update(step));
+    }
+    Ok(update(
+        json!({"content": "That step is already done.", "embeds": [], "components": []}),
+    ))
 }
 
 async fn rules_accepted(app: App, i: Interaction) -> Res<Value> {
     if !advance(&app, &i.user, "rules", Some("faction")).await? {
-        return Ok(stale());
+        return stale(&app, &i.user).await;
     }
     // A linked account's faction comes from S.V.E.R: that step is done for them.
     if let Some(f) = sync::linked(&app, &i.user).await?.and_then(|a| a.faction) {
@@ -347,10 +356,10 @@ async fn faction_chosen(app: App, i: Interaction) -> Res<Value> {
         .filter(|f| levels::FACTIONS.contains(f))
         .map(String::from)
     else {
-        return Ok(stale());
+        return stale(&app, &i.user).await;
     };
     if !advance(&app, &i.user, "faction", Some("platforms")).await? {
-        return Ok(stale());
+        return stale(&app, &i.user).await;
     }
     // Linked in the meantime: S.V.E.R still wins.
     let faction = sync::linked(&app, &i.user)
@@ -362,7 +371,7 @@ async fn faction_chosen(app: App, i: Interaction) -> Res<Value> {
 }
 async fn platforms_chosen(app: App, i: Interaction) -> Res<Value> {
     if !advance(&app, &i.user, "platforms", Some("link")).await? {
-        return Ok(stale());
+        return stale(&app, &i.user).await;
     }
     let settings = home::settings(&app).await;
     if let Some(guild) = home::guild(&app).await {
@@ -383,7 +392,7 @@ async fn platforms_chosen(app: App, i: Interaction) -> Res<Value> {
 }
 async fn link_done(app: App, i: Interaction) -> Res<Value> {
     if !advance(&app, &i.user, "link", Some("birthday")).await? {
-        return Ok(stale());
+        return stale(&app, &i.user).await;
     }
     if sync::linked(&app, &i.user).await?.is_some() {
         quests::check(&app, &i.user).await?;
@@ -394,7 +403,7 @@ async fn link_done(app: App, i: Interaction) -> Res<Value> {
 /// The last step: Community Member on, Pending off, and the completion post.
 pub(super) async fn complete(app: &App, user: &str, name: &str) -> Res<Value> {
     if !advance(app, user, "birthday", None).await? {
-        return Ok(stale());
+        return stale(app, user).await;
     }
     let settings = home::settings(app).await;
     if let Some(guild) = home::guild(app).await {

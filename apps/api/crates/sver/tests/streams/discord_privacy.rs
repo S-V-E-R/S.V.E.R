@@ -10,7 +10,7 @@ use sver::discord::{commands::interaction, gateway::dispatch, tick};
 #[derive(Default)]
 struct Fake {
     calls: Vec<String>,
-    /// Discord answers 500 to every DELETE.
+    /// Discord answers 500 to every DELETE and PATCH.
     down: bool,
 }
 type Shared = Arc<Mutex<Fake>>;
@@ -27,7 +27,9 @@ async fn fake(
     let path = uri.path().to_string();
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
     let answer = match (method.as_str(), parts.as_slice()) {
-        ("DELETE", _) if s.down => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({}))),
+        ("DELETE" | "PATCH", _) if s.down => {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({})));
+        }
         ("POST", ["users", "@me", "channels"]) => {
             let to: Value = serde_json::from_str(&body).unwrap();
             if to["recipient_id"] == "961" {
@@ -43,6 +45,7 @@ async fn fake(
             {"id": "5003", "attachments": []}]),
         ("GET", ["guilds", "900", "members", user]) => {
             json!({"user": {"id": user, "username": format!("u{user}")},
+            "nick": if *user == "970" { "Streamer" } else { "Chosen name" },
             "roles": if *user == "962" { vec!["252"] } else { vec![] }, "joined_at": "2020-01-01T00:00:00Z"})
         }
         // Role 55 holds moderator permissions.
@@ -394,12 +397,12 @@ const INSIDE: &[(&str, &str)] = &[
 
 /// One row about $ME in every table, some of them with $OTHER in them too.
 const SEED: &str = r#"
-INSERT INTO discord_members(discord_user,faction,joined_at,onboarded_at,sver_level) VALUES('$ME','myria',now(),now(),4);
+INSERT INTO discord_members(discord_user,faction,joined_at,onboarded_at,sver_level,nickname) VALUES('$ME','myria',now(),now(),4,true);
 INSERT INTO discord_xp(discord_user,total,rank,messages) VALUES('$ME',5000,1,40);
 INSERT INTO discord_points(discord_user,faction,kind,points) VALUES('$ME','myria','chat',12);
 INSERT INTO discord_achievements(discord_user,key) VALUES('$ME','first_message');
-INSERT INTO discord_quests(id,name,period,needs) VALUES(900$N,'Test quest $N','daily','{"messages": 1}');
-INSERT INTO discord_quest_progress(quest_id,discord_user,period_key) VALUES(900$N,'$ME','2026-12-23');
+INSERT INTO discord_quests(id,name,period,needs,role) VALUES(900$N,'Test quest $N','daily','{"messages": 1}','7$N');
+INSERT INTO discord_quest_progress(quest_id,discord_user,period_key,completed_at) VALUES(900$N,'$ME','2026-12-23',now());
 INSERT INTO discord_quest_milestones(discord_user,completions) VALUES('$ME',10);
 INSERT INTO discord_multipliers(name,factor,kind,target) VALUES('Birthday',2,'user','$ME');
 INSERT INTO discord_voice(discord_user,channel_id) VALUES('$ME','room-$N');
@@ -485,6 +488,8 @@ async fn seed(e: &Env) {
 pub async fn download(e: &Env) {
     let _discord = start(e).await;
     seed(e).await;
+    // A strike imported from the old bot, in whatever words that one used.
+    e.sql("INSERT INTO discord_cases(user_id,action,reason) VALUES('970','warn','Automod: said examplebadword, 4 times in 6s')").await;
     let (status, file) = e
         .request("GET", "/api/auth/export", Value::Null, true, false, false)
         .await;
@@ -530,6 +535,8 @@ pub async fn download(e: &Env) {
         "Private note",
         "Staff note",
         "messages in 9s",
+        "examplebadword",
+        "in 6s",
     ] {
         assert!(!text.contains(absent), "{absent}");
     }
@@ -686,6 +693,7 @@ pub async fn erasure(e: &Env) {
         "DELETE /guilds/900/members/970/roles/63 ",
         "DELETE /guilds/900/members/970/roles/64 ",
         "DELETE /guilds/900/members/970/roles/70 ",
+        "DELETE /guilds/900/members/970/roles/71 ",
         "DELETE /guilds/901/members/970/roles/80 ",
         "DELETE /channels/40/messages/live-1 ",
         "DELETE /channels/tick-1 ",
@@ -693,8 +701,12 @@ pub async fn erasure(e: &Env) {
     ] {
         find(&c, &[path]);
     }
+    // The deleted account's username was their nickname there.
+    find(&c, &["PATCH /guilds/900/members/970 ", r#"{"nick":null}"#]);
     // They may still be in the server: Community Member stays, and so does everything of others'.
     none(&c, "roles/252");
+    none(&c, "PATCH /guilds/900/members/972");
+    none(&c, "roles/72");
     none(&c, "live-2");
     none(&c, "tick-2");
     none(&c, "messages/5002");
@@ -706,9 +718,50 @@ pub async fn erasure(e: &Env) {
     assert_eq!(count(e, "SELECT count(*) FROM discord_xp WHERE discord_user='970' AND total BETWEEN 1 AND 999 AND messages=1").await, 1);
 
     // A restriction staff haven't lifted outlives the account: rejoining doesn't shake it off.
-    e.sql("INSERT INTO discord_members(discord_user,faction,joined_at,onboarded_at,sver_level,restricted_at) VALUES('973','glint',now(),now(),9,now())").await;
+    e.sql("INSERT INTO discord_members(discord_user,faction,joined_at,onboarded_at,sver_level,nickname,restricted_at) VALUES('973','glint',now(),now(),9,true,now())").await;
     erase(e, "dp-held").await;
     assert_eq!(count(e, "SELECT count(*) FROM discord_members WHERE discord_user='973' AND restricted_at IS NOT NULL AND faction IS NULL AND joined_at IS NULL AND onboarded_at IS NULL AND sver_level IS NULL").await, 1);
+
+    // Discord was down for that one, and by the next try they've earned a role again under another
+    // account: it isn't taken. Nor is a nickname they chose since.
+    e.sql("DELETE FROM discord_cleanup").await;
+    e.sql("INSERT INTO discord_home_grants(discord_user,role) VALUES('973','70'),('973','77')")
+        .await;
+    e.sql("INSERT INTO users(id,email,username,email_verified,date_of_birth) VALUES('dp-again','dp-again@example.test','dp-again',true,'1990-01-01')").await;
+    e.sql("INSERT INTO identities(provider,subject,user_id) VALUES('discord','973','dp-again')")
+        .await;
+    e.sql("UPDATE discord_members SET nickname=true WHERE discord_user='973'")
+        .await;
+    erase(e, "dp-again").await;
+    state.lock().unwrap().down = true;
+    tick(&e.app).await.unwrap();
+    state.lock().unwrap().down = false;
+    e.sql("INSERT INTO discord_home_grants(discord_user,role) VALUES('973','70')")
+        .await;
+    e.sql("UPDATE discord_cleanup SET available_at=now()").await;
+    none(&taken(&state), "PATCH");
+    tick(&e.app).await.unwrap();
+    let c = taken(&state);
+    find(&c, &["DELETE /guilds/900/members/973/roles/77 "]);
+    none(&c, "roles/70");
+    assert_eq!(count(e, "SELECT count(*) FROM discord_cleanup").await, 0);
+    // After the last try the bot stops asking.
+    e.sql("INSERT INTO discord_cleanup(path,tries) VALUES('/channels/40/messages/stuck',38)")
+        .await;
+    state.lock().unwrap().down = true;
+    tick(&e.app).await.unwrap();
+    assert_eq!(count(e, "SELECT count(*) FROM discord_cleanup").await, 1);
+    e.sql("UPDATE discord_cleanup SET available_at=now()").await;
+    tick(&e.app).await.unwrap();
+    assert_eq!(count(e, "SELECT count(*) FROM discord_cleanup").await, 0);
+    state.lock().unwrap().down = false;
+    // A transcripts row that lost its date would delete the whole channel: the database refuses it.
+    assert!(
+        sqlx::query("INSERT INTO discord_cleanup(path,ticket_id) VALUES('/channels/21',9001)")
+            .execute(&e.app.db)
+            .await
+            .is_err()
+    );
 
     // No Discord linked: the account goes and the bot's data isn't touched. Twice is safe.
     let rest = census(e, "972").await;

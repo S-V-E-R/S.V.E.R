@@ -288,6 +288,11 @@ pub async fn exercise(e: &Env) {
     assert!(step.contains("Choose your faction"), "{step}");
     let again = ask("ob2", "950", MEMBER, 3, button("onb:rules"), false).await;
     assert!(again.contains("already done"), "{again}");
+    // Someone whose data was deleted partway: the old button starts the steps over, once.
+    let lost = ask("ob2b", "949", MEMBER, 3, button("onb:faction:glint"), false).await;
+    assert!(lost.contains("onb:rules"), "{lost}");
+    let lost = ask("ob2c", "949", MEMBER, 3, button("onb:faction:glint"), false).await;
+    assert!(lost.contains("already done"), "{lost}");
     let step = ask("ob3", "950", MEMBER, 3, button("onb:faction:glint"), false).await;
     assert!(step.contains("Where do you stream"), "{step}");
     assert_eq!(

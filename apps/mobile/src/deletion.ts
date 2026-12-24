@@ -59,7 +59,7 @@ export function deletionWarnings(affected: Affected): string[] {
   if (affected.earningsCents > 0) lines.push(`${dollars(affected.earningsCents)} in earnings will be paid to your bank before the account is erased. Erasure waits until it's paid.`);
   if (affected.valor > 0) lines.push(`Your ${affected.valor} Valor will be lost. Valor can't be refunded or moved.`);
   if (affected.adTenths > 0) lines.push(`Your ${adDollars(affected.adTenths)} in Ad Valor will be lost. It can't be cashed out yet.`);
-  if (affected.discord) lines.push("What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records stay.");
+  if (affected.discord) lines.push("What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records and the private staff log stay.");
   lines.push("Your username stays reserved for 30 days after the account is erased, then anyone can take it.");
   if (affected.partial) lines.push("We couldn't check everything tied to your account. You can still continue.");
   return lines;

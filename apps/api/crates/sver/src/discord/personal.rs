@@ -1,13 +1,13 @@
 //! What the bot keeps about one Discord member (docs/DISCORD_BOT.md "Deleting a member's data"):
 //! deleted when the S.V.E.R account linked to it is erased, and part of that account's data
-//! download. Moderation records stay. What the bot put on Discord itself (roles, ticket threads,
-//! transcripts, go-live posts) is queued in `discord_cleanup` in the same transaction and deleted
-//! from `tick`, so a failed call is retried and nothing is lost when Discord is down.
+//! download. Moderation records stay. What the bot put on Discord itself (roles, nickname, ticket
+//! threads, transcripts, go-live posts) is queued in `discord_cleanup` in the same transaction and
+//! cleared from `tick`, so a failed call is retried and nothing is lost when Discord is down.
 use super::{bot_token, call, home};
 use crate::{App, profiles::Res};
 use chrono::{DateTime, Duration, Utc};
 use reqwest::Method;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 
 /// Rows that belong to the member alone: table, the column with their Discord id, and whether the
@@ -63,8 +63,22 @@ const HIDDEN: [&str; 7] = [
     "eventsub",
     "target_id",
 ];
-/// Tries before the bot stops asking Discord: about a month, once a day after the first hours.
+/// Tries before the bot stops asking Discord: about a month, once a day after the first day.
 const TRIES: i32 = 40;
+/// The roles that stand for what the bot keeps about a member ($1), as the path that takes each
+/// back: rank, faction, birthday, Now Live, Mentor, quest rewards, and what the S.V.E.R sync gave on
+/// any server.
+const HELD: &str = "SELECT DISTINCT '/guilds/'||guild||'/members/'||$1||'/roles/'||role AS path FROM (
+        SELECT h.guild_id guild,r.roles->>coalesce(m.faction,'none') role FROM discord_home h,discord_xp x JOIN discord_ranks r ON r.rank=x.rank
+            LEFT JOIN discord_members m ON m.discord_user=x.discord_user WHERE x.discord_user=$1
+        UNION ALL SELECT h.guild_id,h.settings->>m.faction FROM discord_home h,discord_members m WHERE m.discord_user=$1
+        UNION ALL SELECT h.guild_id,h.settings->>'birthday_role' FROM discord_home h,discord_birthdays b WHERE b.discord_user=$1 AND b.role_until IS NOT NULL
+        UNION ALL SELECT h.guild_id,h.settings->>'now_live' FROM discord_home h,discord_stream_accounts a WHERE a.discord_user=$1 AND a.live_since IS NOT NULL
+        UNION ALL SELECT h.guild_id,h.settings->>'mentor_role' FROM discord_home h,discord_mentors m WHERE m.discord_user=$1
+        UNION ALL SELECT h.guild_id,q.role FROM discord_home h,discord_quest_progress p JOIN discord_quests q ON q.id=p.quest_id WHERE p.discord_user=$1 AND p.completed_at IS NOT NULL
+        UNION ALL SELECT h.guild_id,g.role FROM discord_home h,discord_home_grants g WHERE g.discord_user=$1
+        UNION ALL SELECT guild_id,role_id FROM discord_grants WHERE discord_user=$1
+    ) held WHERE role<>''";
 
 /// The Discord accounts linked to a S.V.E.R account.
 async fn linked(db: &mut PgConnection, account: &str) -> sqlx::Result<Vec<String>> {
@@ -87,20 +101,16 @@ pub async fn erase(db: &mut PgConnection, account: &str) -> sqlx::Result<()> {
 /// So does `discord_voice`, who is in a voice channel right now: it goes when they leave it, and
 /// without it a room they're sitting in would count as empty and be deleted.
 pub async fn forget(db: &mut PgConnection, member: &str) -> sqlx::Result<()> {
-    // On Discord: the roles that stand for what is deleted here (rank, faction, birthday, Now Live,
-    // Mentor, and what the S.V.E.R sync gave on any server). Community Member stays, so a member who
-    // is still in the server isn't locked out of it.
-    sqlx::query("INSERT INTO discord_cleanup(path)
-        SELECT DISTINCT '/guilds/'||guild||'/members/'||$1||'/roles/'||role FROM (
-            SELECT h.guild_id guild,r.roles->>coalesce(m.faction,'none') role FROM discord_home h,discord_xp x JOIN discord_ranks r ON r.rank=x.rank
-                LEFT JOIN discord_members m ON m.discord_user=x.discord_user WHERE x.discord_user=$1
-            UNION ALL SELECT h.guild_id,h.settings->>m.faction FROM discord_home h,discord_members m WHERE m.discord_user=$1
-            UNION ALL SELECT h.guild_id,h.settings->>'birthday_role' FROM discord_home h,discord_birthdays b WHERE b.discord_user=$1 AND b.role_until IS NOT NULL
-            UNION ALL SELECT h.guild_id,h.settings->>'now_live' FROM discord_home h,discord_stream_accounts a WHERE a.discord_user=$1 AND a.live_since IS NOT NULL
-            UNION ALL SELECT h.guild_id,h.settings->>'mentor_role' FROM discord_home h,discord_mentors m WHERE m.discord_user=$1
-            UNION ALL SELECT h.guild_id,g.role FROM discord_home h,discord_home_grants g WHERE g.discord_user=$1
-            UNION ALL SELECT guild_id,role_id FROM discord_grants WHERE discord_user=$1
-        ) held WHERE role<>''")
+    // Community Member isn't among them, so a member who is still in the server isn't locked out.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO discord_cleanup(path) {HELD}"
+    )))
+    .bind(member)
+    .execute(&mut *db)
+    .await?;
+    // The account's username, when they had the bot use it as their nickname.
+    sqlx::query("INSERT INTO discord_cleanup(path,nick) SELECT '/guilds/'||h.guild_id||'/members/'||$1,u.username FROM discord_home h,discord_members m
+        JOIN identities i ON i.provider='discord' AND i.subject=m.discord_user JOIN users u ON u.id=i.user_id WHERE m.discord_user=$1 AND m.nickname")
         .bind(member)
         .execute(&mut *db)
         .await?;
@@ -175,8 +185,9 @@ pub async fn forget(db: &mut PgConnection, member: &str) -> sqlx::Result<()> {
 
 /// The bot's rows about a S.V.E.R account's linked Discord, for the data download: one list per
 /// table, as the rest of the file. Empty when no Discord is linked. A moderation case comes with its
-/// reason but not who acted, and an automod one without the numbers or words that set it off; staff
-/// notes, open escalations and anti-abuse signals stay out.
+/// reason but not who acted. An automod one names only the rule, never the numbers or words that set
+/// it off, so one in other words (imported from the old bot) says just "Automod". Staff notes, open
+/// escalations and anti-abuse signals stay out.
 pub async fn export(db: &mut PgConnection, account: &str) -> sqlx::Result<Map<String, Value>> {
     let members = linked(db, account).await?;
     let mut data = Map::new();
@@ -193,7 +204,8 @@ pub async fn export(db: &mut PgConnection, account: &str) -> sqlx::Result<Map<St
     let picked = [
         ("discord_ticket_messages", "SELECT m.ticket_id,m.kind,m.content,m.attachments,m.created_at FROM discord_ticket_messages m JOIN discord_tickets t ON t.id=m.ticket_id WHERE t.user_id=ANY($1) AND m.kind<>'note' ORDER BY m.id"),
         ("discord_mentorships", "SELECT CASE WHEN mentee=ANY($1) THEN 'mentee' ELSE 'mentor' END AS you_were,CASE WHEN mentee=ANY($1) THEN help_with END AS help_with,platform,status,created_at,completed_at FROM discord_mentorships WHERE mentor=ANY($1) OR mentee=ANY($1)"),
-        ("discord_cases", "SELECT id,action,CASE WHEN moderator_id IS NULL THEN split_part(reason,' (',1) ELSE reason END AS reason,active,expires_at,lifted_at,created_at FROM discord_cases WHERE user_id=ANY($1) AND action<>'note' ORDER BY id"),
+        ("discord_cases", "SELECT id,action,CASE WHEN moderator_id IS NOT NULL OR reason IN ('Automod: mass spam','Posted in the ban trap','The timed ban ended') THEN reason
+            ELSE coalesce(substring(reason FROM '^(Automod: (NSFW content|NSFW link|NSFW attachment|NSFW flagged media|NSFW embed|Spam|Blocked link|Excessive caps|Duplicate messages|Banned word|Unverified media|Media quarantine)) \\('),'Automod') END AS reason,active,expires_at,lifted_at,created_at FROM discord_cases WHERE user_id=ANY($1) AND action<>'note' ORDER BY id"),
     ]
     .map(|(t, sql)| (t, sql.to_string()));
     for (table, sql) in whole.chain(picked) {
@@ -224,13 +236,30 @@ pub(super) async fn delete_later(app: &App, channel: &str, message: &str, second
     Ok(())
 }
 
-/// Deleted, or already gone.
-async fn deleted(app: &App, path: &str) -> bool {
-    matches!(call(app, Method::DELETE, path, None).await, Some((status, _)) if status < 300 || status == 404)
+/// Done when it's deleted or already gone; else Discord's status, 0 when it didn't answer.
+async fn deleted(app: &App, path: &str) -> Result<(), u16> {
+    settled(call(app, Method::DELETE, path, None).await)
+}
+fn settled(answer: Option<(u16, Value)>) -> Result<(), u16> {
+    match answer {
+        Some((status, _)) if status < 300 || status == 404 => Ok(()),
+        Some((status, _)) => Err(status),
+        None => Err(0),
+    }
+}
+
+/// Clears the nickname the bot gave a member (`path`), unless they have another one by now.
+async fn unnamed(app: &App, path: &str, nick: &str) -> Result<(), u16> {
+    match call(app, Method::GET, path, None).await {
+        Some((200, m)) if m["nick"] == nick => {
+            settled(call(app, Method::PATCH, path, Some(json!({"nick": null}))).await)
+        }
+        answer => settled(answer),
+    }
 }
 
 /// The transcripts the bot posted for one ticket, found by their file name: `path` is the channel.
-/// More than one when the ticket was reopened. False while any may be left.
+/// More than one when the ticket was reopened. Err while any may be left.
 // ponytail: reads the channel 100 messages at a time from the day the ticket opened; keep each
 // transcript's message id on the ticket if that channel ever holds tens of thousands.
 async fn transcripts(
@@ -239,7 +268,7 @@ async fn transcripts(
     ticket: i64,
     opened: DateTime<Utc>,
     closed: Option<DateTime<Utc>>,
-) -> bool {
+) -> Result<(), u16> {
     let name = format!("ticket-{ticket}-transcript.txt");
     // A Discord id holds its time: the first possible id at that moment.
     let id_at = |t: DateTime<Utc>| ((t.timestamp_millis() - 1_420_070_400_000).max(0) as u64) << 22;
@@ -256,8 +285,8 @@ async fn transcripts(
         {
             Some((200, page)) => page.as_array().cloned().unwrap_or_default(),
             // The channel is gone, and its transcripts with it.
-            Some((404, _)) => return true,
-            _ => return false,
+            Some((404, _)) => return Ok(()),
+            answer => return Err(answer.map_or(0, |a| a.0)),
         };
         for m in &page {
             let ours = m["attachments"]
@@ -265,10 +294,8 @@ async fn transcripts(
                 .into_iter()
                 .flatten()
                 .any(|a| a["filename"] == name.as_str());
-            if let (true, Some(id)) = (ours, m["id"].as_str())
-                && !deleted(app, &format!("{path}/messages/{id}")).await
-            {
-                return false;
+            if let (true, Some(id)) = (ours, m["id"].as_str()) {
+                deleted(app, &format!("{path}/messages/{id}")).await?;
             }
         }
         let newest = page
@@ -277,20 +304,34 @@ async fn transcripts(
             .max();
         match newest {
             Some(id) if page.len() == 100 && id > after && id < last => after = id,
-            _ => return true,
+            _ => return Ok(()),
         }
     }
 }
 
-type Due = (
-    i64,
-    String,
-    Option<i64>,
-    Option<DateTime<Utc>>,
-    Option<DateTime<Utc>>,
-    i32,
-);
-/// Every few seconds: what is due to be deleted on Discord. A failure waits longer each time, up to
+#[derive(sqlx::FromRow)]
+struct Due {
+    id: i64,
+    path: String,
+    nick: Option<String>,
+    ticket_id: Option<i64>,
+    ticket_opened: Option<DateTime<Utc>>,
+    ticket_closed: Option<DateTime<Utc>>,
+    tries: i32,
+}
+impl Due {
+    /// For the log. The path itself stays out of it: it names the member.
+    fn kind(&self) -> &'static str {
+        match (&self.nick, self.ticket_id) {
+            (Some(_), _) => "nickname",
+            (_, Some(_)) => "transcript",
+            _ if self.path.contains("/roles/") => "role",
+            _ if self.path.contains("/messages/") => "message",
+            _ => "ticket_thread",
+        }
+    }
+}
+/// Every few seconds: what is due to be cleared on Discord. A failure waits longer each time, up to
 /// a day.
 pub async fn tick(app: &App) -> Res<()> {
     if bot_token().is_none() || home::guild(app).await.is_none() {
@@ -298,23 +339,46 @@ pub async fn tick(app: &App) -> Res<()> {
     }
     let due: Vec<Due> = sqlx::query_as("UPDATE discord_cleanup SET tries=tries+1,available_at=now()+least(make_interval(mins=>power(2,least(tries,11))::int),interval '1 day')
         WHERE id IN (SELECT id FROM discord_cleanup WHERE available_at<=now() ORDER BY available_at LIMIT 10 FOR UPDATE SKIP LOCKED)
-        RETURNING id,path,ticket_id,ticket_opened,ticket_closed,tries")
+        RETURNING id,path,nick,ticket_id,ticket_opened,ticket_closed,tries")
         .fetch_all(&app.db).await?;
-    for (id, path, ticket, opened, closed, tries) in due {
-        let done = match (ticket, opened) {
-            (Some(ticket), Some(opened)) => transcripts(app, &path, ticket, opened, closed).await,
-            _ => deleted(app, &path).await,
+    for d in due {
+        let done = if let Some(nick) = &d.nick {
+            unnamed(app, &d.path, nick).await
+        } else if let (Some(ticket), Some(opened)) = (d.ticket_id, d.ticket_opened) {
+            transcripts(app, &d.path, ticket, opened, d.ticket_closed).await
+        } else if held(app, &d.path).await? {
+            Ok(())
+        } else {
+            deleted(app, &d.path).await
         };
-        if !done && tries < TRIES {
-            continue;
-        }
-        if !done {
-            eprintln!("discord_event=cleanup outcome=gave_up id={id}");
+        if let Err(status) = done {
+            if d.tries < TRIES {
+                continue;
+            }
+            eprintln!(
+                "discord_event=cleanup outcome=gave_up kind={} status={status} id={}",
+                d.kind(),
+                d.id
+            );
         }
         sqlx::query("DELETE FROM discord_cleanup WHERE id=$1")
-            .bind(id)
+            .bind(d.id)
             .execute(&app.db)
             .await?;
     }
     Ok(())
+}
+/// Whether this takes back a role its member has since earned again: then it's theirs to keep.
+async fn held(app: &App, path: &str) -> Res<bool> {
+    let ["", "guilds", _, "members", member, "roles", _] = path.split('/').collect::<Vec<_>>()[..]
+    else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS(SELECT 1 FROM ({HELD}) h WHERE path=$2)"
+    )))
+    .bind(member)
+    .bind(path)
+    .fetch_one(&app.db)
+    .await?)
 }

@@ -519,6 +519,64 @@ async fn the_role_command_keeps_the_last_admin() {
         .unwrap();
 }
 
+/// `sver-admin discord forget`: only digits are a Discord user ID, and only that member's data goes.
+#[tokio::test]
+async fn the_forget_command_deletes_one_member() {
+    let (admin, db, schema) = isolated_database().await;
+    sqlx::query("INSERT INTO discord_home(singleton,guild_id,settings) VALUES(true,'900','{\"myria\": \"61\"}')")
+        .execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO discord_members(discord_user,faction) VALUES('97001','myria'),('97002','myria')")
+        .execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO discord_xp(discord_user,total) VALUES('97001',500),('97002',500)")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO discord_cases(user_id,action,reason) VALUES('97001','warn','Rude')")
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options[search_path]", &schema);
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sver-admin"))
+            .args(args)
+            .env("DATABASE_URL", url.as_str())
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let left = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT discord_user FROM discord_xp ORDER BY 1")
+            .fetch_all(&db)
+            .await
+            .unwrap()
+    };
+    for bad in ["", "97001x", "<@97001>", "97001' OR '1'='1", "-97001"] {
+        let (ok, said) = run(&["discord", "forget", bad]);
+        assert!(!ok && said.contains("digits only"), "{bad}: {said}");
+    }
+    for bad in [&["discord", "forget"][..], &["discord", "remove", "97001"]] {
+        assert!(!run(bad).0, "{bad:?}");
+    }
+    assert_eq!(left().await, ["97001", "97002"]);
+    assert!(run(&["discord", "forget", "97001"]).0);
+    assert_eq!(left().await, ["97002"]);
+    let (members, cases, queued): (i64, i64, Vec<String>) = sqlx::query_as("SELECT (SELECT count(*) FROM discord_members WHERE discord_user='97001'),
+        (SELECT count(*) FROM discord_cases WHERE user_id='97001'),ARRAY(SELECT path FROM discord_cleanup)")
+        .fetch_one(&db).await.unwrap();
+    assert_eq!((members, cases), (0, 1), "their strike stays");
+    assert_eq!(queued, ["/guilds/900/members/97001/roles/61"]);
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
 async fn synthetic_owner(app: App, fake: Fake) -> Env {
     let cookie = sec::token();
     sqlx::query("INSERT INTO users(id,email,username,email_verified,mfa_enabled,mfa_secret,date_of_birth) VALUES('stream-owner','stream@example.test','Streamer',true,true,$1,'1990-01-01')")

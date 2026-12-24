@@ -74,7 +74,7 @@ test("the warnings read as they do on the website", () => {
     "$12.34 in earnings will be paid to your bank before the account is erased. Erasure waits until it's paid.",
     "Your 250 Valor will be lost. Valor can't be refunded or moved.",
     "Your $1.234 in Ad Valor will be lost. It can't be cashed out yet.",
-    "What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records stay.",
+    "What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records and the private staff log stay.",
     usernameLine,
   ]);
 });

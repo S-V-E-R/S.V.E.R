@@ -9,7 +9,7 @@ Specified October 19, 2026. The S.V.E.R Discord bot replaces the legacy communit
 - **Every feature is ported**, including the ones never used, with their bugs fixed.
 - **`/rank` is an image card.**
 - **A newcomer's picture is just removed** (Joe, December 23, 2026): the message is deleted and they're told to finish the welcome steps first. No strike and no lockout.
-- **Deleting a S.V.E.R account deletes its linked Discord data too** (Joe, December 23, 2026), except moderation records such as warnings and bans. It can't be brought back, and a member who returns starts at zero XP.
+- **Deleting a S.V.E.R account deletes its linked Discord data too** (Joe, December 23, 2026), except moderation records such as warnings and bans. It can't be brought back, and a member who returns starts at zero XP. The private mod log counts as a moderation record, so its posts stay.
 
 ## How it runs
 
@@ -103,7 +103,7 @@ Specified October 19, 2026. The S.V.E.R Discord bot replaces the legacy communit
 - **Anti-raid**: a burst of joins locks the server and posts unlock / ban all / auto-unlock buttons. **New-account filter** with approve/kick/ban buttons. A restriction (from an escalation, automod or this filter) lasts until staff approve or dismiss it: a member who leaves and comes back is restricted again, without Community Member, and the mod log asks again with the same buttons. Every restriction comes with a mod log post that has buttons to lift it: the escalation's own, or Approve / Kick / Ban when the strike is below the ladder (**fixed** December 23, 2026: automod restricted without asking anyone). `/mod unrestrict <member>` lifts any restriction and closes its open escalation, for members restricted before that or whose post is gone. If staff only took the role off by hand in Discord, that member is held once more on their next join (December 21, 2026). **Ban trap** channel.
 - **Safety layer** (off until staff turn it on, as today): language nudges, anti-dogpile, early warning signals, unanswered support questions.
 - **Tickets / modmail** by DM or `/ticket`: a private thread per ticket, claim, close with reason, notes, priority and category, inactivity warning at 5 days and close at 7, transcripts. **Fixed:** tickets could never be configured; the one-per-hour limit didn't work.
-- **Mod log** for automod, warnings, escalations, actions, deletes, bulk deletes, edits, joins and leaves. Deleted-message evidence is kept 30 days.
+- **Mod log** for automod, warnings, escalations, actions, deletes, bulk deletes, edits, joins, leaves and tickets, in a private staff channel. Its posts hold the text of edited, deleted and removed messages with the member's ID, and nothing deletes them. The bot's own copy of a deleted message is kept 30 days.
 - **Health**: `/health` and the staff page show the Gateway, permissions and role position.
 - **Tuning** is on the staff page (Automod, Escalation and Safety): numbers and word lists, each check off while its numbers or list are empty. The import carries the legacy values over; the legacy bot's built-in NSFW words and sites were code, not data, so staff enter those.
 
@@ -113,12 +113,13 @@ Decided by Joe, December 23, 2026. `discord/personal.rs` does it, in the same tr
 
 - **Deleted:** XP and stats, faction points, quests, achievements, birthday and anniversaries, a personal multiplier, streamer profile, linked stream accounts, sessions, schedule and milestones, opt-outs, spotlights about them, collabs and collab answers, RSVPs, votes, giveaway entries, a giveaway still waiting for review, reminders, mentor profile, WoW character and runs, tickets with their messages, kept message copies, support questions, joins, anti-abuse signals, role grants, and their member row (faction, onboarding, nickname setting).
 - **Kept without their ID,** because other people are in them: events, polls, reviewed giveaways (they leave the winners too), seasonal events, custom commands, threads and temp rooms they made, spotlights they nominated someone for, and mentorships (an open one ends, and what a mentee asked for is cleared).
-- **Kept:** moderation records (cases, escalations, lockdowns), an open restriction, what they did as staff on other people's tickets and giveaways, who added the bot to another channel's server, and who is in a voice channel right now (that row goes when they leave it).
-- **On Discord:** the bot takes back the roles that stood for this (rank, faction, birthday, Now Live, Mentor, and every role the sync gave) and deletes their go-live posts, ticket threads and ticket transcripts. These calls are rows in `discord_cleanup`, retried until Discord answers. Community Member stays, so a member who is still in the server isn't locked out. Their own messages and the bot's old posts about them stay in the channels.
+- **Kept:** moderation records (cases, escalations, lockdowns, and the mod log's posts with the message text in them), an open restriction, what they did as staff on other people's tickets and giveaways, who added the bot to another channel's server, and who is in a voice channel right now (that row goes when they leave it).
+- **On Discord:** the bot takes back the roles that stood for this (rank, faction, birthday, Now Live, Mentor, quest rewards, and every role the sync gave), clears the nickname if it's still the deleted account's username, and deletes their go-live posts, ticket threads and ticket transcripts. These calls are rows in `discord_cleanup`, retried for about a month (daily after the first day), then dropped with a log line naming what kind of item it was and Discord's last status. A role they have earned again by the time of a retry is left alone. A nickname set by an account they had already unlinked stays, because its username isn't known anymore. Community Member and roles they picked themselves stay, so a member who is still in the server isn't locked out. Their own messages and the bot's old posts about them stay in the channels.
+- Someone in the middle of the welcome steps starts them over: a button from the old message brings the first step.
 - Faction influence is append-only and isn't touched. A faction's Discord points drop by what the member had earned.
 - Every new `discord_` table with a member's ID goes in `personal.rs`; `tests/streams/discord_privacy.rs` fails until it is decided.
 
-The account's data download has the same rows (`personal::export`), under their table names. Left out: staff notes, who moderated them, other members' IDs, anti-abuse signals, and the numbers or words behind an automod strike.
+The account's data download has the same rows (`personal::export`), under their table names. Left out: staff notes, who moderated them, other members' IDs, anti-abuse signals, the mod log's posts, and the numbers or words behind an automod strike (one imported from the old bot, whose wording varies, says just "Automod").
 
 ## Data carried over
 

@@ -305,7 +305,7 @@ export default function AuthScreen({ screen }: { screen: string }) {
           {affected.earningsCents > 0 && <li>{dollars(affected.earningsCents)} in earnings will be paid to your bank before the account is erased. Erasure waits until it&apos;s paid.</li>}
           {affected.valor > 0 && <li>Your {affected.valor} Valor will be lost. Valor can&apos;t be refunded or moved.</li>}
           {affected.adTenths > 0 && <li>Your {adDollars(affected.adTenths)} in Ad Valor will be lost. It can&apos;t be cashed out yet.</li>}
-          {me.providers.includes("discord") && <li>What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records stay.</li>}
+          {me.providers.includes("discord") && <li>What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records and the private staff log stay.</li>}
           <li>Your username stays reserved for 30 days after the account is erased, then anyone can take it.</li>
           {affected.partial && <li>We couldn&apos;t check everything tied to your account. You can still continue.</li>}
         </ul></div> : <p className="small-text" role="status">Checking what this affects…</p>)}
