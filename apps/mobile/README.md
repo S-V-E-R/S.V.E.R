@@ -74,12 +74,13 @@ Staff browser push (`VAPID_*`) is a different system and is not used for this ap
 
 On Android, these `https://sver.tv` links open the app instead of the browser (`android.intentFilters` in `app.config.ts`, `autoVerify: true`):
 
-- `/beacons` and `/beacons/…` open the Beacons tab.
+- `/beacons` opens the Beacons tab.
+- `/beacons/{id}` opens the Beacons tab on that Beacon, then the feed continues.
 - `/{name}/live` opens Watch for that channel.
 
 Every other sver.tv page stays in the browser. Android path patterns cannot tell a channel (`/joe`) from a page (`/signup`), so a wider filter would also send sign-up, Forgot password, the email verify and reset links, Settings, Wallet and Take It Down into the app, which has no screen for them (Joe, December 13, 2026). Only `sver.tv` is declared: `www.sver.tv` redirects, and Android does not verify a redirecting host.
 
-`app/+native-intent.tsx` maps the incoming URL to a screen with `appLinkPath` (`src/app-links.ts`): `/{name}` and `/{name}/live` to `/watch/{name}`, `/beacons…` to `/beacons`, and any other sver.tv path to Home rather than an unmatched-route screen. `sver://` links pass through unchanged.
+`app/+native-intent.tsx` maps the incoming URL to a screen with `appLinkPath` (`src/app-links.ts`): `/{name}` and `/{name}/live` to `/watch/{name}`, `/beacons/{id}` to `/beacons?id={id}`, `/beacons` to itself, and any other sver.tv path to Home rather than an unmatched-route screen. `sver://` links pass through unchanged.
 
 Verification needs `apps/web/public/.well-known/assetlinks.json` to list package `tv.sver.mobile` with Play's app signing SHA-256. Sideloaded test APKs are signed with a different key, so on them these links open the browser unless you turn on the link under the app's Settings → Open by default. To check a store build: `adb shell pm get-app-links tv.sver.mobile` should show `sver.tv: verified`, and `adb shell am start -a android.intent.action.VIEW -d https://sver.tv/beacons` should open the app.
 
