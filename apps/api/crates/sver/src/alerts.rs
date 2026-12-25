@@ -327,6 +327,7 @@ fn encode(value: &str) -> String {
 
 /// Delivers queued go-live push messages and applies retention.
 pub async fn deliver(app: &App) -> Res<()> {
+    type LiveRow = (String, String, String, i32, String, String, Option<String>);
     sqlx::query("DELETE FROM notifications WHERE created_at<now()-interval '30 days'")
         .execute(&app.db)
         .await?;
@@ -343,7 +344,7 @@ pub async fn deliver(app: &App) -> Res<()> {
     };
     for _ in 0..50 {
         let mut tx = app.db.begin().await?;
-        let row: Option<(String, String, String, i32, String, String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,c.username,c.display_name,{} FROM push_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL JOIN broadcasts b ON b.id=j.broadcast_id JOIN channel_users c ON c.id=b.owner_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1", via_guild("s.user_id"))))
+        let row: Option<LiveRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,c.username,c.display_name,{} FROM push_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL JOIN broadcasts b ON b.id=j.broadcast_id JOIN channel_users c ON c.id=b.owner_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1", via_guild("s.user_id"))))
             .fetch_optional(&mut *tx)
             .await?;
         let Some((job, subscription, sealed, attempts, username, display_name, guild)) = row else {
