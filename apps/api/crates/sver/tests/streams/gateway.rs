@@ -749,10 +749,12 @@ pub async fn exercise(e: &Env) {
     // ---- S.V.E.R Desktop says when game control is on; open boards hear it, guests included ----
     let shown =
         || async { call(e, "GET", CHANNEL, None, Value::Null).await.1["game_control"].clone() };
-    let (mut page, _) =
-        tokio_tungstenite::connect_async(format!("ws://{address}/api/chat/ws?channel=gwowner"))
-            .await
-            .unwrap();
+    let mut page = format!("ws://{address}/api/chat/ws?channel=gwowner")
+        .into_client_request()
+        .unwrap();
+    page.headers_mut()
+        .insert("origin", e.app.config.origin.parse().unwrap());
+    let (mut page, _) = tokio_tungstenite::connect_async(page).await.unwrap();
     next(&mut page, "snapshot").await;
     let on = json!({"type": "game_control", "id": 10, "on": true});
     let off = json!({"type": "game_control", "id": 11, "on": false});
