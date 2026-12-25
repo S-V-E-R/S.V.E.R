@@ -16,7 +16,9 @@ use sqlx::{FromRow, PgConnection};
 
 mod read;
 mod review;
-pub use read::{badge_sql, followed_members, hydrate_badges, id_by_slug, notify_allowed};
+pub use read::{
+    NOTIFY_ALLOWED, badge_sql, followed_members, hydrate_badges, id_by_slug, notify_allowed,
+};
 pub use review::{owner, referenced, remove, remove_media, restore, snapshot, target};
 
 #[derive(FromRow)]

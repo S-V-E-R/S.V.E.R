@@ -31,7 +31,7 @@ The goal is fewer, better notifications. Each one should be something the person
 - **No notification from someone you've blocked**, or from a channel or guild you've muted. System notices (a guild leadership transfer accepted, lapsing, completing or stopping) arrive even when the other side is blocked. Every leadership notice (transfer or staff reassignment) also ignores guild mutes and the guild decisions setting, and is emailed to a verified address whatever the person's email settings. See [GUILDS.md](GUILDS.md).
 - **Grouping:** related notifications merge into one ("Ana and 11 others followed you", "6 clips are waiting for approval") instead of stacking up. A group updates in place and becomes unread again when something new joins it.
 - **Limits:** a cap on push messages per person per hour and per day. Above the cap, they wait for the next summary. Exact caps live in the private tuning config.
-  - Go-live alerts keep their existing limit: one per channel every 6 hours.
+  - Go-live alerts keep their existing limit: one per channel every 6 hours. Guild go-live alerts share that limit, and a person gets one go-live notice per broadcast even when they follow the channel and several of its guilds.
 - **Email is only for things worth an inbox:**
   - Optional emails have a one-click unsubscribe (including the header mail apps use) that turns off that type.
   - Optional emails end with S.V.E.R's postal address, as CAN-SPAM requires of commercial email: SVER LLC's registered DMCA agent address from `/dmca`, unless the server sets `MAIL_POSTAL_ADDRESS`. Change both together if the address moves.
@@ -62,6 +62,7 @@ Defaults: **S** in-site, **P** push, **E** email. **Required** means always on f
 | Factions | Weekly checkpoint results; war council vote is open (not built) | Members | S |
 | Guilds | New application | Guild leaders and officers | S + P |
 | Guilds | Your application was accepted or declined; you were invited | Applicant or invitee | S + P |
+| Guilds | A member of a guild you follow went live | Guild followers who don't follow that channel, minus muted guilds | S + P |
 | Guilds | Leadership offered, accepted, cancelled (including when one side leaves or is removed), lapsed, completed or stopped, or reassigned by staff (can't be muted or turned off) | Leader and the member offered it, except whoever acted; for staff reassignment, the old and new leader and any member whose offer it cancels | S + P + E, Required (E to a verified address) |
 | Direct messages | New message (grouped per conversation) | Recipient | S + P |
 | MAGNet | You're up next, or you're in the spotlight now | Streamer | S + P, plus a Studio toast |
@@ -79,6 +80,14 @@ Defaults: **S** in-site, **P** push, **E** email. **Required** means always on f
 | Beacons | Beacon published, processing failed, or removed | Creator | S |
 
 Not notified: chat mentions (they're highlighted in chat only, per Live streams), new Beacons from followed creators (go-live alerts cover it), and likes or views.
+
+Guild go-live alerts (built December 24, 2026; the choices below are defaults Joe can change):
+
+- Both the go-live switches (In-site, Push) and the "Guild members going live" switch must be on, so someone who turned go-live alerts off isn't alerted this way instead. A guild go-live never sends email.
+- Following a channel with its bell turned off also stops guild go-live alerts for that channel.
+- A person gets one go-live notice per broadcast, and the 6-hour limit is per channel, shared with channel followers. There is no limit across a guild: ten members going live in a day is ten alerts.
+- Muting the guild hides its earlier notices and drops pushes still waiting to go out.
+- The notice says why it came: the push reads "From Wolf Pack, a guild you follow.", and the notifications list shows the guild beside the channel.
 
 ## Staff alerts
 
