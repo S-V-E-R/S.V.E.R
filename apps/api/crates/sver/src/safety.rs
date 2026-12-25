@@ -20,7 +20,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::str::FromStr;
-#[path = "safety_take_down.rs"]
 pub mod take_down;
 
 pub const REASONS: &[&str] = &[

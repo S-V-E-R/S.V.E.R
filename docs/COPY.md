@@ -26,7 +26,9 @@ Taglines and descriptions carried over from the legacy site on October 3, 2026, 
 | Belief | We believe nothing is given. Everything is earned through discipline and conviction. | We believe mastery comes from curiosity. Every answer is the start of a better question. | We believe the strongest force on any platform is a room where everyone belongs. |
 | For | Creators who wake up and choose the hard path, who believe results are earned, not handed out. | Thinkers who would rather understand something completely than just beat it; teaching others is how they learn. | Hosts and community builders who make people feel seen, and who leave the door open behind them. |
 
-## For pages not built yet
+## Lines for module pages
+
+These modules have shipped. Not every line below is on its page.
 
 | Page (module) | Copy |
 | --- | --- |

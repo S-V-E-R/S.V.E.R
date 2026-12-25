@@ -269,7 +269,7 @@ pub async fn tick(app: &App) -> Res<()> {
 
 /// GET /api/channels/{username}/commands: the channel's custom commands for `/help`.
 async fn list(State(app): State<App>, Path(name): Path<String>) -> Res<Json<Value>> {
-    let channel = crate::moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let commands: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('name',name,'access',access) FROM chat_commands WHERE channel_id=$1 ORDER BY name")
         .bind(&channel).fetch_all(&app.db).await?;
     let (_, bot) = bot(&app, &channel).await?;

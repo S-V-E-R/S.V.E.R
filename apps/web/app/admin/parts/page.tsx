@@ -3,10 +3,10 @@ import { FormEvent, useCallback, useState } from "react";
 import { Section, Status, type SaveState } from "../../../components/Form";
 import { send, useLoad } from "../../../lib/client-api";
 import { setupLabel } from "../../../lib/setup-parts";
+import { when } from "../../../lib/format";
 
 type Entry = { id: string; category: string; name: string; created_at: string; submitted_by: string | null; uses: number; part: string | null; reviewed_by: string | null; reviewed_at: string | null; similar: string[] };
 type Queue = { status: string; pending: number; items: Entry[] };
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const STATUSES = [["PENDING", "Waiting"], ["APPROVED", "Added"], ["DISMISSED", "Dismissed"]] as const;
 
 /** Splits a typed name into a brand guess (first word) and model for the approve form. */

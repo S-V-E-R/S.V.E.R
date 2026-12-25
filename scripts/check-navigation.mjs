@@ -22,6 +22,8 @@ function sql(statement) {
   assert.equal(result.status, 0, "Local synthetic database operation failed");
   return result.stdout.trim();
 }
+// A signed-out visit to a signed-in page says which page to come back to (docs/LOGIN.md).
+const loginFor = path => `/login?${new URLSearchParams({ next: path })}`;
 const get = (path, cookie = "") => fetch(`${origin}${path}`, { headers: cookie ? { cookie } : {}, redirect: "manual" });
 // Header plus sidebar; sign-in screens have a minimal header and no sidebar (docs/DESIGN.md).
 const navigation = html => (html.match(/<header\b[\s\S]*?<\/header>/)?.[0] ?? "") + (html.match(/<aside\b[\s\S]*?<\/aside>/)?.[0] ?? "");
@@ -64,7 +66,7 @@ try {
   for (const path of ["/signup", "/oauth-signup", "/forgot", "/reset", "/verify", "/mfa"]) assert.equal((await get(path)).status, 200, `${path} must render signed out`);
   const guestAccount = await get("/account");
   assert.equal(guestAccount.status, 307);
-  assert.equal(guestAccount.headers.get("location"), "/login");
+  assert.equal(guestAccount.headers.get("location"), loginFor("/account"));
   for (const path of ["/no_such_channel", "/support", "/SVER", `/${username}/not-a-tab`, "/admin/reports"]) {
     const channel = await get(path);
     assert.equal(channel.status, 404, `${path} must return a 404`);
@@ -92,12 +94,18 @@ try {
   await expectRedirect(`/watch/${username}`, 302, `/${username}/live`);
   await expectRedirect(`/${username}?tab=wall`, 308, `/${username}/wall`);
   await expectRedirect(`/${username}?tab=showcase`, 308, `/${username}`);
-  // Every tab renders for a brand-new channel; the Schedule tab always exists and shows an empty state.
+  // Every tab page renders for a brand-new channel. The Schedule tab shows to the owner, and to visitors once
+  // the channel has streamed or set a schedule (docs/PROFILES.md "Persona pass").
   for (const tab of ["wall", "schedule", "followers", "following"]) assert.equal((await get(`/${username}/${tab}`)).status, 200, `/${username}/${tab} renders for guests`);
-  const schedulePage = await (await get(`/${username}/schedule`)).text();
-  assert.match(schedulePage, /No streams scheduled this week\./, "An empty schedule shows its empty state");
-  assert.match(schedulePage, new RegExp(`<nav class="channel-tabs"[^>]*>[\\s\\S]*?href="/${username}/schedule"`), "The Schedule tab is always in the tab bar");
-  assert.match(html, new RegExp(`href="/${username}/schedule"`), "The channel page links the Schedule tab");
+  const tabBar = async (path, cookie) => (await (await get(path, cookie)).text()).match(/<nav class="channel-tabs"[\s\S]*?<\/nav>/)?.[0] ?? assert.fail(`${path} has no tab bar`);
+  const scheduleLink = `href="/${username}/schedule"`;
+  assert.match(await (await get(`/${username}/schedule`)).text(), /No streams scheduled this week\./, "An empty schedule shows its empty state");
+  for (const path of [`/${username}`, `/${username}/schedule`]) {
+    assert.ok(!(await tabBar(path)).includes(scheduleLink), `No Schedule tab for visitors before there is a schedule (${path})`);
+    assert.ok((await tabBar(path, `sver_dev=${token}`)).includes(scheduleLink), `The owner always has the Schedule tab (${path})`);
+  }
+  sql(`INSERT INTO schedules(user_id,timezone) VALUES('${id}','UTC'); INSERT INTO schedule_blocks(id,user_id,position,weekday,start_minute,end_minute) VALUES('${randomUUID()}','${id}',1,1,600,660);`);
+  for (const path of [`/${username}`, `/${username}/schedule`]) assert.ok((await tabBar(path)).includes(scheduleLink), `Visitors get the Schedule tab once one is set (${path})`);
   const liveView = await get(`/${username}/live`);
   assert.equal(liveView.status, 200, "The live view renders");
   assert.match(await liveView.text(), /is offline/, "An offline channel says so on the live view");
@@ -106,7 +114,7 @@ try {
   for (const path of ["/settings", "/settings/profile", "/studio/channel", "/studio/stream", "/studio/chat", "/following"]) {
     const response = await get(path);
     assert.equal(response.status, 307, `${path} requires sign-in`);
-    assert.equal(response.headers.get("location"), "/login");
+    assert.equal(response.headers.get("location"), loginFor(path));
   }
   const cookie = `sver_dev=${token}`;
   const own = await (await get(`/${username}`, cookie)).text();
@@ -117,7 +125,9 @@ try {
   const streamStudio = await get("/studio/stream", cookie);
   assert.equal(streamStudio.status, 200);
   assert.match(await streamStudio.text(), /href="\/studio\/stream"/);
-  for (const path of ["/settings/profile", "/settings/blocked", "/settings/reports", "/settings/standing", "/studio/channel/song", "/studio/channel/wall", "/following"]) assert.equal((await get(path, cookie)).status, 200, `${path} renders signed in`);
+  for (const path of ["/settings/profile", "/settings/blocked", "/settings/reports", "/settings/standing", "/studio/channel/wall", "/following"]) assert.equal((await get(path, cookie)).status, 200, `${path} renders signed in`);
+  // The song page merged into the Persona editor (docs/PROFILES.md "One Persona editor").
+  assert.equal((await get("/studio/channel/song", cookie)).headers.get("location"), "/settings/profile#sound");
   assert.equal((await get("/admin/reports", cookie)).status, 404, "Non-staff get the admin 404");
   const account = await get("/account", cookie);
   assert.equal(account.status, 200);
@@ -140,8 +150,8 @@ try {
   sql(`DELETE FROM sessions WHERE user_id='${id}';`);
   const revoked = await get("/account", cookie);
   assert.equal(revoked.status, 307);
-  assert.equal(revoked.headers.get("location"), "/login");
-  console.log("Navigation acceptance passed: guest, invalid cookie, explicit auth routes, channel 404 parity, channel page and metadata, casing/alias/tab/hold redirects, tab pages and the empty Schedule tab, settings/studio/admin access, signed-in header/sidebar, redirects, no cross-user cache, revoked session.");
+  assert.equal(revoked.headers.get("location"), loginFor("/account"));
+  console.log("Navigation acceptance passed: guest, invalid cookie, explicit auth routes, channel 404 parity, channel page and metadata, casing/alias/tab/hold redirects, tab pages and the Schedule tab rule, settings/studio/admin access, signed-in header/sidebar, redirects, no cross-user cache, revoked session.");
 } finally {
   sql(`DELETE FROM username_holds WHERE handle_canonical='${oldName}'; DELETE FROM users WHERE id='${id}' AND username='${username}';`);
   assert.equal(sql(`SELECT count(*) FROM users WHERE id='${id}';`), "0");

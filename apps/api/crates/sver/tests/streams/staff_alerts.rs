@@ -196,7 +196,7 @@ pub async fn exercise(e: &Env) {
     );
     assert_eq!((pushes(e).await.len(), mails(e).await.len()), (0, 0));
 
-    // A report S.V.E.R files itself has its own staff push (media_frames.rs), so it never alerts
+    // A report S.V.E.R files itself has its own staff push (media/frames.rs), so it never alerts
     // here. The first person to report the same stream after it still does.
     live(e, "sa-matched", "sa-second").await;
     let mut db = e.app.db.acquire().await.unwrap();

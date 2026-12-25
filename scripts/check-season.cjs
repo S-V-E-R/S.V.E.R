@@ -30,12 +30,12 @@ const war = compile("apps/web/lib/war.ts");
 const text = compile("apps/web/components/Text.tsx");
 const standings = compile("apps/web/components/WarStanding.tsx", { "next/link": link, "./FactionIdentity": { Crest: () => null }, "../lib/factions": factions, "../lib/war": war, "./Text": text });
 const { WarStanding, RecoveryNote } = standings;
-const { default: WarMap } = compile("apps/web/components/WarMap.tsx", { "next/link": link, "../lib/client-api": {}, "../lib/factions": factions, "../lib/war": war, "./FactionIdentity": { Crest: () => null }, "./TerritoryMap": { TerritoryMap: () => null }, "./Text": text, "./WarStanding": { ...standings, RivalryNote: () => null } });
+const { default: WarMap, GenreBoard } = compile("apps/web/components/WarMap.tsx", { "next/link": link, "../lib/client-api": {}, "../lib/factions": factions, "../lib/war": war, "./FactionIdentity": { Crest: () => null }, "./TerritoryMap": { TerritoryMap: () => null }, "./Text": text, "./WarStanding": { ...standings, RivalryNote: () => null } });
 
 const END = "2027-01-05T03:13:57Z", NEXT = "2027-01-12T03:13:57Z";
 const genres = [{ id: "art", name: "Art" }];
 const answers = { board: { items: [], next_cursor: null, can_post: true, slow_seconds: 30 }, council: { my_vote: null, target: "art", votes: [], closes_at: END }, election: { candidate: false, my_vote: null, candidates: [], closes_at: END } };
-const { FactionCommunity } = compile("apps/web/components/FactionCommunity.tsx", {
+const { FactionCommunity, FactionObjective } = compile("apps/web/components/FactionCommunity.tsx", {
   "next/navigation": { useRouter: () => ({ refresh() {} }) }, "../lib/war": war, "./Text": text, "./UserChip": { UserChip: () => null }, "./Report": { ReportButton: () => null },
   "../lib/client-api": { send: async (_, url) => ({ ok: true, data: answers[url.split("/").pop()] }), useLoad: load => React.useEffect(() => { void load(); }, [load]) },
 });
@@ -133,7 +133,28 @@ const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote
   const quiet = (a, b) => [{ ...fought[0], scores: fought[0].scores.map((s, n) => ({ ...s, score: [a, b, 0][n] })) }];
   assert.match(await map(quiet(0, 0), true), /No influence in the last battle\./);
   assert.match(await map(quiet(5, 5), true), /The last battle was a tie\./);
+
+  // The faction page itself: in the break nothing on it is about "this week".
+  let hubData;
+  const none = () => null;
+  const { default: FactionPage } = compile("apps/web/app/factions/[faction]/page.tsx", {
+    "next/link": link, "../../../lib/seo": {}, "../../../lib/server-api": { apiGet: async url => ({ data: url.includes("clips") ? { clips: [] } : hubData }) }, "../../../lib/factions": factions, "../../../lib/war": war,
+    "../../../components/FactionIdentity": crest, "../../../components/WarStanding": { ...standings, RivalryNote: none }, "../../../components/WarMap": { GenreBoard }, "../../../components/StreamShelf": {}, "../../../components/VideoGrid": {}, "../../../styles/home.css": {},
+    "../../../components/UserChip": { UserChip: ({ user }) => user.username }, "../../../components/FactionCommunity": { FactionCommunity: none, FactionObjective, MemberDirectory: none, RefreshFaction: none },
+  });
+  const factionPage = async (w, is_member) => {
+    hubData = { ...w, genres: fought, is_member, live: [], weekly_leaders: [{ user: { username: "Mira" }, influence: 10 }], season_leaders: [] };
+    const node = await FactionPage({ params: Promise.resolve({ faction: "myria" }) });
+    return show(h("div", { key: `${w.season.finished}${is_member}` }, node));
+  };
+  for (const member of [true, false]) {
+    t = await factionPage(last, member);
+    assert.match(t, /This weekLive.*This week's objective.*ContributionsThis weekMira10 influenceThis seasonNo contributions yet\./);
+    t = await factionPage(over(["glint"]), member);
+    assert.match(t, /ObjectiveLive.*Faction objective.*ContributionsLast battleMira10 influenceThis seasonNo contributions\./);
+    assert.doesNotMatch(t, /this week/i);
+  }
   await act(async () => root.unmount());
-  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open, the switching page, and turf and contested ground in the break.");
+  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open, the switching page, turf and contested ground in the break, and the faction page.");
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });

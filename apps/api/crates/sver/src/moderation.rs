@@ -88,13 +88,6 @@ pub(crate) async fn actor_any(
     }
     Ok((user, role))
 }
-pub(crate) async fn channel(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
-}
 async fn user_id(app: &App, name: &str) -> Res<String> {
     sqlx::query_scalar(
         "SELECT id FROM channel_users WHERE lower(username)=lower($1) AND deleted_at IS NULL",
@@ -163,7 +156,7 @@ pub async fn protect(
     Path(name): Path<String>,
     Json(input): Json<Protect>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor(&app, &jar, &channel).await?;
     let minutes = input.minutes.unwrap_or(SHIELD_MINUTES[0]);
     if !SHIELD_MINUTES.contains(&minutes) {
@@ -366,7 +359,7 @@ pub async fn set_subs_only(
     Path(name): Path<String>,
     Json(input): Json<Protect>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor(&app, &jar, &channel).await?;
     let mut tx = app.db.begin().await?;
     sqlx::query("INSERT INTO chat_settings(channel_id,subs_only) VALUES($1,$2) ON CONFLICT(channel_id) DO UPDATE SET subs_only=EXCLUDED.subs_only")
@@ -739,7 +732,7 @@ pub async fn view(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (me, role) = actor(&app, &jar, &channel).await?;
     let settings: Option<(i32, bool, Vec<String>, i16, bool, i16)> = sqlx::query_as(
         "SELECT slow_mode_seconds, block_links, banned_words, overlay_fade_seconds, allow_signatures, min_loyalty FROM chat_settings WHERE channel_id=$1",
@@ -801,7 +794,7 @@ pub async fn delete_message(
     Path((name, id)): Path<(String, String)>,
     Json(input): Json<Reason>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor_any(&app, &headers, &jar, &channel, "channel:moderate").await?;
     let reason = delete_reason(&input.reason)?;
     let (author, origin): (String, Option<String>) = sqlx::query_as(
@@ -863,7 +856,7 @@ pub async fn restrict(
     Path(name): Path<String>,
     Json(input): Json<Restrict>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor_any(&app, &headers, &jar, &channel, "channel:moderate").await?;
     // Act first, review later: without a reason it takes effect now and waits for review.
     let review = input.reason.trim().is_empty();
@@ -986,7 +979,7 @@ pub async fn sweep(
     Path(name): Path<String>,
     Json(input): Json<Sweep>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor(&app, &jar, &channel).await?;
     if !(1..=60).contains(&input.minutes) {
         return Err(Fail::field("minutes", "Look back 1–60 minutes."));
@@ -1065,7 +1058,7 @@ pub async fn review(
     Path((name, id)): Path<(String, String)>,
     Json(input): Json<Review>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor(&app, &jar, &channel).await?;
     let reason = if input.keep {
         Some(reason(&input.reason)?)
@@ -1152,7 +1145,7 @@ pub async fn lift(
     Path((name, target, kind)): Path<(String, String, String)>,
     Json(input): Json<Reason>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor(&app, &jar, &channel).await?;
     let reason = optional_reason(&input.reason, "Lifted")?;
     let target = user_id(&app, &target).await?;
@@ -1217,7 +1210,7 @@ pub async fn save_settings(
     Path(name): Path<String>,
     Json(input): Json<Settings>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor(&app, &jar, &channel).await?;
     let reason = optional_reason(&input.reason, "Chat rules changed")?;
     if !(input.slow_mode_seconds == 0 || (3..=120).contains(&input.slow_mode_seconds)) {
@@ -1302,7 +1295,7 @@ pub async fn appoint(
     Path(name): Path<String>,
     Json(input): Json<Appoint>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (tx, user, session) = auth::session(&app, &jar, false).await?;
     tx.commit().await?;
     if user.id != channel {
@@ -1353,7 +1346,7 @@ pub async fn dismiss(
     jar: CookieJar,
     Path((name, target)): Path<(String, String)>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (tx, user, session) = auth::session(&app, &jar, false).await?;
     tx.commit().await?;
     let role = if user.id == channel {
@@ -1403,7 +1396,7 @@ pub async fn add_vip(
     Path(name): Path<String>,
     Json(input): Json<Appoint>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor(&app, &jar, &channel).await?;
     if role == Role::Staff {
         return Err(Fail::denied(
@@ -1477,7 +1470,7 @@ pub async fn remove_vip(
     jar: CookieJar,
     Path((name, target)): Path<(String, String)>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = actor(&app, &jar, &channel).await?;
     let target = user_id(&app, &target).await?;
     let mut tx = app.db.begin().await?;
@@ -1515,7 +1508,7 @@ async fn chatters(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     actor_any(&app, &headers, &jar, &channel, "channel:read").await?;
     let rows: Vec<(String, String, i64, DateTime<Utc>, bool)> = sqlx::query_as(
         "SELECT u.username, u.display_name, count(*), max(m.created_at),
