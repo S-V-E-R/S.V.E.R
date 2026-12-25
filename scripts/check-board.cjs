@@ -191,8 +191,10 @@ const event = (detail, times = 1) => act(async () => {
   const playing = () => /Game control is on/.test(panel().textContent);
   await watch();
   assert.ok(!playing(), "nothing is said while it is off");
+  const status = panel().querySelector('[role="status"]');
   await event({ type: "game_control", on: true });
   assert.ok(playing());
+  assert.match(status.textContent, /Game control is on/, "said inside a status that was already in the page, so screen readers announce it");
   await event({ type: "game_control", on: false });
   assert.ok(!playing());
   for (const [state, says] of [[{}, true], [{ signed_in: false, balance: null }, true], [{ live: false }, false], [{ disabled: true }, false], [{ starting: true }, false]]) {
