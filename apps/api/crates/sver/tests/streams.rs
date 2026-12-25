@@ -1608,6 +1608,7 @@ async fn exercise(e: &Env) {
     );
     e.fake.lock().unwrap().streams.clear();
     playback::drops(e, &key).await;
+    chat::fresh_each_stream(e, &key).await;
 
     assert_eq!(
         e.hook(&key, "before-rotation", "publish").await,

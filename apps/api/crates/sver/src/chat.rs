@@ -745,20 +745,42 @@ pub(crate) async fn hidden_for(
         blocked_by,
     ))
 }
+/// Where a channel's own chat begins: its latest stream's mark, so each stream starts fresh, or 0
+/// when the channel keeps its past chat (docs/LIVE_STREAMS.md, "Fresh chat each stream").
+async fn starts_after(app: &App, channel: &str) -> Res<i64> {
+    Ok(sqlx::query_scalar("SELECT coalesce((SELECT b.chat_seq FROM broadcasts b WHERE b.owner_id=$1 AND b.chat_seq IS NOT NULL AND NOT EXISTS(SELECT 1 FROM chat_settings s WHERE s.channel_id=$1 AND s.keep_history) ORDER BY b.started_at DESC LIMIT 1),0)")
+        .bind(channel)
+        .fetch_one(&app.db)
+        .await?)
+}
+/// Call after a broadcast is first confirmed live: open chats start again from its mark.
+pub(crate) async fn stream_started(app: &App, channel: &str) -> Res<()> {
+    if starts_after(app, channel).await? > 0 {
+        app.chat.publish(channel, None, 0, json!({"type":"fresh"}));
+    }
+    Ok(())
+}
+/// The messages a chat opens with, and the sequence they start after (0: nothing is left out).
 pub(crate) async fn history(
     app: &App,
     channel: &str,
     hidden: &HashSet<String>,
     squad: Option<&str>,
-) -> Res<Vec<Value>> {
+) -> Res<(i64, Vec<Value>)> {
+    // A shared chat begins and ends with its co-stream.
+    let after = match squad {
+        None => starts_after(app, channel).await?,
+        Some(_) => 0,
+    };
     // select() contains only fixed SQL and a literal chip alias; message values are bound.
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{} WHERE m.channel_id=$1 AND m.squad_id IS NOT DISTINCT FROM $3 AND {VISIBLE} ORDER BY m.seq DESC LIMIT $2",
+        "{} WHERE m.channel_id=$1 AND m.squad_id IS NOT DISTINCT FROM $3 AND m.seq>$4 AND {VISIBLE} ORDER BY m.seq DESC LIMIT $2",
         select()
     )))
     .bind(channel)
     .bind(HISTORY)
     .bind(squad)
+    .bind(after)
     .fetch_all(&app.db)
     .await?;
     let mut messages: Vec<Value> = rows
@@ -771,13 +793,13 @@ pub(crate) async fn history(
     // Linked chat (docs/LINKED_CHAT.md): outside messages share the chat sequence; keep the
     // newest HISTORY of both, in order. A shared chat shows every member's.
     messages.extend(match squad {
-        None => crate::linked_chat::recent(app, channel, HISTORY).await?,
+        None => crate::linked_chat::recent(app, channel, after, HISTORY).await?,
         Some(id) => crate::linked_chat::recent_shared(app, id, HISTORY).await?,
     });
     messages.sort_by_key(|m| m["seq"].as_i64().unwrap_or_default());
     let extra = messages.len().saturating_sub(HISTORY as usize);
     messages.drain(..extra);
-    Ok(messages)
+    Ok((after, messages))
 }
 
 #[derive(Deserialize)]
@@ -1347,8 +1369,9 @@ pub async fn read(
     .fetch_one(&app.db)
     .await?;
     let rules = app.chat.rules(&app, &channel).await?;
+    let (starts_after, messages) = history(&app, &channel, &hidden, None).await?;
     Ok(Json(
-        json!({"now": Utc::now(), "overlay_fade_seconds": fade, "allow_signatures": rules.allow_signatures, "gifs": gifs(&app, &channel).await?, "messages": history(&app, &channel, &hidden, None).await?, "pinned":pinned(&app, &channel, &hidden).await?, "emotes":rules.emotes, "followers_only_until":rules.followers_only, "subs_only":rules.subs_only}),
+        json!({"now": Utc::now(), "overlay_fade_seconds": fade, "allow_signatures": rules.allow_signatures, "gifs": gifs(&app, &channel).await?, "starts_after": starts_after, "messages": messages, "pinned":pinned(&app, &channel, &hidden).await?, "emotes":rules.emotes, "followers_only_until":rules.followers_only, "subs_only":rules.subs_only}),
     ))
 }
 pub async fn post(
@@ -1406,7 +1429,7 @@ pub async fn squad_read(
         None => None,
     };
     Ok(Json(
-        json!({"now":Utc::now(),"messages":history(&app,channel,&hidden,Some(&id)).await?,"pinned":null,"emotes":rules.emotes,"allow_signatures":rules.allow_signatures,"followers_only_until":rules.followers_only,"subs_only":rules.subs_only,"credit":credit}),
+        json!({"now":Utc::now(),"messages":history(&app,channel,&hidden,Some(&id)).await?.1,"pinned":null,"emotes":rules.emotes,"allow_signatures":rules.allow_signatures,"followers_only_until":rules.followers_only,"subs_only":rules.subs_only,"credit":credit}),
     ))
 }
 /// The member channel a shared-chat viewer's lines credit, by username: whose rewards the dock
@@ -1741,7 +1764,8 @@ async fn session(
     let Ok(hidden) = blocks.current(&app, viewer_id.as_deref()).await else {
         return;
     };
-    let Ok(snapshot) = history(&app, &channel, hidden, squad.as_deref()).await else {
+    let Ok((starts_after, snapshot)) = history(&app, &channel, hidden, squad.as_deref()).await
+    else {
         return;
     };
     let pin = match &squad {
@@ -1772,7 +1796,9 @@ async fn session(
         },
         _ => None,
     };
-    let first = json!({"type":"snapshot","now":Utc::now(),"messages":snapshot,"pinned":pin,"emotes":rules.emotes,"followers_only_until":rules.followers_only,"subs_only":rules.subs_only,"allow_signatures":rules.allow_signatures,"gifs":gifs,"credit":credit}).to_string();
+    // `starts_after` rises when a new stream begins: a reader who had scrolled up lets the old lines go.
+    let frame = |starts_after: i64, messages: Vec<Value>, pin: Value, rules: &Rules| json!({"type":"snapshot","now":Utc::now(),"starts_after":starts_after,"messages":messages,"pinned":pin,"emotes":rules.emotes,"followers_only_until":rules.followers_only,"subs_only":rules.subs_only,"allow_signatures":rules.allow_signatures,"gifs":gifs,"credit":credit});
+    let first = frame(starts_after, snapshot, pin, &rules).to_string();
     if ws.send(Message::Text(first.into())).await.is_err() {
         return;
     }
@@ -1898,6 +1924,14 @@ async fn session(
                     if e.seq != 0 && e.payload["message"]["id"].as_str().is_some_and(|id| seen.contains(id)) { continue; }
                     let Ok(hidden) = blocks.current(&app, viewer_id.as_deref()).await else { return; };
                     if e.author.as_ref().is_some_and(|a| hidden.contains(a)) { continue; }
+                    if kind == "fresh" {
+                        // A new stream: the chat again, from its start.
+                        let (Ok((starts_after, messages)), Ok(pin)) = (history(&app, &channel, hidden, None).await, pinned(&app, &channel, hidden).await) else { return; };
+                        seen.extend(messages.iter().filter_map(|m| m["id"].as_str().map(String::from)));
+                        let again = frame(starts_after, messages, pin, &rules);
+                        if ws.send(Message::Text(again.to_string().into())).await.is_err() { return; }
+                        continue;
+                    }
                     let mut payload = e.payload.clone();
                     if let Some(source) = source {
                         if !outside {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mentions, merge, outsideRole, retryDelay, subBadge } from "./chat-rules.ts";
+import { mentions, merge, newStream, outsideRole, retryDelay, subBadge } from "./chat-rules.ts";
 import type { ChatMessage } from "./types";
 
 const line = (seq: number, over: Partial<ChatMessage> = {}): ChatMessage => ({ id: `m${seq}`, seq, body: "hi", created_at: "2026-11-20T12:00:00Z", author: { username: "a", display_name: "A" }, ...over });
@@ -11,6 +11,14 @@ test("merge keeps seq order, replaces by id and keeps only the last 100", () => 
   assert.equal(merged.length, 100);
   assert.equal(merged[0].seq, 20);
   assert.equal(merged.at(-1)?.seq, 119);
+});
+
+test("only a later start is a new stream", () => {
+  assert.equal(newStream(null, 40), false, "the first load");
+  assert.equal(newStream(40, 40), false, "a reconnect");
+  assert.equal(newStream(40, 0), false, "past chat turned on");
+  assert.equal(newStream(0, 40), true);
+  assert.equal(newStream(40, 90), true);
 });
 
 test("sub badges follow the website's milestones", () => {
