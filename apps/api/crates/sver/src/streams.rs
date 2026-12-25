@@ -627,8 +627,10 @@ async fn apply(
         return Err(Error::bad("Choose a language from the list."));
     }
     let tags = input.tags.as_deref().map(clean_tags).transpose()?;
-    let locked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND mature_locked AND state<>'ENDED')")
-        .bind(owner).fetch_one(&mut *tx).await?;
+    // Locks the open broadcast before the settings and its category history, the order ending it takes
+    // them in, so the two wait for each other instead of one failing.
+    let locked: bool = sqlx::query_scalar("SELECT mature_locked FROM broadcasts WHERE owner_id=$1 AND state<>'ENDED' FOR NO KEY UPDATE")
+        .bind(owner).fetch_optional(&mut *tx).await?.unwrap_or(false);
     if locked && mature_on && input.mature == Some(false) {
         return Err(Error::bad(
             "Staff labeled this broadcast mature; the label stays on until it ends.",
