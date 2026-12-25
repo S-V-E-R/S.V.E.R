@@ -183,10 +183,6 @@ pub async fn tick(app: &App) -> Result<()> {
             e.status.as_u16()
         );
     }
-    // Imported songs: oEmbed metadata and thumbnails, at most one request per second.
-    if crate::profile_import::song_job(app, 10).await.is_err() {
-        eprintln!("profile_event=import_song outcome=failed");
-    }
     if let Err(e) = crate::media::cleanup(app).await {
         eprintln!(
             "profile_event=media_cleanup outcome=failed status={}",

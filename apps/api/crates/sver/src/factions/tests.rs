@@ -67,15 +67,20 @@ async fn fixture(app: &App, n: usize, faction: Option<&str>) -> String {
     sqlx::query("INSERT INTO sessions(id,user_id,token_hash,auth_version,mfa_verified,user_agent) SELECT $1,id,$2,auth_version,true,'synthetic' FROM users WHERE id=$1")
         .bind(&id).bind(crate::security::digest(&token)).execute(&mut *tx).await.unwrap();
     if let Some(f) = faction {
-        import_membership(&mut tx, &id, f, Utc::now() - Duration::days(1))
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES($1,$2,$3,$3)",
+        )
+        .bind(&id)
+        .bind(f)
+        .bind(Utc::now() - Duration::days(1))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     }
     tx.commit().await.unwrap();
     token
 }
 async fn exercise(app: App) {
-    let start = app.config.factions.starts_at.unwrap();
     // Territory Spotlight picks a genre per day; pin today's to one no award uses, so the
     // influence numbers below don't depend on the date.
     sql(&app.db, "INSERT INTO faction_spotlights(day,genre) VALUES((now() AT TIME ZONE 'UTC')::date,'unused') ON CONFLICT(day) DO UPDATE SET genre='unused'").await;
@@ -230,14 +235,6 @@ async fn exercise(app: App) {
         .0,
         StatusCode::CONFLICT
     );
-    let mut tx = app.db.begin().await.unwrap();
-    assert!(
-        !import_membership(&mut tx, "faction-user-9", "glint", start)
-            .await
-            .unwrap(),
-        "An import cannot overwrite a later choice"
-    );
-    tx.commit().await.unwrap();
 
     // Private votes, no voter identifiers, and post/report visibility confined to members.
     for path in [
