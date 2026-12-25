@@ -142,13 +142,14 @@ macro_rules! outside_json {
 }
 const OUTSIDE: &str = concat!("SELECT ", outside_json!(), " FROM outside_chat_messages");
 
-/// The latest outside messages for a channel's chat history (merged by `seq`).
-pub async fn recent(app: &App, channel: &str, limit: i64) -> Res<Vec<Value>> {
+/// The latest outside messages past `after` for a channel's chat history (merged by `seq`).
+pub async fn recent(app: &App, channel: &str, after: i64, limit: i64) -> Res<Vec<Value>> {
     let mut rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "{OUTSIDE} WHERE channel_id=$1 AND squad_id IS NULL AND hidden_at IS NULL AND expires_at>now() ORDER BY seq DESC LIMIT $2"
+        "{OUTSIDE} WHERE channel_id=$1 AND seq>$3 AND squad_id IS NULL AND hidden_at IS NULL AND expires_at>now() ORDER BY seq DESC LIMIT $2"
     )))
     .bind(channel)
     .bind(limit)
+    .bind(after)
     .fetch_all(&app.db)
     .await?;
     rows.reverse();
