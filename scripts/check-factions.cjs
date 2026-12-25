@@ -91,14 +91,14 @@ const server=http.createServer(async(req,res)=>{
     debugPage=page;
     await context.addCookies([{name:'sver_dev',value:'synthetic-new',url:'http://127.0.0.1:13001'}]);
     await page.goto('http://127.0.0.1:13001/account');await page.waitForURL('**/welcome');
-    await page.locator('input[value="aetheron"]').check();assert.equal(await page.locator('html').getAttribute('data-theme'),'aetheron');
-    await page.getByRole('button',{name:'Enlist in Aetheron'}).click();await page.getByRole('heading',{name:'Welcome to Aetheron'}).waitFor();
+    const pick=page.getByRole('radio',{name:/^Aetheron/});await pick.click();assert.equal(await pick.getAttribute('aria-checked'),'true');assert.equal(await page.locator('html').getAttribute('data-theme'),'neutral');
+    await page.getByRole('button',{name:'Enlist in Aetheron'}).click();await page.getByRole('heading',{name:'Welcome to Aetheron'}).waitFor();assert.equal(await page.locator('html').getAttribute('data-theme'),'aetheron');
     if(process.env.SVER_SCREENSHOTS) await page.screenshot({path:'tmp/factions-welcome-390.png',fullPage:true});
     assert.equal(choice,'aetheron');assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     assert(!privateReads.some(r=>!r.member),'Visitors never request private faction payloads');
     await context.addCookies([{name:'sver_dev',value:'synthetic-restricted',url:'http://127.0.0.1:13001'}]);
     await page.goto('http://127.0.0.1:13001/account');
     await page.getByRole('heading',{name:'Account security',exact:true}).waitFor();assert(page.url().endsWith('/account'));
-    await context.close();console.log('Enrollment: required choice, theme preview, persisted choice, welcome, restricted-account security access; visitor privacy passed.');
+    await context.close();console.log('Enrollment: required choice, colors on enlisting, persisted choice, welcome, restricted-account security access; visitor privacy passed.');
   } catch(error) { if(debugPage&&!debugPage.isClosed()) console.error((await debugPage.locator('body').innerText({timeout:1000}).catch(()=>'' )).slice(-3000)); throw error; } finally {if(browser)await browser.close();if(next)next.kill();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 })().catch(e=>{console.error(e);process.exitCode=1;});

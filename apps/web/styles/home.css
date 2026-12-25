@@ -2,13 +2,6 @@
 .home { padding: 24px 24px 0; display: flex; flex-direction: column; gap: 48px; }
 
 /* Front-line banner */
-.front { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 16px; }
-.front-crests { display: flex; gap: 4px; flex: none; }
-.front-crests img { display: block; }
-.front-text { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; }
-.front-text strong { font-family: var(--font-display); font-weight: 700; font-size: 18px; color: var(--accent-light); }
-.front-text span { font-size: 13px; color: var(--ink-muted); }
-.front .button { min-height: 42px; font-size: 14px; letter-spacing: .08em; }
 
 /* Section headings: Cinzel title, diamond, note, then a rule to the right edge. */
 .section-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 16px; }
@@ -92,7 +85,6 @@ ul.browse-filters { list-style: none; padding: 0; }
 }
 @media (max-width: 700px) {
   .home { padding: 16px 16px 0; gap: 32px; }
-  .rotation-mark { font-size: 28px; }
   .stream-grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); }
 }
 
@@ -108,16 +100,11 @@ ul.browse-filters { list-style: none; padding: 0; }
 .magnet-next-thumbnail { position: relative; flex: 0 0 160px; width: 160px; aspect-ratio: 16 / 9; }
 .tag-label { background: var(--surface); color: var(--text); padding: 1px 8px; font-size: .75rem; }
 .section-link { margin-left: auto; white-space: nowrap; }
-.spotlight-card { display: flex; flex-direction: column; gap: 8px; }
-.spotlight-card.offline { padding: 16px; gap: 4px; }
-.spotlight-reason { margin: 0; font-weight: 600; color: var(--accent-light); }
 .recent-channels { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
 .recent-channels a { display: flex; gap: 12px; align-items: center; }
 .recent-channels span span { display: block; }
-.browse-filters, .browse-genres, .browse-categories { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.browse-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .chip[aria-current="page"] { border-color: var(--accent); color: var(--accent-light); }
-.search-form { display: flex; gap: 8px; margin: 8px 0 16px; max-width: 560px; }
-.search-form input { flex: 1; }
 .search-results { list-style: none; padding: 0; display: grid; gap: 8px; }
 .search-results a { display: flex; gap: 12px; align-items: center; }
 .up-next { margin: 8px 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }

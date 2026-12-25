@@ -1,3 +1,6 @@
+//! The whole API crate. `Config`, `router` and `boundaries` (the request checks) are in this file;
+//! `main.rs` starts the background loops, and `jobs::tick` runs the maintenance pass every 30 seconds.
+//! Integration tests are in `tests/`; README.md's "Where to find a feature" maps features to modules.
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},

@@ -102,7 +102,7 @@ The page only reads. Every action happens on its own page.
   - CrowdSync effect uploads ([CROWDSYNC.md](CROWDSYNC.md))
 - **CrowdSync catalog** (`/admin/catalog`): new catalog listings and changes waiting for review, then everything public ([CROWDSYNC.md](CROWDSYNC.md), "Catalog"). Approve, reject with a reason the developer sees, or remove a listing; an approved listing stays public as it was while a change waits. Each action is in the audit log, and the number waiting is on the home page.
 - **Guilds** (`/admin/guilds`): requests to verify a guild as a real organization, plus rename, reset or disband for guilds that break the rules, and reassign a guild's leader to a member who can lead (also brings back any archived guild; audited with the previous leader; another admin with 2FA must do it if you name yourself; with none, it's audited as a self-review) ([GUILDS.md](GUILDS.md)).
-- **Plays** (`/admin/plays`): start, stop and pause, the game library and rotation, and the health alerts ([PLAYS.md](PLAYS.md)). Legacy's Plays admin routes always failed their sign-in check, so this is rebuilt rather than ported.
+- **Plays** (`/admin/plays`; not built): start, stop and pause, the game library and rotation, and the health alerts ([PLAYS.md](PLAYS.md)). Legacy's Plays admin routes always failed their sign-in check, so this is rebuilt rather than ported.
 - **MAGNet** (`/admin/magnet`): Hype channels on and off, force a stream on and release it, emergency stop, staff spotlights, and the 7-day decision log ([MAGNET.md](MAGNET.md)).
 - **Factions** (`/admin/factions`):
   - The checkpoint and season timeline, read-only.
@@ -127,7 +127,7 @@ The page only reads. Every action happens on its own page.
   - Turning one off shows a short message where the feature would be. It doesn't break pages.
   - Every flip is audited, and it can't reach any setting other than on and off.
   - *As built (October 10, 2026; `switches.rs`, migration 0077):* `/admin/switches` holds the switches and the banner. Sign-ups (every new account, email or OAuth), going live (the publish hook; running broadcasts continue), restreaming (relays stop within a pass), Linked chat per platform (outside messages dropped, replies refused), clipping (viewer clips), Beacon uploads, DMs (sending), purchases (Valor packs, subscriptions, upgrades, gifts) and payouts (Early Pay refused; payday waits until they're back on). A refusal reads "Paused right now: {feature}. Please try again soon." `GET /api/site` lists paused features and the banner for every page.
-- **Site banner** (`/admin/banner`): one dismissible message across the top of every page for maintenance or incidents, with an optional end time.
+- **Site banner** (on `/admin/switches`): one dismissible message across the top of every page for maintenance or incidents, with an optional end time.
 - **Jobs** (`/admin/jobs`): failed and stuck jobs from the Postgres queue (media, notifications, payouts, checkpoints), with their error and a retry button. A job retried by hand still runs exactly once.
   - *Jobs as built (October 10, 2026; `staff_console.rs`):* video, Beacon, push, email, staff push, board webhook and event webhook queues show waiting, stuck (tried, failed and overdue by 10 minutes) and gave-up counts, with up to 50 stuck jobs each and "Retry now" (a note; the job becomes due and its worker runs it once). Faction checkpoints and failed payouts are counted but retried elsewhere (`/admin/factions`) or not by hand.
   - *Stalled recordings (October 11, 2026):* a read-only row counting live broadcasts whose recording or clipping window got no new segment for two minutes (storage outage, stuck spool). It adds to the home dashboard's stuck total; live clips and MAGNet spotlights already refuse a recording stalled for a minute.
@@ -153,10 +153,22 @@ Viewer analytics for the whole platform (November 3, 2026; [ANALYTICS.md](ANALYT
 | Read-only feature-flag page driven by environment variables | Emergency switches that act instantly. |
 | Force-verify email, and disable 2FA with no reason | Resend verification only. 2FA recovery goes through the audited recovery process. |
 | Analytics and top-creator dashboards | Raven's Eye in Phase 2. The home page shows only what's needed to run things. |
-| Ads admin | Phase 4, with ads. |
 | Creator applications, partnerships, mentorship | Dropped: anyone verified with 2FA can stream, and mentorship isn't returning. |
 | OAuth key rotation page | Done from the server command line, never the web. |
 | Plays admin routes that always failed their sign-in check | Rebuilt on the new rules. |
+
+## Pages specified elsewhere
+
+| Page | What it is | Spec |
+| --- | --- | --- |
+| `/admin/streams` | Live streams and staff stop | [LIVE_STREAMS.md](LIVE_STREAMS.md), "Staff operations" |
+| `/admin/shine` | Good Works and charity links | [SUPPORT.md](SUPPORT.md), "Shine" |
+| `/admin/usernames` | Username claims | [PROFILES.md](PROFILES.md), "Claiming an inactive username" |
+| `/admin/discord` | Discord bot setup | [DISCORD_BOT.md](DISCORD_BOT.md) |
+| `/admin/wall` | The Wall's tiles, refunds and prices | [WALL.md](WALL.md) |
+| `/admin/supporters` | Supporters and Founders | [SUPPORTERS.md](SUPPORTERS.md) |
+| `/admin/ads/network` | Ad review, rate card and inventory | [ADVERTISERS.md](ADVERTISERS.md) |
+| `/admin/ads` | Test ad breaks | [ADS.md](ADS.md) |
 
 ## When each piece is built
 

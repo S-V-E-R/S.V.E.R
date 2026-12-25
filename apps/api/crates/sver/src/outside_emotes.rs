@@ -520,18 +520,10 @@ async fn shown(app: &App, channel: &str) -> Res<Vec<Value>> {
     }
     Ok(out)
 }
-async fn channel_id(app: &App, name: &str) -> Res<String> {
-    Ok(
-        profiles::eligible_by_name(&mut *app.db.acquire().await?, name)
-            .await?
-            .ok_or_else(Fail::channel_missing)?
-            .id,
-    )
-}
 /// GET /api/channels/{username}/outside-emotes: the 7TV, BTTV and FFZ emotes chat shows. Chat
 /// reloads it when an `emotes` event carries `outside: true`.
 async fn list(State(app): State<App>, Path(name): Path<String>) -> Res<impl IntoResponse> {
-    let channel = channel_id(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     Ok((
         [(header::CACHE_CONTROL, "public, max-age=30")],
         Json(json!({"emotes": shown(&app, &channel).await?})),
@@ -571,7 +563,7 @@ async fn report(
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     profiles::rate(&app, format!("outside-report:{}", user.id), 10, 3600).await?;
-    let channel = channel_id(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     may_report(&app, &channel, &user).await?;
     if !rows(&app, &channel)
         .await?

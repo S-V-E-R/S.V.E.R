@@ -3,6 +3,7 @@ import Link from "next/link";
 import { FormEvent, useCallback, useState } from "react";
 import { Section, Status, type SaveState } from "../../../components/Form";
 import { send, useLoad } from "../../../lib/client-api";
+import { when } from "../../../lib/format";
 
 type Window = { at: string; raw: number; counted: number; trusted: number; excluded: number; pending: number };
 type Case = {
@@ -10,7 +11,6 @@ type Case = {
   decided_at: string | null; decided_by: string | null;
   evidence: { windows: Window[]; flags: Record<string, number>; networks_excluded: number; guests: number };
 };
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 /** Viewer integrity cases: aggregate evidence only. Bots aimed at a channel never punish it without staff review. */
 export default function Integrity() {
