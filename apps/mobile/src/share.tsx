@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Linking, Modal, Platform, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { useIsFocused } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { shareQuery, shareUrl, xIntent } from "../../web/lib/share";
 import { useAuth } from "./auth";
@@ -8,16 +9,19 @@ import { Button, Notice, Panel, bg, type } from "./ui";
 import { smsUrl, webOrigin } from "./urls";
 
 /**
- * Share a channel to Messages, X or the phone's own share sheet, with the website's links
- * (docs/PROFILES.md P1): the plain channel address, plus ?ref= on X when the sharer is signed in.
+ * Share a page of sver.tv to Messages, X or the phone's own share sheet, with the website's links
+ * (apps/web/components/ShareButton.tsx): a signed-in sharer's ?ref= on every link, except that a
+ * `canonical` page (a channel, docs/PROFILES.md P1) carries it only on X.
  */
-export function ShareSheet({ visible, channel, onClose }: { visible: boolean; channel: { username: string; display_name: string }; onClose: () => void }) {
+export function ShareSheet({ visible, heading, path, title, canonical, onClose }: { visible: boolean; heading: string; path: string; title: string; canonical: boolean; onClose: () => void }) {
   const { account, colors } = useAuth();
   const insets = useSafeAreaInsets();
   const [error, setError] = useState("");
+  // Leaving the screen closes the sheet; Android would bring it back on return.
+  const focused = useIsFocused();
+  useEffect(() => { if (visible && !focused) onClose(); }, [visible, focused, onClose]);
   const close = () => { setError(""); onClose(); };
-  const title = `${channel.display_name} (@${channel.username}) on S.V.E.R`;
-  const link = (primary: boolean) => shareUrl(webOrigin, `/${channel.username}`, shareQuery(account?.username, {}), primary, true);
+  const link = (primary: boolean) => shareUrl(webOrigin, path, shareQuery(account?.username, {}), primary, canonical);
   const text = `${title} ${link(true)}`;
 
   // The sheet stays up until the other app has opened: on iOS the phone's share sheet stacks over it.
@@ -30,7 +34,7 @@ export function ShareSheet({ visible, channel, onClose }: { visible: boolean; ch
       <View style={styles.backdrop}>
         <Panel style={{ ...styles.sheet, paddingBottom: insets.bottom + space.m }}>
           <ScrollView contentContainerStyle={{ gap: space.m }}>
-            <Text style={[type.display, { color: colors.accentLight }]} accessibilityRole="header">Share {channel.display_name}</Text>
+            <Text style={[type.display, { color: colors.accentLight }]} accessibilityRole="header">{heading}</Text>
             {error ? <Notice>{error}</Notice> : null}
             <Button label="Messages" tone="quiet" onPress={() => { void open(() => Linking.openURL(smsUrl(text, Platform.OS === "ios"))); }} />
             <Button label="X" accessibilityLabel="Post on X" tone="quiet" onPress={() => { void open(() => Linking.openURL(xIntent(link(false), title))); }} />

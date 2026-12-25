@@ -7,7 +7,8 @@ import { useAuth } from "../../src/auth";
 import { cookieHeader } from "../../src/cookies";
 import { SafetySheet, type SafetyTarget } from "../../src/safety";
 import { browserId, loadJar } from "../../src/session";
-import { CheckIcon, FlagIcon, FollowingIcon, HeartIcon } from "../../src/icons";
+import { ShareSheet } from "../../src/share";
+import { CheckIcon, FlagIcon, FollowingIcon, HeartIcon, ShareIcon } from "../../src/icons";
 import { black, font, scrim, space } from "../../src/theme";
 import { EmptyState, IconButton, Tag, ink, type } from "../../src/ui";
 import { absolute } from "../../src/urls";
@@ -29,8 +30,8 @@ const SEED = Math.random().toString(36).slice(2, 12);
  * The Beacons feed: one vertical video per screen, swipe to move. Videos start muted; a tap turns
  * sound on for the rest of the session. Only the Beacon on screen has a player.
  * Leaving the tab (or opening Watch over it) drops the player, so only one video plays at a time.
- * ponytail: 18+ Beacons are left out (age_ack=false) until the app has the 18+ confirmation; comments,
- * share and mute stay on the website for now.
+ * ponytail: 18+ Beacons are left out (age_ack=false) until the app has the 18+ confirmation; comments
+ * and mute stay on the website for now.
  */
 export default function BeaconsScreen() {
   const { account, colors } = useAuth();
@@ -118,6 +119,7 @@ function BeaconCard({ item, height, active, cookie, sound, onSound, signedIn, on
   const [likes, setLikes] = useState(b.likes);
   const [followed, setFollowed] = useState(false);
   const [message, setMessage] = useState("");
+  const [sharing, setSharing] = useState(false);
   const headers = cookie ? { Cookie: cookie } : undefined;
 
   async function like() {
@@ -176,11 +178,15 @@ function BeaconCard({ item, height, active, cookie, sound, onSound, signedIn, on
                 label={followed ? `Unfollow ${c.display_name}` : `Follow ${c.display_name}`} selected={followed} onPress={follow} />
             </Rail>
           ) : null}
+          <Rail caption="Share">
+            <IconButton icon={color => <ShareIcon color={color} />} label={`Share ${b.title}`} onPress={() => setSharing(true)} />
+          </Rail>
           <Rail caption="Report">
             <IconButton icon={color => <FlagIcon color={color} />} label="Report or block" onPress={onReport} />
           </Rail>
         </View>
       </View>
+      <ShareSheet visible={sharing} heading="Share this Beacon" path={`/beacons/${b.id}`} title={b.title} canonical={false} onClose={() => setSharing(false)} />
     </View>
   );
 }

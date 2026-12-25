@@ -317,7 +317,9 @@ export default function WatchScreen() {
           </ScrollView>
         ) : null}
       </View>
-      {channel ? <ShareSheet visible={sharing} channel={channel} onClose={() => setSharing(false)} /> : null}
+      {channel ? (
+        <ShareSheet visible={sharing} heading={`Share ${name}`} path={`/${channel.username}`} title={`${name} (@${channel.username}) on S.V.E.R`} canonical onClose={() => setSharing(false)} />
+      ) : null}
       {/* Blocking the streamer leaves the stream; the server stops serving it to this account. */}
       <SafetySheet target={reporting} onClose={() => setReporting(null)} onBlocked={() => { setReporting(null); close(); }} />
     </View>
