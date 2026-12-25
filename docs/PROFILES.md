@@ -758,25 +758,7 @@ Public reads need no session. Mutations need a session and the exact Origin. Res
 
 ## Legacy profile import
 
-This import is one-time and insert-only. It applies the same guardrails as the Login import in `OPERATIONS.md`, and the user must authorize the live run at the time it happens. It never reruns the account importer, and it never modifies `users`, `identities` or `legacy_account_data`.
-
-### Sources (private, outside the workspace and Git)
-- **Database:** `legacy.dump` (the fresh full legacy backup taken just before the account migration), from `C:\Users\Admin\SVER-dev\migration-20261002-9171fd49`. The server copy is in the root-only migration directory.
-- **Media:** the avatar and banner files from the preserved snapshot `C:\Users\Admin\SVER-backups\accounts-20261002\accounts-20261002.tar.gz`, after verifying its checksums. The archive and the legacy R2 objects are never modified.
-
-### Export
-1. Restore `legacy.dump` into an isolated Postgres 18 container: no network, no published ports, a database created from `template0`, `pg_restore --exit-on-error --no-owner --no-privileges`.
-2. Export these rows to a private JSON file beside the dump:
-   - `Follow`: `followerId`, `followingId`, `createdAt`
-   - `ProfileTop8`: `userId`, `targetUserId`, `position`
-   - `SocialLink`: `userId`, `platform`, `url`, `createdAt`
-   - `WallPost`: `id`, `authorId`, `wallOwnerUserId`, `body`, `createdAt`, `deletedAt`, `moderationStatus`, `moderatedAt`
-   - `WallReply`: `id`, `postId`, `authorId`, `body`, `createdAt`, `deletedAt`
-   - `WallReaction`: `postId`, `userId`, `type`, `createdAt`
-3. Extract only the 5 referenced media files into a private temporary directory.
-4. Remove the container and its storage after export.
-- Everything else remains in the dump.
-- Profile fields (display name, bio, mood, status, song, wall settings, pins, internal flag) are derived from the already-imported `legacy_account_data.account` and `legacy_account_data.profile`, which is read-only.
+The import ran once, on October 3, 2026, and was verified (see the status note under "Acceptance"). Its tool, its export scripts and the background step that fetched imported songs' thumbnails were removed on December 25, 2026, with no songs left waiting. `import_runs` and `legacy_account_data` stay in the database. The mapping below explains the values imported accounts started with.
 
 ### Mapping
 
@@ -817,56 +799,6 @@ This import is one-time and insert-only. It applies the same guardrails as the L
 - New keys are written to `profiles`.
 - A file that fails to decode leaves the default image and is counted.
 - The legacy URLs remain in `legacy_account_data`.
-
-### Tool and modes (a `profiles` subcommand of `sver-import-check`, or a sibling binary sharing its guards)
-
-**Rehearsal (default)**
-- Guards:
-  - refuses production mode
-  - refuses non-loopback databases
-  - refuses any database name other than `sver_rebuild`
-  - refuses source paths inside this workspace
-- Steps:
-  1. Creates a UUID-named schema and applies all migrations.
-  2. Loads the accounts from the private `accounts.json` with the existing account-import code path. That is rehearsal only, never against live.
-  3. Runs the profile import against the exported JSON and media files, using a local filesystem storage adapter.
-  4. Compares the results and removes the schema and stored files, whether it succeeded or returned an error.
-- It never starts a web server or mail worker.
-
-**`--check-live` / `--apply-live`**
-- Requirements:
-  - the Login importer's live guards: production configuration, origin `https://sver.tv`, loopback `sver_stage` on port 15432
-  - migration `0004` already applied (live modes never migrate)
-  - no `import_runs` row for `legacy-profiles`
-  - zero rows in the follows, War Council, links and wall tables for the 42 imported user IDs. The import runs before the Module 2 web release enables these features.
-- Check rolls back; apply commits atomically with a ten-second lock timeout.
-- Media uploads go to the production bucket under new keys, before the commit. Check mode deletes the objects it uploaded; a failed apply queues them for deletion.
-- Each mode requires a new private report filename, as the Login importer does.
-
-**Verification inside the transaction**
-- every imported row is compared field by field against the export
-- counts are recomputed
-- digests of `users`, `identities` and `legacy_account_data` match before and after
-- every media key exists in the bucket with the expected byte length and dimensions
-- Any mismatch rolls back.
-
-**Live sequence**
-1. Focused local tests.
-2. Fresh-source rehearsal.
-3. Fresh live database backup.
-4. `--check-live`.
-5. User go-ahead.
-6. `--apply-live`.
-7. Independent post-commit comparison.
-8. Post-import live backup, restored in isolation and verified.
-9. Thumbnail job.
-10. Web release.
-
-### Output and privacy
-- Stdout and logs carry aggregate counts only: rows read, imported, skipped and dropped per category and reason; media processed or failed; internal accounts flagged; display-name, mood and status validation failures.
-- They never contain usernames, IDs, emails, URLs, post bodies, file names or keys.
-- A private per-row report (dropped row IDs and reasons) is saved beside the private export, outside the workspace and Git. Never print or paste it.
-- `ChangeLog.md` and this document record aggregates only.
 
 ## Later-module stubs
 
@@ -978,14 +910,7 @@ Run against real Postgres, plus a local S3-compatible test bucket or the filesys
     - During the grace period the page is hidden and content shows as "Deleted user". Cancelling restores it.
     - After erasure, every listed table is cleared, media is queued for deletion, counts are recomputed, the username is held without a redirect, and reports and audit rows are handled as specified.
     - Legacy-held accounts never enter erasure.
-15. **Import**
-    - Rehearsal: correct aggregate counts; the guards refuse production, remote and in-workspace sources.
-    - A second run is refused.
-    - A seeded conflict and an injected mismatch both roll back.
-    - The `users`, `identities` and `legacy_account_data` digests are unchanged.
-    - Stdout is free of IDs, names, URLs and bodies.
-    - All 5 media files are processed, or failures are counted.
-    - `--check-live` rolls back cleanly before `--apply-live`.
+15. **Import**: run and verified October 3, 2026; its tool and tests are gone.
 16. **Visual**
     - Desktop and mobile rendering in neutral steel, with each faction theme applied through the tokens.
     - No gradients, glows or animated borders.
@@ -1251,7 +1176,7 @@ Edge cases:
 - Not shown on the channel page, only on the card.
 
 Acceptance:
-- Off by default for new accounts and imported accounts (the import test checks it).
+- Off by default for new accounts; imported accounts came in with it off.
 - On shows only providers with handles; off hides them; unlink removes them; a blocked pair sees none.
 
 ### Logo style (optional)

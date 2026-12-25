@@ -1062,10 +1062,3 @@ pub async fn streaming_eligibility(State(app): State<App>, jar: CookieJar) -> Re
     tx.commit().await?;
     Ok(Json(json!({"eligible":true})))
 }
-/// Minimal preserved membership projection for the one-time faction import. No credentials leave Auth.
-pub async fn legacy_factions(
-    db: &mut sqlx::PgConnection,
-) -> Result<Vec<(String, String, DateTime<Utc>)>> {
-    Ok(sqlx::query_as("SELECT d.user_id,d.account->>'factionId',coalesce((d.account->>'factionJoinedAt')::timestamptz,u.created_at) FROM legacy_account_data d JOIN users u ON u.id=d.user_id WHERE d.account->>'factionId' IS NOT NULL ORDER BY d.user_id")
-        .fetch_all(db).await?)
-}

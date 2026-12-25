@@ -1179,26 +1179,6 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
     processed.frames.dedup();
     Ok(processed)
 }
-/// Import-only fallback for a legacy banner whose centered 3:1 crop is below the 1200x400
-/// minimum: the same centered crop is upscaled (Lanczos3) to exactly 1200x400 and returned as
-/// PNG for the normal pipeline. Crops needing more than a 2x upscale are refused. User uploads
-/// never use this; they still get "That image is too small."
-pub fn upscale_banner_to_minimum(bytes: &[u8]) -> Res<Vec<u8>> {
-    let image = decode(bytes, Kind::Banner)?;
-    let (width, height) = image.dimensions();
-    let crop = centered(width, height, 3.0);
-    if crop.width * 2 < 1200 || crop.height * 2 < 400 {
-        return Err(Fail::field("file", "That image is too small."));
-    }
-    let upscaled = image
-        .crop_imm(crop.x, crop.y, crop.width, crop.height)
-        .resize_exact(1200, 400, FilterType::Lanczos3);
-    let mut out = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(upscaled.to_rgba8())
-        .write_to(&mut out, image::ImageFormat::Png)
-        .map_err(|_| Fail::internal())?;
-    Ok(out.into_inner())
-}
 /// Full-size decodes allowed at once; a worst-case upload decodes to about 1 GB.
 /// ponytail: fixed global cap, tune with host RAM (or move to config) if uploads queue up.
 static DECODES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(3);

@@ -133,7 +133,7 @@ The first and final weeks may be partial weeks. The final checkpoint runs at the
 
 The board uses the existing staff reports and appeals workflow. Weekly moderators can remove posts from their own faction with a reason. Genre creation, renames, category moves and merges require staff step-up and an audit note. Across-genre moves and merges are blocked during a season.
 
-For preserved account imports, run `scripts/export-legacy-factions.sql` against an isolated restore of the legacy backup and save its ID-to-slug JSON outside the repository. `sver-import-check factions EXTERNAL_MAPPING --check-live` validates all preserved IDs and rolls back; `--apply-live` applies the same atomic import to the dedicated rebuild database. Local equivalents are `--check` and `--apply`. Existing new-stack choices are kept, so replay is harmless. The import uses preserved account metadata, never the live legacy database.
+Memberships from the first S.V.E.R were imported once; the import tool was removed on December 25, 2026.
 
 ## Review fixes (October 16, 2026)
 

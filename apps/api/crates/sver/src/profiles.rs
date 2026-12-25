@@ -501,7 +501,7 @@ pub async fn channel(
         .fetch_optional(&mut *db)
         .await?;
     let (song, fan_art_enabled) = match &profile {
-        // Imported SoundCloud songs stay hidden until the post-import job finds the track ID.
+        // An imported SoundCloud song whose track ID was never found has an empty one: hidden.
         Some((Some(provider), Some(media), title, artist, thumb, volume, _, fan))
             if !media.is_empty() =>
         {
