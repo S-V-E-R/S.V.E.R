@@ -32,7 +32,7 @@ const SEED = Math.random().toString(36).slice(2, 12);
  * sound on for the rest of the session. Only the Beacon on screen has a player.
  * Leaving the tab (or opening Watch over it) drops the player, so only one video plays at a time.
  * A link to one Beacon plays it first; the feed continues after it.
- * ponytail: 18+ Beacons are left out (age_ack=false) until the app has the 18+ confirmation; comments
+ * ponytail: guests don't get 18+ Beacons (age_ack=false) until the app has the 18+ confirmation; comments
  * and mute stay on the website for now.
  */
 export default function BeaconsScreen() {
@@ -95,7 +95,8 @@ export default function BeaconsScreen() {
       showFeed();
     });
     return () => { stale = true; };
-  }, [linked, attempt, showFeed]);
+    // `account?.id`: logging in from the 18+ message loads the Beacon again.
+  }, [linked, attempt, account?.id, showFeed]);
 
   const onViewable = useCallback(({ viewableItems }: { viewableItems: { index?: number | null }[] }) => {
     const first = viewableItems[0];
@@ -114,7 +115,8 @@ export default function BeaconsScreen() {
           {problem?.id === linked ? (
             <EmptyState title={problem.title} body={problem.body}>
               {problem.retry ? <Button label="Try again" onPress={() => { setProblem(null); setAttempt(n => n + 1); }} /> : null}
-              <Button label="Watch other Beacons" tone={problem.retry ? "quiet" : "primary"} onPress={showFeed} />
+              {problem.login ? <Button label="Log in" onPress={() => router.push("/sign-in")} /> : null}
+              <Button label="Watch other Beacons" tone={problem.retry || problem.login ? "quiet" : "primary"} onPress={showFeed} />
             </EmptyState>
           ) : <ActivityIndicator color={colors.accent} size="large" accessibilityLabel="Loading" />}
         </View>

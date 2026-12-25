@@ -4,15 +4,18 @@ import { linkProblem } from "./beacon-link.ts";
 
 const refused = (status: number, error: string) => ({ ok: false as const, status, error });
 
-test("a linked Beacon plays when the server returns that Beacon", () => {
-  assert.equal(linkProblem("b1", { ok: true, data: { beacon: { id: "b1", mature: false } } }), null);
+test("a linked Beacon plays when the server returns that Beacon, 18+ or not", () => {
+  for (const mature of [false, true]) {
+    const data = { beacon: { id: "b1", mature } };
+    assert.equal(linkProblem("b1", { ok: true, data }), null);
+  }
 });
 
-test("an 18+ Beacon gets a message, for an adult account or a guest, and never asks for a confirmation the app lacks", () => {
-  const adult = linkProblem("b1", { ok: true, data: { beacon: { id: "b1", mature: true } } });
+test("a guest is offered Log in for an 18+ Beacon, never a confirmation the app lacks", () => {
   const guest = linkProblem("b1", refused(403, "Confirm that you are 18 or older to watch."));
-  assert.equal(adult?.title, "This Beacon is 18+");
-  assert.deepEqual(guest, adult);
+  assert.equal(guest?.title, "This Beacon is 18+");
+  assert.equal(guest?.login, true);
+  assert.doesNotMatch(guest?.body ?? "", /confirm/i);
 });
 
 test("a signed-in viewer who is refused sees the server's reason", () => {

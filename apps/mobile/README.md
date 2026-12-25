@@ -75,7 +75,7 @@ Staff browser push (`VAPID_*`) is a different system and is not used for this ap
 On Android, these `https://sver.tv` links open the app instead of the browser (`android.intentFilters` in `app.config.ts`, `autoVerify: true`):
 
 - `/beacons` opens the Beacons tab.
-- `/beacons/{id}` opens the Beacons tab on that Beacon, then the feed continues.
+- `/beacons/{id}` opens the Beacons tab on that Beacon, then the feed continues. The server decides who may watch an 18+ one: a signed-in adult can, and a guest is offered Log in.
 - `/{name}/live` opens Watch for that channel.
 
 Every other sver.tv page stays in the browser. Android path patterns cannot tell a channel (`/joe`) from a page (`/signup`), so a wider filter would also send sign-up, Forgot password, the email verify and reset links, Settings, Wallet and Take It Down into the app, which has no screen for them (Joe, December 13, 2026). Only `sver.tv` is declared: `www.sver.tv` redirects, and Android does not verify a redirecting host.
