@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Circle } from "react-native-svg";
 import { send } from "./api";
 import { useAuth } from "./auth";
-import { blocker, cooling, counterText, type BoardView, type Control, type Counter } from "./board-rules";
+import { blocker, cooling, counterText, gameControl, type BoardView, type Control, type Counter } from "./board-rules";
 import { ArrowIcon, BanIcon, BellIcon, ChatIcon, CheckIcon, ClockIcon, CloseIcon, FactionIcon, HeartIcon, LockIcon, MusicIcon, SearchIcon, ShieldIcon } from "./icons";
 import { useLoad } from "./load";
 import { newId } from "./session";
@@ -20,12 +20,12 @@ import { Button, Field, Notice, Panel, type } from "./ui";
  * Skills are played from chat (src/skills.tsx), as in the website's chat dock.
  */
 export const BOARD_EVENT = "sver:board";
-export const BOARD_TYPES = new Set(["board_effect", "board_input", "board", "poll", "counters", "rally", "surge", "board_state", "board_result"]);
+export const BOARD_TYPES = new Set(["board_effect", "board_input", "board", "poll", "counters", "rally", "surge", "board_state", "board_result", "game_control"]);
 type BoardEvent = {
   type: string; control?: string; label?: string; effect?: string; user?: { username: string }; text?: string | null;
   goal?: { progress: number; target: number; reached: boolean } | null; overlay?: boolean; test?: boolean; caption?: string;
   id?: string; outcome?: "captured" | "released"; state?: BoardView["state"]; goals?: Record<string, number>;
-  poll?: PollState; counters?: Counter[]; rally?: Rally | null; surge?: Surge;
+  poll?: PollState; counters?: Counter[]; rally?: Rally | null; surge?: Surge; on?: boolean;
 };
 type Detail = { channel: string; event: BoardEvent };
 
@@ -97,6 +97,7 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
   useBoardEvents(username, e => {
     if (e.type === "board") soon.current ??= setTimeout(() => { soon.current = undefined; void load(); }, Math.random() * 3000);
     else if (e.type === "board_state") setView(v => v && { ...v, state: e.state, goals: e.goals ?? v.goals });
+    else if (e.type === "game_control") setView(v => v && { ...v, game_control: e.on });
     else if (e.type === "board_result" && e.id) {
       const label = held.current.get(e.id);
       if (label === undefined) return;
@@ -158,6 +159,7 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
             {view.balance != null ? <Text style={type.small}>{view.balance.toLocaleString()} Engagement Valor</Text> : null}
           </View>
           <Text style={type.small}>{status}</Text>
+          {gameControl(view) ? <Text style={type.small} accessibilityLiveRegion="polite">Game control is on: some buttons press keys in the streamer&apos;s game.</Text> : null}
           {!view.signed_in ? <Button label="Log in" tone="quiet" compact onPress={() => router.push("/sign-in")} /> : null}
           {grouped !== null && current ? <Text style={type.small}>Your group: {current.name}</Text> : null}
           {grouped === null && board.screens.length > 1 ? (
