@@ -40,6 +40,7 @@ class Socket {
   emit(value) { this.onmessage({ data: JSON.stringify(value) }); }
 }
 global.WebSocket = Socket;
+global.CustomEvent = window.CustomEvent;
 // jsdom lays nothing out: the test says when the list's height changed.
 let resized;
 global.ResizeObserver = class { constructor(fn) { resized = fn; } observe() {} disconnect() {} };
@@ -155,6 +156,11 @@ async function draft(value) {
     await click(document.querySelector('[aria-label="Insert Wave"]'));
     assert.equal(document.querySelector("textarea").value, "Wave ");
     assert.equal(document.activeElement, document.querySelector("textarea"));
+    // Board events, game control among them, go on to the board.
+    const boards = [];
+    window.addEventListener("sver:board", e => boards.push(e.detail));
+    await act(async () => live.emit({ type: "game_control", on: true }));
+    assert.deepEqual(boards, [{ channel: "streamer", event: { type: "game_control", on: true } }]);
     await act(async () => live.emit({ type: "emotes", emotes: [] }));
     assert.equal(document.querySelectorAll("img").length, 0, "Removal drops the catalog and renders original codes as text");
     assert.match(document.querySelector(".chat-body").textContent, /^Wave wave/);

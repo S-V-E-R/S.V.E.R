@@ -187,6 +187,23 @@ const event = (detail, times = 1) => act(async () => {
   assert.equal(panel().querySelector("a").getAttribute("href"), "/login");
   view = fresh();
 
+  // Game control in S.V.E.R Desktop: said while it is on, live, and only while the board works.
+  const playing = () => /Game control is on/.test(panel().textContent);
+  await watch();
+  assert.ok(!playing(), "nothing is said while it is off");
+  const status = panel().querySelector('[role="status"]');
+  await event({ type: "game_control", on: true });
+  assert.ok(playing());
+  assert.match(status.textContent, /Game control is on/, "said inside a status that was already in the page, so screen readers announce it");
+  await event({ type: "game_control", on: false });
+  assert.ok(!playing());
+  for (const [state, says] of [[{}, true], [{ signed_in: false, balance: null }, true], [{ live: false }, false], [{ disabled: true }, false], [{ starting: true }, false]]) {
+    view = { ...fresh(), game_control: true, ...state };
+    await watch();
+    assert.equal(playing(), says, JSON.stringify(state));
+  }
+  view = fresh();
+
   // Published mid-stream: the board and its phone tab appear, and nobody is moved out of chat.
   sessionStorage.clear();
   await watch({ published: false });
@@ -238,5 +255,5 @@ const event = (detail, times = 1) => act(async () => {
   assert.equal(frame().pane, "play");
   assert.ok(!button("Move"));
   await act(async () => root.unmount());
-  console.log("PASS board panel: open by default, refresh, ripple and cooldown ring, failed loads, refused presses, reduced effects, remembered place and hiding, boards that come and go, phone tabs");
+  console.log("PASS board panel: open by default, refresh, ripple and cooldown ring, failed loads, refused presses, reduced effects, remembered place and hiding, game control, boards that come and go, phone tabs");
 })().catch(error => { console.error(error); process.exit(1); });
