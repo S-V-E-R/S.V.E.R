@@ -244,14 +244,6 @@ pub async fn live_among(
     Ok(live.into_iter().collect())
 }
 
-async fn owner_id(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
-}
-
 /// Only confirmed media (LIVE) or the reconnect grace (RECONNECTING) is public; STARTING is not,
 /// except a broadcast that was live and whose publisher is back (shown as still reconnecting).
 #[derive(Deserialize)]
@@ -268,7 +260,7 @@ pub async fn live(
     Path(name): Path<String>,
     axum::extract::Query(query): axum::extract::Query<LiveQuery>,
 ) -> Res<Response> {
-    let owner = owner_id(&app, &name).await?;
+    let owner = profiles::channel_id(&app, &name).await?;
     let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,coalesce((b.health->>'b_frames_seen')::bool,false) AS b_frames,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,coalesce(s.tags,'{}') AS tags,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
         .bind(&owner).fetch_optional(&app.db).await?;
     let Some(b) = current else {
@@ -378,7 +370,7 @@ pub async fn live(
 /// Those load from local files, so any origin may read it; it uses no cookies and returns only
 /// what the channel page already shows.
 pub async fn overlay(State(app): State<App>, Path(name): Path<String>) -> Res<impl IntoResponse> {
-    let owner = owner_id(&app, &name).await?;
+    let owner = profiles::channel_id(&app, &name).await?;
     let mut db = app.db.acquire().await?;
     let stream: Option<(String, Option<String>, i64)> = sqlx::query_as("SELECT coalesce(s.title,u.username||'''s stream'),c.name,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND b.state IN ('LIVE','RECONNECTING')")
         .bind(&owner).fetch_optional(&mut *db).await?;
@@ -469,7 +461,7 @@ pub async fn beat(
     }
     let ip = sec::client_ip(&app, peer, &headers);
     sec::reserve(&app, vec![format!("playback-beat:{ip}")], 240, 60).await?;
-    let owner = owner_id(&app, &name).await?;
+    let owner = profiles::channel_id(&app, &name).await?;
     // S.V.E.R Desktop's player beats with the viewer's token (`viewer:act`).
     let viewer = if headers.contains_key("authorization") {
         Some(crate::devapps::viewer(&app, &headers, &jar).await?)
@@ -606,7 +598,7 @@ pub async fn problem(
     let transport = input.transport.filter(|t| t == "webrtc" || t == "hls");
     let ip = sec::client_ip(&app, peer, &headers);
     sec::reserve(&app, vec![format!("playback-problem:{ip}")], 20, 3600).await?;
-    let owner = owner_id(&app, &name).await?;
+    let owner = profiles::channel_id(&app, &name).await?;
     let viewer = profiles::viewer(&app, &jar).await?;
     let key = match &viewer {
         Some(v) => format!("u:{}", v.id),

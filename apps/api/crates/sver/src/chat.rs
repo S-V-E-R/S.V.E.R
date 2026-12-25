@@ -717,14 +717,6 @@ pub async fn notify_changed(app: &App, id: &str) -> Res<()> {
     Ok(())
 }
 
-/// The channel's owner id; unknown, deleted and restricted channels get the same 404 as profiles.
-async fn channel(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
-}
 /// People whose messages the viewer doesn't see: blocks in either direction.
 pub(crate) async fn hidden(app: &App, viewer: Option<&str>) -> Res<HashSet<String>> {
     Ok(hidden_for(app, viewer, &[]).await?.0)
@@ -1339,7 +1331,7 @@ pub async fn read(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let viewer = profiles::viewer(&app, &jar).await?;
     mature_gate(&app, &channel, viewer.as_ref().map(|v| v.id.as_str())).await?;
     let (hidden, _) = hidden_for(
@@ -1365,7 +1357,7 @@ pub async fn post(
     Path(name): Path<String>,
     Json(input): Json<Send>,
 ) -> Res<Response> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let viewer = profiles::viewer(&app, &jar).await?;
     mature_gate(&app, &channel, viewer.as_ref().map(|v| v.id.as_str())).await?;
     match send(&app, &jar, &channel, input, None).await {
@@ -1606,7 +1598,7 @@ pub async fn pin(
     Path(name): Path<String>,
     Json(input): Json<Pin>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = moderation::actor(&app, &jar, &channel).await?;
     if !matches!(role, moderation::Role::Owner | moderation::Role::Moderator) {
         return Err(Fail::denied(
@@ -1679,7 +1671,7 @@ pub async fn socket(
         let viewer = profiles::viewer(&app, &jar).await?;
         squad_members(&app, id, viewer.as_ref().map(|u| u.id.as_str())).await?
     } else {
-        let channel = channel(&app, &join.channel).await?;
+        let channel = profiles::channel_id(&app, &join.channel).await?;
         let viewer = profiles::viewer(&app, &jar).await?;
         mature_gate(&app, &channel, viewer.as_ref().map(|v| v.id.as_str())).await?;
         vec![channel]

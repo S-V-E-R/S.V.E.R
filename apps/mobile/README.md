@@ -59,7 +59,7 @@ The full setup, including App Store Connect and Play Console, is in `docs/STORE_
 
 ## Push on a device
 
-Remote push needs an Expo project and, outside Expo Go on iOS, a development build. This environment bundled the JavaScript and did not deliver a notification to a phone.
+Remote push needs the Expo (EAS) project and, outside Expo Go on iOS, a development build. This environment bundled the JavaScript and did not deliver a notification to a phone.
 
 1. The EAS project is `@joethechode/sver`; its id is in `app.config.ts`, so Expo Go, local runs and EAS builds all have it. `EXPO_PUBLIC_EAS_PROJECT_ID` overrides it (for a project of your own).
 2. On the API host, set `EXPO_ACCESS_TOKEN` to an access token from [expo.dev](https://expo.dev) → Account settings → Access tokens, for the account that owns the project. Leave it out of git. Until it is set, the API stores tokens and does not send. Queued go-live alerts are dropped when the stream ends or after an hour.
@@ -85,7 +85,7 @@ Verification needs `apps/web/public/.well-known/assetlinks.json` to list package
 
 ## Android test APK
 
-Every push to `main` that touches `apps/mobile` (or a manual run of the **Android test build** workflow) builds a release APK and publishes it as a GitHub prerelease named `Android test build N`. A pull request that touches the app builds the same APK as a workflow artifact without publishing it. Testers download the `.apk` from the repo's Releases page on an Android phone, allow installs from the browser, and open it. Each build carries the run number as its `versionCode`. Builds of `main` are signed with the project's release key, so a newer build installs over an older one. Builds from before December 13, 2026 used the package `tv.sver.app`, so they are a separate app: uninstall it once and install the new build. Earlier test builds were signed with the Expo template's debug key, and a release-signed build will not install over them: uninstall the old build once, install the new one, and log in again. Pull request builds, runs on other branches and local builds still use the debug key. The release key is for sideloading and is not a Play Store key. The APK covers arm64 phones and x86_64 emulators and talks to `https://sver.tv`. Push alerts stay off until the Expo project and FCM credentials below exist.
+Every push to `main` that touches `apps/mobile` (or a manual run of the **Android test build** workflow) builds a release APK and publishes it as a GitHub prerelease named `Android test build N`. A pull request that touches the app builds the same APK as a workflow artifact without publishing it. Testers download the `.apk` from the repo's Releases page on an Android phone, allow installs from the browser, and open it. Each build carries the run number as its `versionCode`. Builds of `main` are signed with the project's release key, so a newer build installs over an older one. Builds from before December 13, 2026 used the package `tv.sver.app`, so they are a separate app: uninstall it once and install the new build. Earlier test builds were signed with the Expo template's debug key, and a release-signed build will not install over them: uninstall the old build once, install the new one, and log in again. Pull request builds, runs on other branches and local builds still use the debug key. The release key is for sideloading and is not a Play Store key. The APK covers arm64 phones and x86_64 emulators and talks to `https://sver.tv`. Push alerts stay off until the FCM credentials and access token below are set up.
 
 The release key comes from four repository secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Only a run on `main` is given them. Until they exist, `main` builds are debug-signed and the run carries a warning. Once they exist, the run checks the APK's certificate and fails if it is still the debug one. Joe creates the key once, on his own machine, outside any checkout of this repo:
 
@@ -112,15 +112,15 @@ corepack pnpm bundle
 
 ## Not in this build
 
-- Google, Twitch, Discord and Kick sign-in. Those are browser redirects; the password and authenticator paths are the ones the API exposes to a client that can store a cookie.
+- Google, Twitch, Discord and Kick sign-in on iOS, which needs Sign in with Apple beside them. Android has it (`docs/MOBILE.md`).
 - A Turnstile widget. If a playback heartbeat returns `needs_turnstile`, the app says so and does not invent a token. The website can finish that check.
 - WebRTC / WHEP playback, emote images, GIFs, raids, the up-next countdown, and MAGNet's own moving player. Chat text and the channel HLS stream are the reusable parts.
 - Going live from the phone. Ingest is RTMP from OBS. There is no mobile publish endpoint.
 - Buying Valor by card, card subscriptions, upgrades, keeping a gifted subscription by card, platform supporter subscriptions and the gift setting. Those stay on the website.
-- Store release. No EAS project, store signing key or store listings yet; `docs/STORE_SETUP.md` is the checklist. The test APK has its own sideload release key (see Android test APK), which is not a Play upload key. `/credits` on the website still lists the API and the website only; `scripts/credits.mjs` does not scan this folder yet.
+- Store release. The app is not in either store yet; `docs/STORE_SETUP.md` and `docs/STORE_RELEASE.md` are the checklists. The test APK has its own sideload release key (see Android test APK), which is not a Play upload key. `/credits` on the website still lists the API and the website only; `scripts/credits.mjs` does not scan this folder yet.
 - The word "streak" is not used here. On S.V.E.R it means a daily login streak only, and this app does not show one.
 
 ## Suggested next steps
 
 1. **Going live.** WHIP or SRT from the phone, after the load test, into the current transmux path. RTMP from a phone app is a poor fit for the ingest already documented.
-2. **Store release.** An EAS build, the Apple and Google listings, and a pass of `scripts/credits.mjs` so the mobile dependencies appear on `/credits`. OAuth can follow once a system browser can complete the existing callback and return to the app. The push credentials above are part of that build.
+2. **Store release.** An EAS build, the Apple and Google listings, and a pass of `scripts/credits.mjs` so the mobile dependencies appear on `/credits`. The push credentials above are part of that build.
