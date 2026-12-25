@@ -257,7 +257,7 @@ progress::-webkit-progress-bar{background:var(--bg)}progress::-webkit-progress-v
 .signature-card > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 
 /* Notifications list (go-live alerts). */
-.notifications li { gap: 12px; align-items: center; justify-content: flex-start; }
+.notifications li { gap: 12px; align-items: center; justify-content: flex-start; flex-wrap: nowrap; overflow-wrap: anywhere; }
 .notifications li.unread { border-left: 3px solid var(--accent); padding-left: 8px; }
 
 /* Raids and hosting. */
