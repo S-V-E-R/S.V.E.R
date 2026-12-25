@@ -31,15 +31,16 @@ export function useMiniPlayer(enabled: boolean) {
     // The slot's first video is the stream or its recording; an ad's comes after it.
     const dock = () => {
       const video = node.querySelector("video");
-      // The exact height: offsetHeight rounds, and half a pixel can bring the player back and send it off again, without end.
+      // The exact height: offsetHeight rounds, and half a pixel moves the page.
       if (away && video && !video.paused && !document.fullscreenElement) setPast(was => was ?? { height: node.getBoundingClientRect().height, closed: false });
     };
     const observer = new IntersectionObserver(entries => {
       const entry = entries[entries.length - 1]!;
-      away = entry.intersectionRatio < 0.25 && entry.boundingClientRect.top < cover;
+      // It comes back a little later than it leaves: browser zoom can round the kept height, and one shared line would let that flicker.
+      away = entry.intersectionRatio < (away ? 0.3 : 0.25) && entry.boundingClientRect.top < cover;
       if (away) dock(); else setPast(null);
       // Below the screen counts as in view, so a jump straight past the player is seen.
-    }, { threshold: 0.25, rootMargin: `-${cover}px 0px 99999px 0px` });
+    }, { threshold: [0.25, 0.3], rootMargin: `-${cover}px 0px 99999px 0px` });
     observer.observe(node);
     node.addEventListener("playing", dock, true); // Media events don't bubble.
     // Set and cleared with the slot, not in an effect: React clears every old ref before it sets a new
