@@ -64,8 +64,9 @@ const { LivePlayer } = compile("LivePlayer");
 (async () => {
   const root = createRoot(document.getElementById("root"));
   const show = (username, muted) => act(async () => root.render(React.createElement(LivePlayer, { username, muted })));
-  streams.first = live("b1");
+  streams.first = live("b1", { war: { code: "between", title: "The season is on break", detail: "", counts: false, rules: [], checkpoint_at: null, faction: "myria" } });
   await show("first");
+  assert.equal(document.querySelector('.war-activity a[href="/factions/myria#objective"]').textContent, "Your faction's objective", "true in the break too, when there is no \"this week\"");
   const slot = document.querySelector(".live-slot"), video = document.querySelector("video");
   Object.defineProperty(slot, "offsetHeight", { value: 419 });
   slot.scrollIntoView = () => {};
@@ -176,6 +177,6 @@ const { LivePlayer } = compile("LivePlayer");
   await act(async () => root.unmount());
   assert.equal(watching, 0);
   assert.equal(handlers.enterpictureinpicture, null);
-  console.log("Mini player checks passed: docks when scrolled past, keeps its place, closes, returns, floats when the tab is left, holds ad breaks while hidden, waits out a dropped stream, and hands over between players.");
+  console.log("Mini player checks passed: the war note's objective link, docks when scrolled past, keeps its place, closes, returns, floats when the tab is left, holds ad breaks while hidden, waits out a dropped stream, and hands over between players.");
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });

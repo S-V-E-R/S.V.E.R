@@ -1068,7 +1068,7 @@ async fn hide_message(
     jar: CookieJar,
     Path((name, id)): Path<(String, String)>,
 ) -> Res<Json<Value>> {
-    let channel = moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let (user, role) = moderation::actor(&app, &jar, &channel).await?;
     hide(&app, &channel, Hide::Message(&id)).await?;
     let mut tx = app.db.begin().await?;
@@ -1096,7 +1096,7 @@ async fn mute(
     Path(name): Path<String>,
     Json(input): Json<Mute>,
 ) -> Res<Json<Value>> {
-    let channel = moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let (user, role) = moderation::actor(&app, &jar, &channel).await?;
     if !PLATFORMS.contains(&input.platform.as_str())
         || input.sender_id.is_empty()
@@ -1147,7 +1147,7 @@ async fn unmute(
     jar: CookieJar,
     Path((name, platform, sender)): Path<(String, String, String)>,
 ) -> Res<Json<Value>> {
-    let channel = moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let (user, role): (auth::User, Role) = moderation::actor(&app, &jar, &channel).await?;
     sqlx::query(
         "DELETE FROM outside_chat_mutes WHERE channel_id=$1 AND platform=$2 AND sender_id=$3",

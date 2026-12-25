@@ -10,6 +10,7 @@ import type { Sizes } from "../lib/types";
 import { send, useSignInElsewhere } from "../lib/client-api";
 // Types only: scripts/check-signup.cjs loads this file through its own module shim.
 import type { SupporterPlan, SupportersData } from "../lib/supporters";
+import { dollars } from "../lib/format";
 
 type Config = { providers: string[]; turnstile_site_key: string; development: boolean };
 type Me = { username: string; email: string; email_verified: boolean; mfa_enabled: boolean; has_password: boolean; providers: string[]; session_id: string; reauthenticated: boolean; recovery_codes_remaining: number; deletion_due: string | null; pending_email?: string | null };
@@ -81,7 +82,6 @@ function UsernameField({ initialUsername = "" }: { initialUsername?: string }) {
   return <label className="field" htmlFor="username"><span>Username</span><input ref={input} id="username" name="username" autoComplete="username" required minLength={3} maxLength={25} pattern="[A-Za-z0-9_]{3,25}" value={username} aria-describedby="username-hint username-status" aria-invalid={feedback?.available === false || undefined} onChange={event => { setUsername(event.target.value); setFeedback(event.target.value ? { message: "Checking availability…" } : undefined); event.target.setCustomValidity(""); }} /><small id="username-hint">3–25 letters, numbers or underscores. Availability is confirmed when your account is created.</small><small id="username-status" className={`username-status ${feedback?.available === true ? "available" : feedback?.available === false ? "unavailable" : ""}`} role="status" aria-live="polite" aria-atomic="true">{feedback?.available === true ? <>Available. Your channel: <strong>sver.tv/{username}</strong></> : feedback?.message}</small></label>;
 }
 const longDate = (at: string) => new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 // Ad Valor is counted in tenths of a cent. The wallet shows it to the tenth, so this does too.
 const adDollars = (tenths: number) => `$${(tenths / 1000).toFixed(3)}`;
 // The names lib/supporters shows, tied to its tier type.

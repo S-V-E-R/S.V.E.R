@@ -25,6 +25,8 @@ export const ArrowIcon = ({ color, size = 20, dir = "right" }: Props & { dir?: "
 export const ChevronLeftIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M7.5 2.5 4 6l3.5 3.5" />);
 export const ChevronDownIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M2.5 4.5 6 8l3.5-3.5" />);
 export const SendIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M1.5 5.5 10.5 1.5 6.5 10.5 5.5 6.5zM5.5 6.5l5-5" />);
+/** Share: an arrow leaving a tray. */
+export const ShareIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M4 5H2.5v5.5h7V5H8M6 7.5v-6M4 3.3 6 1.3l2 2" />);
 /** Sound on. */
 export const VolumeIcon = ({ color, size = 20 }: Props) => svg(color, size, <><Path d="M1.5 4.5h2l3-2.5v8l-3-2.5h-2z" /><Path d="M8.5 4.3a2.4 2.4 0 0 1 0 3.4M9.9 2.9a4.4 4.4 0 0 1 0 6.2" /></>);
 /** Sound off (the player's mute). */

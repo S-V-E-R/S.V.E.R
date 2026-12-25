@@ -2,6 +2,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Section, Status, type SaveState } from "./Form";
 import { send, useLoad } from "../lib/client-api";
+import { dollars } from "../lib/format";
 
 type Creative = { id: string; format: string; title: string; link: string; status: string; teen_safe: boolean; review_note: string; picture: string; video: string | null };
 type Campaign = { id: string; name: string; placement: string; impressions: number; delivered: number; amount_cents: number; refund_cents: number; starts_on: string; ends_on: string; status: string; ending: string | null; creative_id: string | null; can_cancel: boolean; can_withdraw: boolean; stats?: { served: number; verified: number; clicks: number; rejected: Record<string, number>; days: { day: string; verified: number }[] } };
@@ -10,7 +11,6 @@ type View = { blocked: string | null; account: { name: string; website: string; 
 type Quote = { amount_cents: number; cpm_cents: number; available: number; fits: boolean; soonest_start: string | null; below_minimum: boolean; min_spend_cents: number };
 type Genre = { id: string; name: string };
 
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const placements: Record<string, string> = { break: "Streamer ad breaks", feed: "Beacons feed cards", site: "Site placement (Home and Browse)" };
 const formats: Record<string, string> = { video_landscape: "Video, 16:9 (ad breaks)", video_portrait: "Video, 9:16 (feed)", image_portrait: "Picture, 9:16 (feed)", image_landscape: "Picture, 16:9 (site)" };
 const statuses: Record<string, string> = { checkout: "Waiting for payment", paid: "Paid, waiting to start", running: "Running", disputed: "Paused: payment disputed", delivered: "Delivered", refund_due: "Refunding", cancelled: "Cancelled", withdrawn: "Withdrawn" };

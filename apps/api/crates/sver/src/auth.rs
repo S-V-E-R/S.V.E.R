@@ -1,3 +1,5 @@
+//! Accounts and sign-in: signup, login, sessions, two-factor, email verification, password reset,
+//! account deletion and restore, and the step-up check (`recent`).
 use crate::{App, Error, Result, security as sec, user_agent};
 use axum::{
     Json,

@@ -13,6 +13,7 @@ const server=http.createServer(async(req,res)=>{
   else if(url.pathname.endsWith('/plays')){if(req.method==='POST'){assert(signed&&connected);assert.equal(body.round,round);assert.equal(vote,null);vote=body.command;requests++;}const now=new Date();data={game:'Synthetic game',round,closes_at:new Date(now.getTime()+4500),server_time:now,connected,input_mode:'rl',votes:vote?[{command:vote,votes:1}]:[],my_vote:signed?vote:null,can_vote:signed,last_command:null,last_chosen_at:null};}
   else if(url.pathname.endsWith('/resolve'))data={username:profile.username};
   else if(url.pathname==='/api/channels/ExampleGame')data={channel:{...profile,plays:true,bio:'A game',banner:null,mood_emoji:'',status_text:'',joined_at:new Date(),follower_count:0,following_count:0,links:[],song:null,live:false},viewer:{signed_in:signed,is_owner:false,following:false,blocked:false,interaction_blocked:false},tabs:{},header:{},war_council:{members:[],unavailable_count:0},wall_preview:{pinned:[],latest:[],viewer:{}},schedule_next:{items:[]}};
+  else if(url.pathname==='/api/discovery/live')data={items:[]};
   else if(url.pathname.endsWith('/live'))data={live:false};
   else if(url.pathname.endsWith('/card'))data=profile;
   else if(url.pathname.endsWith('/suggestions'))data={items:[]};
@@ -39,7 +40,8 @@ const server=http.createServer(async(req,res)=>{
     vote=null;round++;await page.waitForFunction(()=>!document.querySelector('[aria-label="Vote up"]').disabled);
     connected=false;await page.getByText('Reconnecting',{exact:true}).waitFor();assert(await up.isDisabled());
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.deepEqual(errors,[]);
-    if(width<960){const controls=await page.getByRole('region',{name:'Play together'}).boundingBox(),chat=await page.getByRole('heading',{name:/Chat/}).boundingBox();assert(controls.y<chat.y,'Controls must precede chat on phones');}
+    if(width<960){const controls=page.getByRole('region',{name:'Play together'}),chat=page.getByRole('heading',{name:/Chat/}),pane=name=>page.getByRole('group',{name:'Show'}).getByRole('button',{name,exact:true});
+      assert(await controls.isVisible()&&!await chat.isVisible(),'Phones open on the controls, not chat');await pane('Chat').click();assert(await chat.isVisible()&&!await controls.isVisible(),'Chat is one tap away');await pane('Play').click();await controls.waitFor();}
     await page.evaluate(()=>scrollTo(0,0));
     if(process.env.SVER_SCREENSHOTS)await page.screenshot({path:`tmp/plays-${width}.png`,fullPage:true});
     await context.close();console.log(`${width}px: guest gate, keyboard vote, one vote, new round, disconnected controls, no overflow/errors`);

@@ -7,7 +7,7 @@ Joe's plan of December 4, 2026, checked the same day against this repo, the lega
 - Uploads are scanned by ClamAV (`clamd`) running on the server beside the API.
 - Stripe Tax isn't set up on the live account yet, so store sales stay switched off until tax registration is done.
 
-**What it revives:** the Profiles triage archived the legacy shop and storefront tabs ([PROFILES_PARITY.md](PROFILES_PARITY.md)). Booths bring them back as their own feature. Module 2 stays closed.
+**What it revives:** the Profiles spec had archived the legacy shop and storefront tabs. Booths bring them back as their own feature. Module 2 stays closed.
 
 ## The shape
 

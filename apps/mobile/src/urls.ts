@@ -25,6 +25,11 @@ export function crestUrl(slug: string): string {
   return `${webOrigin}/factions/${slug}.webp`;
 }
 
+/** A new text message with its words filled in. iOS and Android each want their own form. */
+export function smsUrl(text: string, ios: boolean): string {
+  return `sms:${ios ? "&" : "?"}body=${encodeURIComponent(text)}`;
+}
+
 /** Bunny HLS URLs rotate a path token. The stream identity is the rest of the URL. */
 export function playbackKey(url: string): string {
   return url.replace(/\/bcdn_token=[^/]*/, "");

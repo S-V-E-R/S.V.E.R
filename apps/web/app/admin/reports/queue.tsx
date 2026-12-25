@@ -6,12 +6,12 @@ import { send, useLoad } from "../../../lib/client-api";
 import { reasons } from "../../../lib/types";
 import { RecordingEvidence } from "../../../components/RecordedPlayer";
 import { BeaconEvidence } from "../../../components/BeaconEvidence";
+import { when } from "../../../lib/format";
 
 type Report = { id: string; reason: string; note: string; field: string | null; snapshot: { field: string | null; value: unknown }; created_at: string };
 type Group = { target_type: string; target_id: string; username: string; count: number; reasons: string[]; reports: Report[]; oldest: string; current: unknown; history: { action: string; note: string; created_at: string; actor: string | null }[] };
 type Interim = { id: string; username: string; starts_at: string; until: string; overdue: boolean; note: string };
 type Queue = { groups: Group[]; next_cursor: string | null; interim_restrictions: Interim[]; pending_appeals: number };
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const STEP_UP = "Confirm your sign-in method again on the Account page, then retry.";
 
 export function StrikeFields() {

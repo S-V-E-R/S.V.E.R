@@ -2,11 +2,11 @@
 import Link from "next/link";
 import { useCallback, useState } from "react";
 import { send, useLoad } from "../lib/client-api";
+import { dollars } from "../lib/format";
 
 type Tier = { tier: number; cents: number; valor: number };
 type Mine = { tier: number; paid_through: string; months: number; auto_renew: boolean; card: boolean };
 type Status = { available: boolean; can_subscribe: boolean; own: boolean; tiers: Tier[]; gift_counts: number[]; mine: Mine | null };
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const date = (iso: string) => new Date(iso).toLocaleDateString();
 
 /**

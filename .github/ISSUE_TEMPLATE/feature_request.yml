@@ -17,4 +17,4 @@ body:
       required: true
   - type: markdown
     attributes:
-      value: S.V.E.R is built one module at a time (see docs/ROADMAP.md), so ideas for later modules may wait until their turn.
+      value: The numbered modules are done (see docs/ROADMAP.md). Finished parts aren't reopened for polish, so an idea may wait.
