@@ -4,7 +4,7 @@ These are the approved page designs from the S.V.E.R design canvas, rendered at 
 
 | Mockup | Route | Notes |
 | --- | --- | --- |
-| [main.webp](mockups/main.webp) (signed in, Aetheron) and [main-signed-out.webp](mockups/main-signed-out.webp) | `/` | Built: shell, front-line banner with the real season standing, MAGNet rotation, Live now, From your faction (signed in, per MAGNET.md), Just went live, Territories, Latest clips. The Beacons shelf joins after Live now with Module 9. The sidebar's level/XP and daily orders arrive with Progression (Phase 2). Following · live is in the sidebar rather than a home row. |
+| [main.webp](mockups/main.webp) (signed in, Aetheron) and [main-signed-out.webp](mockups/main-signed-out.webp) | `/` | Built: shell, front-line banner with the real season standing, MAGNet rotation, Live now, From your faction (signed in, per MAGNET.md), Just went live, Territories, Latest clips, and the Beacons shelf. The sidebar has level/XP and daily orders (PROGRESSION.md). Following · live is in the sidebar rather than a home row. |
 | [signup.webp](mockups/signup.webp), [signup-choose-side.webp](mockups/signup-choose-side.webp) | `/signup`, `/welcome` | The mockup's three steps grew into the onboarding wizard (legacy parity, approved October 4, 2026): Account, Your side (with each faction's story), the welcome to your faction, Profile, Follow, Ready. The email confirmation reminder is on Ready. Profile and Follow can be skipped; the side can't. |
 | [login.webp](mockups/login.webp) | `/login`, `/mfa` | Full-width provider buttons. |
 | [about.webp](mockups/about.webp) | `/about` | |

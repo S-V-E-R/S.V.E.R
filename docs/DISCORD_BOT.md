@@ -124,7 +124,7 @@ The account's data download has the same rows (`personal::export`), under their 
 
 ## Data carried over
 
-A one-time import from the legacy bot's SQLite database, rehearsed on a copy first: XP and stats, members, factions and onboarding state, the rank ladder and its 88 role IDs, multipliers, holidays, quests and progress, achievements, faction points, birthdays, stream accounts, sessions and the auto-link opt-outs, streamer profiles, spotlights, managed threads, free games already posted, warnings and the escalation ladder, automod and safety settings, guild channel/role settings. Discord IDs are matched to S.V.E.R accounts through linked Discord identities. The legacy file is archived with the legacy database afterwards.
+A one-time import from the legacy bot's SQLite database, rehearsed on a copy first: XP and stats, members, factions and onboarding state, the rank ladder and its 88 role IDs, multipliers, holidays, quests and progress, achievements, faction points, birthdays, stream accounts, sessions and the auto-link opt-outs, streamer profiles, spotlights, managed threads, free games already posted, warnings and the escalation ladder, automod and safety settings, guild channel/role settings. Discord IDs are matched to S.V.E.R accounts through linked Discord identities. The legacy file is archived with the legacy database afterwards. The import script (`scripts/discord-import.py`) was removed after the final run and is in Git history.
 
 ## Build order
 

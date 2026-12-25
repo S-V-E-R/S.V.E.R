@@ -60,6 +60,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # The Plays bridge and watchdog (infra/plays) use only Python's standard library.
+      - run: python3 scripts/check-plays-bridge.py && python3 scripts/check-plays-watchdog.py
+        working-directory: .
 
   web:
     name: Web (Next.js)

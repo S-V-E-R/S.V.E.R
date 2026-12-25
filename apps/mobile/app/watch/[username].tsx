@@ -10,11 +10,12 @@ import { StreamCard } from "../../src/cards";
 import { Chat } from "../../src/chat";
 import { BOARD_EVENT, Board, Crowd } from "../../src/crowd";
 import { uptime, watching } from "../../src/format";
-import { CheckIcon, ChevronDownIcon, CloseIcon, MoreIcon } from "../../src/icons";
+import { CheckIcon, ChevronDownIcon, CloseIcon, MoreIcon, ShareIcon } from "../../src/icons";
 import { useLoad } from "../../src/load";
 import { HlsPlayer } from "../../src/player";
 import { PlaysControls } from "../../src/plays";
 import { SafetySheet, type SafetyTarget } from "../../src/safety";
+import { ShareSheet } from "../../src/share";
 import { SubscribeButton } from "../../src/subscribe";
 import { bg, black, font, inkMuted, line, palette, space, themeFor } from "../../src/theme";
 import { isChannelHeader, isChannelRedirect, streamCards, type ChannelHeader, type Live, type Squad, type StreamCard as Card } from "../../src/types";
@@ -44,6 +45,7 @@ export default function WatchScreen() {
   // The 480p choice, for this visit.
   const [low, setLow] = useState(false);
   const [reporting, setReporting] = useState<SafetyTarget | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [header, setHeader] = useState<ChannelHeader | null>(null);
   const [following, setFollowing] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
@@ -262,6 +264,11 @@ export default function WatchScreen() {
           <View style={styles.close}>
             <IconButton tone="scrim" icon={c => <ChevronDownIcon color={c} />} label="Close stream" onPress={close} />
           </View>
+          {channel ? (
+            <View style={styles.share}>
+              <IconButton tone="scrim" icon={c => <ShareIcon color={c} />} label={`Share ${name}`} onPress={() => setSharing(true)} />
+            </View>
+          ) : null}
         </View>
       </View>
       <View style={landscape ? (sidePanel ? [styles.side, { width: Math.min(400, Math.max(280, width * 0.34)), paddingRight: insets.right, borderLeftColor: line(colors.accent) }] : styles.hidden) : styles.rest}>
@@ -310,6 +317,9 @@ export default function WatchScreen() {
           </ScrollView>
         ) : null}
       </View>
+      {channel ? (
+        <ShareSheet visible={sharing} heading={`Share ${name}`} path={`/${channel.username}`} title={`${name} (@${channel.username}) on S.V.E.R`} canonical onClose={() => setSharing(false)} />
+      ) : null}
       {/* Blocking the streamer leaves the stream; the server stops serving it to this account. */}
       <SafetySheet target={reporting} onClose={() => setReporting(null)} onBlocked={() => { setReporting(null); close(); }} />
     </View>
@@ -351,6 +361,7 @@ const styles = StyleSheet.create({
   hidden: { display: "none" },
   stage: { width: "100%", aspectRatio: 16 / 9, borderBottomWidth: 1 },
   close: { position: "absolute", top: space.xs, left: space.xs },
+  share: { position: "absolute", top: space.xs, right: space.xs },
   center: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.m, padding: space.l },
   centerText: { textAlign: "center" },
   actions: { flexDirection: "row", gap: space.m },

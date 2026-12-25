@@ -4,10 +4,10 @@ import { Section, Status, type SaveState } from "../../../../components/Form";
 import { send, useLoad } from "../../../../lib/client-api";
 import { BanForm, UsernameResetForm } from "../../../../components/Bans";
 import { StrikeFields, strikeFrom } from "../../reports/queue";
+import { when } from "../../../../lib/format";
 
 type Strike = { id: string; reason: string; severity: string; penalty: string; level: number; issued_at: string; issued_by: string | null; status: string; penalty_until: string | null; staff_note: string };
 type Data = { username: string; internal: boolean; deleted: boolean; level: number; restriction: null | { until: string | null; indefinite: boolean }; strikes: Strike[]; interim_restrictions: { id: string; until: string; resolution: string }[]; history: { action: string; note: string; created_at: string; actor: string | null }[] };
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 export default function UserStanding({ username }: { username: string }) {
   const [data, setData] = useState<Data | null>(null);

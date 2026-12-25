@@ -1,3 +1,5 @@
+//! The API server: loads config, connects (running migrations), starts the background loops and
+//! serves `sver::router`. `preview-mail` as an argument writes queued local mail to a file instead.
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let config = sver::Config::from_env()?;

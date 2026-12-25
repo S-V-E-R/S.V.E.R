@@ -142,13 +142,14 @@ macro_rules! outside_json {
 }
 const OUTSIDE: &str = concat!("SELECT ", outside_json!(), " FROM outside_chat_messages");
 
-/// The latest outside messages for a channel's chat history (merged by `seq`).
-pub async fn recent(app: &App, channel: &str, limit: i64) -> Res<Vec<Value>> {
+/// The latest outside messages past `after` for a channel's chat history (merged by `seq`).
+pub async fn recent(app: &App, channel: &str, after: i64, limit: i64) -> Res<Vec<Value>> {
     let mut rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "{OUTSIDE} WHERE channel_id=$1 AND squad_id IS NULL AND hidden_at IS NULL AND expires_at>now() ORDER BY seq DESC LIMIT $2"
+        "{OUTSIDE} WHERE channel_id=$1 AND seq>$3 AND squad_id IS NULL AND hidden_at IS NULL AND expires_at>now() ORDER BY seq DESC LIMIT $2"
     )))
     .bind(channel)
     .bind(limit)
+    .bind(after)
     .fetch_all(&app.db)
     .await?;
     rows.reverse();
@@ -1067,7 +1068,7 @@ async fn hide_message(
     jar: CookieJar,
     Path((name, id)): Path<(String, String)>,
 ) -> Res<Json<Value>> {
-    let channel = moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let (user, role) = moderation::actor(&app, &jar, &channel).await?;
     hide(&app, &channel, Hide::Message(&id)).await?;
     let mut tx = app.db.begin().await?;
@@ -1095,7 +1096,7 @@ async fn mute(
     Path(name): Path<String>,
     Json(input): Json<Mute>,
 ) -> Res<Json<Value>> {
-    let channel = moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let (user, role) = moderation::actor(&app, &jar, &channel).await?;
     if !PLATFORMS.contains(&input.platform.as_str())
         || input.sender_id.is_empty()
@@ -1146,7 +1147,7 @@ async fn unmute(
     jar: CookieJar,
     Path((name, platform, sender)): Path<(String, String, String)>,
 ) -> Res<Json<Value>> {
-    let channel = moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let (user, role): (auth::User, Role) = moderation::actor(&app, &jar, &channel).await?;
     sqlx::query(
         "DELETE FROM outside_chat_mutes WHERE channel_id=$1 AND platform=$2 AND sender_id=$3",

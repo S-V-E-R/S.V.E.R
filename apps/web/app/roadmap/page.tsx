@@ -3,6 +3,7 @@ import Link from "next/link";
 import SitePage from "../../components/SitePage";
 import RoadmapProgress from "./progress";
 import { parseRoadmap, type Roadmap } from "./data";
+import { apiOrigin } from "../../lib/server-api";
 
 export const metadata: Metadata = {
   title: "Roadmap | S.V.E.R",
@@ -13,7 +14,7 @@ export const metadata: Metadata = {
 export default async function RoadmapPage() {
   let roadmap: Roadmap | null = null;
   try {
-    const response = await fetch(`${process.env.API_INTERNAL_ORIGIN || "http://127.0.0.1:8080"}/api/roadmap`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+    const response = await fetch(`${apiOrigin()}/api/roadmap`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
     if (response.ok) roadmap = parseRoadmap(await response.json());
   } catch {
     // The live client retries; never substitute invented completion statuses.

@@ -66,7 +66,7 @@ The app can show "Bonus Valor packs are on sver.tv." to US Android users only th
 
 ## 5. Builds and the first real test
 
-1. From `apps/mobile`, run `npx eas-cli init` to create the EAS project.
+1. The EAS project `@joethechode/sver` already exists; its id is in `apps/mobile/app.config.ts`.
 2. Make an iOS build (TestFlight or ad hoc) and an Android build on internal testing.
 3. On each, with a test account, buy the $0.99 pack and confirm 100 Valor arrives on that account.
 4. Refund one test purchase where the store allows it (Play Console's order management can refund a license tester's order) and confirm its Valor is removed.
