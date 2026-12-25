@@ -374,6 +374,7 @@ pub async fn exercise(e: &Env) {
     e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,ended_at) VALUES('so-old','so-owner','so-old',2,'ENDED','s','v','c-old',now()-interval '2 hours',now()-interval '2 hours',now()-interval '2 hours',now()-interval '1 hour')").await;
     e.sql("INSERT INTO videos(id,owner_id,clipper_id,broadcast_id,kind,status,approval,visibility,title,started_at,duration_ms) SELECT id,'so-owner','so-owner',broadcast,'CLIP','READY','APPROVED','PUBLIC','Sponsored bit',now(),8000 FROM (VALUES('so-old-clip','so-old'),('so-upload',NULL)) v(id,broadcast)").await;
     e.sql("INSERT INTO beacons(id,owner_id,clip_id,broadcast_id,source,status,title,seed,request_key) VALUES('0e000000-0000-4000-8000-000000000001','so-owner','so-old-clip','so-old','CLIP','PUBLISHED','B',1,'0e000000-0000-4000-8000-000000000001')").await;
+    e.sql("INSERT INTO videos(id,owner_id,broadcast_id,kind,status,visibility,title,started_at,duration_ms) SELECT id,'so-owner','so-old',kind,'READY','PUBLIC','Old day',now(),8000 FROM (VALUES('so-old-vod','VOD'),('so-old-highlight','HIGHLIGHT')) v(id,kind)").await;
     let answer = |kind: &str, id: &str, token: &str| {
         let (path, token) = (
             format!("/api/admin/reports/{kind}/{id}/actions"),
@@ -393,6 +394,8 @@ pub async fn exercise(e: &Env) {
     let unlabeled = "SELECT (SELECT count(*) FROM broadcasts WHERE id='so-old' AND NOT paid_promotion)+(SELECT count(*) FROM videos WHERE broadcast_id='so-old' AND NOT paid_promotion)+(SELECT count(*) FROM beacons WHERE broadcast_id='so-old' AND NOT paid_promotion)";
     for (kind, id) in [
         ("live_stream", "so-old"),
+        ("vod", "so-old-vod"),
+        ("highlight", "so-old-highlight"),
         ("clip", "so-old-clip"),
         ("beacon", "0e000000-0000-4000-8000-000000000001"),
     ] {
@@ -427,6 +430,16 @@ pub async fn exercise(e: &Env) {
             .unwrap();
         assert_eq!(missed, 0, "{kind}");
     }
+    // A likely copy of removed media is handled as that first, so its report stays open.
+    e.sql("INSERT INTO reports(id,target_type,target_id,target_user_id,target_username,reason,snapshot) VALUES('so-copy','clip','so-old-clip','so-owner','StreamStaffOwner','removal_match','{}')").await;
+    let (status, refused) = answer("clip", "so-old-clip", &admin).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let open: bool = sqlx::query_scalar("SELECT status='OPEN' FROM reports WHERE id='so-copy'")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert!(open);
+    e.sql("DELETE FROM reports WHERE id='so-copy'").await;
     // An uploaded clip has no broadcast, and a channel isn't something this label goes on.
     for (kind, id) in [("clip", "so-upload"), ("profile", "so-owner")] {
         let (status, refused) = answer(kind, id, &admin).await;

@@ -1351,6 +1351,30 @@ async fn exercise(e: &Env) {
         "only the owner turns Paid promotion off"
     );
     assert_eq!(e.mine().await["settings"]["edited_by"], "StreamEditor");
+    // A save never waits for the owner's account: whoever holds that (a stream starting, the media
+    // loop) may be waiting for what the save holds.
+    let mut holding = e.app.db.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id='stream-owner' FOR UPDATE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+    let (status, saved) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        edit(json!({"title":"Sponsored","category_id":"art","revision":3})),
+    )
+    .await
+    .expect("a save waited for the owner's account");
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    holding.rollback().await.unwrap();
+    let fresh: bool = sqlx::query_scalar("SELECT category_at>now()-interval '1 minute' FROM stream_settings WHERE owner_id='stream-owner'")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert!(fresh, "a new category starts a fresh labeling window");
+    e.sql(
+        "UPDATE stream_settings SET category_id='coding',revision=3 WHERE owner_id='stream-owner'",
+    )
+    .await;
     let (status, _) = chat::call(
         e,
         "POST",
@@ -1444,29 +1468,29 @@ async fn exercise(e: &Env) {
         e.hook(&key, "out-of-order", "publish").await,
         StatusCode::FORBIDDEN
     );
-    // Paid promotion is copied onto the broadcast when it starts, even from a save (an editor's or
-    // an app's) that is still finishing.
+    // Paid promotion is copied onto the broadcast when it starts.
+    e.sql("UPDATE stream_settings SET paid_promotion=true WHERE owner_id='stream-owner'")
+        .await;
+    // An editor's save that is still finishing never holds up the start (the two could otherwise
+    // wait for each other).
     let mut saving = e.app.db.begin().await.unwrap();
-    sqlx::query("UPDATE stream_settings SET paid_promotion=true WHERE owner_id='stream-owner'")
+    sqlx::query("UPDATE stream_settings SET category_at=now() WHERE owner_id='stream-owner'")
         .execute(&mut *saving)
         .await
         .unwrap();
-    let (a, b, ()) = tokio::join!(
-        e.hook(&key, "publisher-a", "publish"),
-        e.hook(&key, "publisher-b", "publish"),
-        commit_once_waited_on(e, saving)
-    );
+    let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            e.hook(&key, "publisher-a", "publish"),
+            e.hook(&key, "publisher-b", "publish")
+        )
+    })
+    .await
+    .expect("a start waited for an unfinished save");
+    saving.rollback().await.unwrap();
     assert!(
         (a == StatusCode::OK && b == StatusCode::CONFLICT)
             || (b == StatusCode::OK && a == StatusCode::CONFLICT)
     );
-    let copied: bool = sqlx::query_scalar(
-        "SELECT paid_promotion FROM broadcasts WHERE owner_id='stream-owner' AND state='STARTING'",
-    )
-    .fetch_one(&e.app.db)
-    .await
-    .unwrap();
-    assert!(copied, "the label from the save that was finishing");
     let client = if a == StatusCode::OK {
         "publisher-a"
     } else {
@@ -1506,6 +1530,11 @@ async fn exercise(e: &Env) {
         let settings = e.mine().await["settings"].clone();
         assert_eq!(settings["paid_promotion"], on, "{settings}");
         assert_eq!(settings["paid_promotion_live"], true, "{settings}");
+        let told: bool = sqlx::query_scalar("SELECT (data->'paid_promotion')::boolean FROM events WHERE topic='channel:streamer:update' ORDER BY id DESC LIMIT 1")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+        assert!(told, "apps hear what viewers see");
     }
     e.sql("UPDATE stream_settings SET revision=1 WHERE owner_id='stream-owner'")
         .await;
@@ -1524,10 +1553,29 @@ async fn exercise(e: &Env) {
     e.sql("INSERT INTO charity_links(url,status,charity_name) VALUES('https://food.example/give','approved','Food Bank') ON CONFLICT DO NOTHING").await;
     e.publishing(&key, client, 1000);
     streams::tick(&e.app).await.unwrap();
+    // A save that overlapped the start saw no broadcast to label; going live picks its labels up.
+    e.sql(
+        "UPDATE stream_settings SET mature=true,paid_promotion=true WHERE owner_id='stream-owner'",
+    )
+    .await;
     e.publishing(&key, client, 2000);
     streams::tick(&e.app).await.unwrap();
     let live = e.mine().await;
     assert_eq!(live["broadcast"]["state"], "LIVE");
+    let labels: (bool, bool) = sqlx::query_as(
+        "SELECT mature,paid_promotion FROM broadcasts WHERE owner_id='stream-owner' AND state='LIVE'",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(labels, (true, true));
+    for table in ["stream_settings", "broadcasts"] {
+        // A fixed list of table names; nothing else is interpolated.
+        e.sql(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET mature=false,paid_promotion=false WHERE owner_id='stream-owner'"
+        )))
+        .await;
+    }
     // Going live makes it a charity stream; viewing the channel never writes one.
     let charity = || async {
         sqlx::query_scalar::<_, i64>(

@@ -62,7 +62,7 @@ export function VideoWatch({ id, initial = null, embed = false, credit = null }:
   const v = data.video;
   const target: ReportTarget = { target_type: v.kind === "CLIP" ? "clip" : v.kind === "HIGHLIGHT" ? "highlight" : "vod", target_id: id };
   const player = v.status === "PROCESSING" ? <p className="panel" role="status">Your video is processing. This page will update when it is ready.</p> : !v.recording ? <p className="panel">Recording is off for this broadcast. You can create a clip from the last two minutes.</p> : <RecordedPlayer id={id} ageAck={ageAck} chapters={embed ? [] : data.chapters} onTime={setTime} />;
-  if (embed) return <section className="video-embed">{player}<footer><a href={`/${data.channel.username}/live`} target="_blank" rel="noopener noreferrer">{data.channel.display_name} on S.V.E.R</a>{v.paid_promotion && " · Paid promotion"}</footer></section>;
+  if (embed) return <section className="video-embed">{player}<footer>{v.paid_promotion && "Paid promotion · "}<a href={`/${data.channel.username}/live`} target="_blank" rel="noopener noreferrer">{data.channel.display_name} on S.V.E.R</a></footer></section>;
   return <div className="video-watch"><section>
     {player}<h1>{v.title}</h1>
     {v.paid_promotion && <p><span className="badge">Paid promotion</span></p>}

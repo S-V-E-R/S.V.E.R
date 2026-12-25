@@ -24,9 +24,11 @@
 .costream-pip{position:relative}
 .costream-pip .pip-tile{position:absolute;right:12px;width:26%;min-width:150px;z-index:2;border:1px solid var(--line);background:#000;box-shadow:0 4px 14px rgba(0,0,0,.5)}
 .costream-pip .pip-tile:nth-child(2){top:12px}.costream-pip .pip-tile:nth-child(3){top:calc(12px + 15.5%)}.costream-pip .pip-tile:nth-child(4){top:calc(12px + 31%)}
-.costream-pip .pip-tile .live-player>:not(video,.mini-bar,.live-meta:has(.paid-tag)),.costream-pip .pip-tile .live-details>:not(.live-meta:has(.paid-tag)){display:none}
+.costream-pip .pip-tile .live-player>:not(video,.mini-bar),.costream-pip .pip-tile .live-details{display:none}
 /* A tile has no room for the info bar, but keeps the Paid promotion label, in a strip above its video. */
-.costream-pip .pip-tile .live-shell{display:flex;flex-direction:column-reverse}.costream-pip .pip-tile .live-meta{display:block;padding:0;border:0;font-size:0}.costream-pip .pip-tile .live-meta>:not(.paid-tag){display:none}
+.costream-pip .pip-tile .live-shell{display:flex;flex-direction:column-reverse}
+.costream-pip .pip-tile .live-details:has(.paid-tag),.costream-pip .pip-tile .live-player>.live-meta:has(.paid-tag){display:block}
+.costream-pip .pip-tile .live-details>:not(.live-meta),.costream-pip .pip-tile .live-meta>:not(.paid-tag){display:none}.costream-pip .pip-tile .live-meta{padding:0;border:0;font-size:0}
 .costream-pip .pip-tile .row{position:absolute;left:0;right:0;bottom:0;margin:0!important;padding:4px 8px;font-size:12px;background:linear-gradient(transparent,rgba(0,0,0,.85));flex-wrap:wrap}
 /* Phones, side by side: two narrow tiles keep only the stream title and the Paid promotion label. */
 @media(max-width:600px){.costream-grid .live-meta>:not(strong,.paid-tag){display:none}.costream-grid .live-meta strong{font-size:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.costream-grid .live-video-tools{display:none}}
