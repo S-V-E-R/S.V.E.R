@@ -86,6 +86,7 @@ Guild go-live alerts (built December 24, 2026; the choices below are defaults Jo
 - Both the go-live switches (In-site, Push) and the "Guild members going live" switch must be on, so someone who turned go-live alerts off isn't alerted this way instead. A guild go-live never sends email.
 - Following a channel with its bell turned off also stops guild go-live alerts for that channel.
 - A person gets one go-live notice per broadcast, and the 6-hour limit is per channel, shared with channel followers. There is no limit across a guild: ten members going live in a day is ten alerts.
+- Muting the guild hides its earlier notices and drops pushes still waiting to go out.
 - The notice says why it came: the push reads "From Wolf Pack, a guild you follow.", and the notifications list shows the guild beside the channel.
 
 ## Staff alerts

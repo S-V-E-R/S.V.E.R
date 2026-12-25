@@ -214,6 +214,9 @@ pub async fn followed_members(
     Ok(sqlx::query_as("SELECT m.user_id,max(f.created_at),jsonb_agg(jsonb_build_object('slug',g.slug,'name',g.name)) FROM guild_follows f JOIN guilds g ON g.id=f.guild_id AND g.status='ACTIVE' JOIN guild_members m ON m.guild_id=g.id WHERE f.user_id=$1 AND m.user_id<>$1 GROUP BY m.user_id")
         .bind(user).fetch_all(db).await?)
 }
+/// `notify_allowed` as a condition on a `notifications n` row, for queries over many rows: true when
+/// it has no guild. Keep the two in step.
+pub const NOTIFY_ALLOWED: &str = "(n.guild_id IS NULL OR (EXISTS(SELECT 1 FROM guilds g WHERE g.id=n.guild_id AND g.status='ACTIVE') AND NOT EXISTS(SELECT 1 FROM guild_mutes m WHERE m.guild_id=n.guild_id AND m.user_id=n.user_id)))";
 pub async fn notify_allowed(db: &mut PgConnection, guild: &str, user: &str) -> Res<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM guilds WHERE id=$1 AND status='ACTIVE') AND NOT EXISTS(SELECT 1 FROM guild_mutes WHERE guild_id=$1 AND user_id=$2)")
         .bind(guild).bind(user).fetch_one(db).await?)

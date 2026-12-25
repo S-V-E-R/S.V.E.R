@@ -1038,6 +1038,7 @@ pub async fn guild_live(e: &Env) {
     let mut tokens = std::collections::HashMap::new();
     for id in [
         "gl-a", "gl-b", "gl-c", "gl-d", "gl-e", "gl-f", "gl-g", "gl-h", "gl-i", "gl-j", "gl-k",
+        "gl-l", "gl-m", "gl-n", "gl-o", "gl-p", "gl-q",
     ] {
         tokens.insert(
             id,
@@ -1058,6 +1059,17 @@ pub async fn guild_live(e: &Env) {
     .await;
     assert_eq!(status, StatusCode::OK);
     e.sql("INSERT INTO guild_follows(guild_id,user_id) VALUES('gl-g1','gl-owner'),('gl-g1','gl-a'),('gl-g1','gl-c'),('gl-g1','gl-d'),('gl-g1','gl-e'),('gl-g2','gl-e'),('gl-g1','gl-f'),('gl-g1','gl-g'),('gl-g3','gl-h'),('gl-g1','gl-i'),('gl-g1','gl-j'),('gl-g2','gl-k')").await;
+    e.sql("INSERT INTO guild_follows(guild_id,user_id) SELECT 'gl-g1',id FROM users WHERE id IN ('gl-l','gl-m','gl-n','gl-o','gl-p','gl-q')").await;
+    // Blocked by the streamer, unverified, suspended; then every go-live switch off, this kind's push
+    // off, and all go-live push off.
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('gl-owner','gl-l')")
+        .await;
+    e.sql("UPDATE users SET email_verified=false WHERE id='gl-m'")
+        .await;
+    e.sql("INSERT INTO profiles(user_id,display_name,restricted_until) VALUES('gl-n','GuildLiven',now()+interval '1 day') ON CONFLICT(user_id) DO UPDATE SET restricted_until=EXCLUDED.restricted_until")
+        .await;
+    e.sql("INSERT INTO notification_settings(user_id,site,push) VALUES('gl-o',false,false),('gl-q',true,false)").await;
+    e.sql("INSERT INTO notification_type_settings(user_id,kind,site,push) VALUES('gl-p','guild_live',true,false)").await;
     // gl-a follows the channel; gl-f follows it with the bell off.
     e.sql("INSERT INTO follows(follower_id,following_id) VALUES('gl-a','gl-owner')")
         .await;
@@ -1119,7 +1131,10 @@ pub async fn guild_live(e: &Env) {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    for (n, id) in ["gl-a", "gl-b", "gl-g"].into_iter().enumerate() {
+    for (n, id) in ["gl-a", "gl-b", "gl-g", "gl-o", "gl-p", "gl-q"]
+        .into_iter()
+        .enumerate()
+    {
         let (status, _) = call(
             e,
             "POST",
@@ -1144,7 +1159,8 @@ pub async fn guild_live(e: &Env) {
         .iter()
         .map(|(u, k, g)| (u.as_str(), k.as_str(), g.as_deref()))
         .collect();
-    assert_eq!(rows.len(), 3, "{rows:?}");
+    let users: Vec<&str> = rows.iter().map(|r| r.0).collect();
+    assert_eq!(users, ["gl-a", "gl-b", "gl-e", "gl-p", "gl-q"]);
     assert_eq!(
         rows[0],
         ("gl-a", "live", None),
@@ -1317,4 +1333,44 @@ pub async fn guild_live(e: &Env) {
     )
     .await;
     assert_eq!(alerts["notifications"], 0);
+
+    // A muted guild's alerts, however many, don't push a followed channel's go-live off the list.
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,ended_at) SELECT 'gl-old-'||n,'gl-owner','gl-old-'||n,1,'ENDED','s','v','c',now(),now(),now(),now() FROM generate_series(0,60) n").await;
+    e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,broadcast_id,guild_id,created_at) SELECT 'gl-old-'||n,'gl-b',CASE n WHEN 0 THEN 'live' ELSE 'guild_live' END,'gl-owner','gl-old-'||n,CASE WHEN n>0 THEN 'gl-g1' END,CASE n WHEN 0 THEN now()-interval '2 days' ELSE now() END FROM generate_series(0,60) n").await;
+    let (_, list) = call(
+        e,
+        "GET",
+        "/api/me/notifications",
+        Some(&tokens["gl-b"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(list["items"][0]["kind"], "live");
+    let (_, alerts) = call(
+        e,
+        "GET",
+        "/api/me/alerts",
+        Some(&tokens["gl-b"]),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(alerts["notifications"], 1);
+
+    // A push still waiting when the guild is muted, or this kind's push turned off, isn't sent.
+    end(e, "gl-2").await;
+    e.sql("UPDATE broadcasts SET state='LIVE',ended_at=NULL WHERE id='gl-1'")
+        .await;
+    e.sql("INSERT INTO notification_type_settings(user_id,kind,site,push) VALUES('gl-g','guild_live',false,false) ON CONFLICT(user_id,kind) DO UPDATE SET push=false").await;
+    e.sql("INSERT INTO expo_push_jobs(id,device_id,broadcast_id) SELECT 'gl-late-'||user_id,id,'gl-1' FROM expo_devices WHERE user_id IN ('gl-a','gl-b','gl-g')").await;
+    let (seen, sender, server) = fake_expo(e).await;
+    sver::alerts::deliver_expo(&sender).await.unwrap();
+    server.abort();
+    let sent: Vec<Value> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|m| m["to"].clone())
+        .collect();
+    assert_eq!(sent, [json!(phone(0))], "only the channel follower's");
 }

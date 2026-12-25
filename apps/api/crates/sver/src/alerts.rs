@@ -3,6 +3,7 @@
 //! when it first reaches LIVE. Phone push uses the same switches as browser push.
 use crate::{
     App, auth,
+    guilds::NOTIFY_ALLOWED,
     profiles::{self, Fail, Res, signed_in},
     security as sec,
     staff_push::{self, Sent, Subscription},
@@ -127,6 +128,14 @@ fn via_guild(user: &str) -> String {
     format!(
         "(SELECT g.name FROM notifications v JOIN guilds g ON g.id=v.guild_id WHERE v.broadcast_id=j.broadcast_id AND v.user_id={user} AND v.kind='guild_live')"
     )
+}
+/// Drops go-live pushes still waiting for someone who has since muted the guild or turned this kind's
+/// push off. `jobs` and `devices` name the browser or phone queue; `device` is the job's column.
+async fn drop_guild_pushes(app: &App, jobs: &str, devices: &str, device: &str) -> Res<()> {
+    sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {jobs} j USING {devices} d,notifications n WHERE d.id=j.{device} AND n.user_id=d.user_id AND n.broadcast_id=j.broadcast_id AND n.kind='guild_live' AND (NOT {NOTIFY_ALLOWED} OR EXISTS(SELECT 1 FROM notification_type_settings t WHERE t.user_id=n.user_id AND t.kind=n.kind AND NOT t.push))")))
+        .execute(&app.db)
+        .await?;
+    Ok(())
 }
 fn live_body(guild: Option<&str>) -> String {
     guild.map_or("Watch now on S.V.E.R.".into(), |name| {
@@ -337,6 +346,7 @@ pub async fn deliver(app: &App) -> Res<()> {
     sqlx::query("DELETE FROM push_jobs j USING broadcasts b WHERE b.id=j.broadcast_id AND (b.state='ENDED' OR j.created_at<now()-interval '1 hour')")
         .execute(&app.db)
         .await?;
+    drop_guild_pushes(app, "push_jobs", "push_subscriptions", "subscription_id").await?;
     // Phone push does not use the browser VAPID key. An empty Expo token leaves jobs queued.
     deliver_expo(app).await?;
     let Some(key) = staff_push::signing_key(app)? else {
@@ -387,8 +397,8 @@ pub async fn deliver(app: &App) -> Res<()> {
     Ok(())
 }
 
-/// id, kind, created_at, read, still live, channel username, display name, avatar key, guild id,
-/// guild slug, guild name.
+/// id, kind, created_at, read, still live, channel username, display name, avatar key, guild slug,
+/// guild name.
 type Row = (
     String,
     String,
@@ -400,38 +410,22 @@ type Row = (
     Option<String>,
     Option<String>,
     Option<String>,
-    Option<String>,
 );
 /// GET /api/me/notifications: the last 30 days, newest first. Rows from a guild the viewer has
 /// since muted, or that is no longer active, are left out.
 async fn list(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = signed_in(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
-    let rows: Vec<Row> = sqlx::query_as("SELECT n.id,n.kind,n.created_at,n.read_at IS NOT NULL,b.state<>'ENDED',c.username,c.display_name,c.avatar_key,n.guild_id,g.slug,g.name FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible JOIN broadcasts b ON b.id=n.broadcast_id LEFT JOIN guilds g ON g.id=n.guild_id WHERE n.user_id=$1 AND n.site_visible AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")
+    let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT n.id,n.kind,n.created_at,n.read_at IS NOT NULL,b.state<>'ENDED',c.username,c.display_name,c.avatar_key,g.slug,g.name FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible JOIN broadcasts b ON b.id=n.broadcast_id LEFT JOIN guilds g ON g.id=n.guild_id WHERE n.user_id=$1 AND n.site_visible AND {NOTIFY_ALLOWED} AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")))
         .bind(&user.id)
         .fetch_all(&mut *db)
         .await?;
-    let mut items: Vec<Value> = Vec::new();
-    for (id, kind, at, read, live, username, display_name, avatar, guild, slug, name) in rows {
-        if let Some(g) = guild
-            && !crate::guilds::notify_allowed(&mut db, &g, &user.id).await?
-        {
-            continue;
-        }
-        items.push(json!({"id":id,"kind":kind,"created_at":at,"read":read,"live":live,
-            "channel":{"username":username,"display_name":display_name,"avatar":profiles::avatar_json(&app,avatar.as_deref())},
-            "guild":slug.zip(name).map(|(slug,name)| json!({"slug":slug,"name":name}))}));
-    }
-    let other:Vec<(Option<String>,Value)>=sqlx::query_as("SELECT n.guild_id,jsonb_build_object('id',n.id,'kind',n.kind,'created_at',n.created_at,'read',n.read_at IS NOT NULL,'payload',n.payload) FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible WHERE n.user_id=$1 AND n.site_visible AND n.broadcast_id IS NULL AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")
+    let mut items: Vec<Value> = rows.into_iter().map(|(id,kind,at,read,live,username,display_name,avatar,slug,name)| json!({"id":id,"kind":kind,"created_at":at,"read":read,"live":live,
+        "channel":{"username":username,"display_name":display_name,"avatar":profiles::avatar_json(&app,avatar.as_deref())},
+        "guild":slug.zip(name).map(|(slug,name)| json!({"slug":slug,"name":name}))})).collect();
+    let other: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('id',n.id,'kind',n.kind,'created_at',n.created_at,'read',n.read_at IS NOT NULL,'payload',n.payload) FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible WHERE n.user_id=$1 AND n.site_visible AND n.broadcast_id IS NULL AND {NOTIFY_ALLOWED} AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")))
         .bind(&user.id).fetch_all(&mut *db).await?;
-    for (guild, item) in other {
-        if let Some(g) = guild
-            && !crate::guilds::notify_allowed(&mut db, &g, &user.id).await?
-        {
-            continue;
-        }
-        items.push(item);
-    }
+    items.extend(other);
     items.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
     items.truncate(50);
     let unread = items.iter().filter(|i| i["read"] == false).count();
@@ -439,19 +433,8 @@ async fn list(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
 }
 /// Unread in-site notifications, for the top-bar bell.
 pub async fn unread(app: &App, user: &str) -> Res<i64> {
-    let mut db = app.db.acquire().await?;
-    let rows:Vec<Option<String>>=sqlx::query_scalar("SELECT n.guild_id FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible WHERE n.user_id=$1 AND n.read_at IS NULL AND n.site_visible AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=n.channel_id) OR (b.blocker_id=n.channel_id AND b.blocked_id=$1))")
-        .bind(user).fetch_all(&mut *db).await?;
-    let mut count = 0;
-    for guild in rows {
-        if let Some(g) = guild
-            && !crate::guilds::notify_allowed(&mut db, &g, user).await?
-        {
-            continue;
-        }
-        count += 1;
-    }
-    Ok(count)
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible WHERE n.user_id=$1 AND n.read_at IS NULL AND n.site_visible AND {NOTIFY_ALLOWED} AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=n.channel_id) OR (b.blocker_id=n.channel_id AND b.blocked_id=$1))")))
+        .bind(user).fetch_one(&app.db).await?)
 }
 
 /// POST /api/me/notifications/read
@@ -807,6 +790,7 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
         .execute(&app.db).await?;
     sqlx::query("DELETE FROM expo_push_jobs j USING broadcasts b WHERE b.id=j.broadcast_id AND (b.state='ENDED' OR j.created_at<now()-interval '1 hour')")
         .execute(&app.db).await?;
+    drop_guild_pushes(app, "expo_push_jobs", "expo_devices", "device_id").await?;
     if app.config.expo_access_token.is_empty() {
         return Ok(());
     }

@@ -100,7 +100,7 @@ export function GuildView({ initial, settings = false, account }: { initial: Gui
   const path = `/api/guilds/${g.slug}`;
   const reload = useCallback(async () => { const r = await send<GuildPage>("GET", path); if (r.ok) setPage(r.data); else setNotice(r.error); }, [path]);
   async function act(body: Record<string, unknown>) {
-    setBusy(true); const r = await send("POST", `${path}/actions`, body); setNotice(!r.ok ? r.error : body.action === "follow" ? "Following. You'll hear when a member goes live, unless your alerts are off." : "Saved."); if (r.ok) await reload();
+    setBusy(true); const r = await send("POST", `${path}/actions`, body); setNotice(!r.ok ? r.error : body.action === "follow" ? v.muted ? "Following. This guild is muted, so its members going live won't alert you." : "Following. You'll hear when a member goes live, unless your alerts are off." : "Saved."); if (r.ok) await reload();
     // Officer and leadership changes need a sign-in from the last 5 minutes; confirm and retry.
     setRetry(!r.ok && /confirm your sign-in/i.test(r.error) ? body : null); setBusy(false);
   }
