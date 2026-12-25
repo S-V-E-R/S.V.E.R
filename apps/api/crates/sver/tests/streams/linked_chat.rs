@@ -631,6 +631,14 @@ async fn co_stream(e: &Env) {
     let snapshot = next_of(&mut shared, "snapshot").await;
     assert!(!snapshot.to_string().contains("twitch:early"), "{snapshot}");
 
+    // A partner's game control reaches the shared chat's pages, named by its channel.
+    let on = json!({"type":"game_control","on":true});
+    e.app.chat.publish("lc-partner", None, 0, on);
+    assert_eq!(
+        next_of(&mut shared, "game_control").await,
+        json!({"type":"game_control","on":true,"source":"LcPartner"})
+    );
+
     let partner_chat = |id: &str, text: &str| {
         json!({"subscription":{"type":"channel.chat.message","condition":{"broadcaster_user_id":"tw-partner","user_id":"tw-partner"}},
         "event":{"broadcaster_user_id":"tw-partner","chatter_user_id":"tw-fan","chatter_user_login":"fan","chatter_user_name":"Fan","message_id":id,"message":{"text":text},"badges":[]}})

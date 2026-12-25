@@ -286,7 +286,7 @@ pub struct App {
     pub chat: chat::Hub,
     /// Direct-message events (`dm:{user}`), apart from the busy chat bus.
     pub dms: chat::Hub,
-    /// Channels whose S.V.E.R Desktop has game control on, and the gateway session that said so.
+    /// Channels whose S.V.E.R Desktop has game control on, and the gateway sessions that said so.
     pub game_control: gateway::GameControl,
 }
 impl App {

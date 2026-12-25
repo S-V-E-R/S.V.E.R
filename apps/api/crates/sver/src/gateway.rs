@@ -24,7 +24,7 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -303,9 +303,9 @@ async fn send(ws: &mut WebSocket, value: Value) -> bool {
 async fn board(app: &App, channel: &str) -> Res<Value> {
     boards::snapshot(&mut *app.db.acquire().await?, channel).await
 }
-/// Channel → the Desktop session that said game control is on. In memory, like the sockets it
-/// follows: a restart ends those, and Desktop says it again when it reconnects.
-pub type GameControl = Arc<Mutex<HashMap<String, String>>>;
+/// Channel → its Desktop sessions with game control on (Desktop may be open on two PCs). In memory,
+/// like the sockets it follows: a restart ends those, and Desktop says it again when it reconnects.
+pub type GameControl = Arc<Mutex<HashMap<String, HashSet<String>>>>;
 /// Whether viewers' presses can reach the streamer's game through S.V.E.R Desktop right now.
 pub(crate) fn game_control_on(app: &App, channel: &str) -> bool {
     app.game_control
@@ -313,15 +313,19 @@ pub(crate) fn game_control_on(app: &App, channel: &str) -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .contains_key(channel)
 }
-/// Turns the channel's flag on for this session, or off if this session (or, with `anyone`, any
-/// other) had it on, and tells open boards when that changed it.
-fn set_game_control(app: &App, c: &Connection, on: bool, anyone: bool) {
+/// Turns game control on or off for this session, and tells open boards when that changes whether
+/// any of the channel's sessions has it on.
+fn set_game_control(app: &App, c: &Connection, on: bool) {
     let mut channels = app.game_control.lock().unwrap_or_else(|e| e.into_inner());
     let was = channels.contains_key(&c.channel);
     if on {
-        channels.insert(c.channel.clone(), c.session.clone());
-    } else if anyone || channels.get(&c.channel) == Some(&c.session) {
-        channels.remove(&c.channel);
+        let sessions = channels.entry(c.channel.clone()).or_default();
+        sessions.insert(c.session.clone());
+    } else if let Some(sessions) = channels.get_mut(&c.channel) {
+        sessions.remove(&c.session);
+        if sessions.is_empty() {
+            channels.remove(&c.channel);
+        }
     }
     if was != channels.contains_key(&c.channel) {
         // Published under the lock, so two changes can't reach viewers in the wrong order.
@@ -340,10 +344,6 @@ impl Connection {
     }
 }
 async fn session(app: App, c: Connection, ws: WebSocket) {
-    if c.desktop() {
-        // Game control is off until this Desktop says otherwise, whatever one that vanished said.
-        set_game_control(&app, &c, false, true);
-    }
     if c.kind == "game" {
         // The board shows "Starting…" until this game says ready.
         game(
@@ -355,7 +355,7 @@ async fn session(app: App, c: Connection, ws: WebSocket) {
     }
     run(&app, &c, ws).await;
     if c.desktop() {
-        set_game_control(&app, &c, false, false);
+        set_game_control(&app, &c, false);
     }
     if c.kind == "game" {
         game(&app, &c, boards::GAME_GONE).await;
@@ -553,7 +553,7 @@ async fn handle(app: &App, c: &Connection, text: &str) -> Value {
         }
         Some("game_control") if c.desktop() => match message["on"].as_bool() {
             Some(on) => {
-                set_game_control(app, c, on, false);
+                set_game_control(app, c, on);
                 json!({"type": "ack", "id": id})
             }
             None => json!({"type": "error", "id": id, "message": "\"on\" is true or false."}),
