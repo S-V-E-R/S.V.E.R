@@ -244,7 +244,7 @@ From a review against MixPlay: the server side holds up, but a developer can't s
 
 ## Game control in S.V.E.R Desktop
 
-Joe's decision, December 24, 2026: keyboard only, for single-player games, with online games refused. **Built in S.V.E.R Desktop; not in a released version yet.** It uses the "Game confirms" presses every bridge gets; the only thing the server and the board add is telling viewers when it is on. A game built with the SDKs doesn't need it.
+Joe's decision, December 24, 2026: keyboard only, for single-player games, with online games refused. **Built, in S.V.E.R Desktop 0.1.9 and later.** It uses the "Game confirms" presses every bridge gets; the only thing the server and the board add is telling viewers when it is on. A game built with the SDKs doesn't need it.
 
 A streamer gives a board button a key, and a viewer's press presses that key in the streamer's game.
 

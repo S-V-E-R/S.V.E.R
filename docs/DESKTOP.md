@@ -70,7 +70,7 @@ Small API pieces the app needs, built in the main repo before part 1:
 - **Vertical canvas.** A second 1080 × 1920 branch of the compositor. It records locally, and clips upload as Beacons that lead back to the stream ([BEACONS.md](BEACONS.md)).
 - **Instant replay.** A ring buffer in the engine. The hotkey drops a marker through the markers API and plays the replay as a scene.
 - **Effects.** CrowdSync presses, Skills, Surge levels, raids and hotkeys map to an effect, a sound and a scene or source change, built into the app instead of the OBS bridge. They use the existing capture and release protocol ([CROWDSYNC.md](CROWDSYNC.md)).
-- **Game control.** A board press presses a key in the streamer's single-player game. Built December 24, 2026, not in a released version yet; the rules are in [CROWDSYNC.md](CROWDSYNC.md), "Game control in S.V.E.R Desktop".
+- **Game control.** A board press presses a key in the streamer's single-player game. Built December 24, 2026, in version 0.1.9 and later; the rules are in [CROWDSYNC.md](CROWDSYNC.md), "Game control in S.V.E.R Desktop".
 - **Audio chain.** Noise suppression (RNNoise or DeepFilterNet), echo cancellation (WebRTC APM), an echo check that plays a test sound, presets stored as data files, and loudness meters (LUFS).
 - **SRT** as an output for bad networks.
 
