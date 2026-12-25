@@ -79,7 +79,7 @@ Decided December 1, 2026 (organizations work, Phase 0). The flag and label are b
 
 **Done when:** the owner and editors can switch it on and only the owner off; a broadcast keeps the label once on; its VOD, clips and Beacons inherit it; cards, the player, video pages and Beacons show it; and the staff action is audited.
 
-**Built December 1, 2026, and brought up to date December 24, 2026 (migration 0233).** The Studio switch and the editor checkbox, the snapshot at broadcast start, the raise when switched on live, the triggers on `videos` and `beacons`, the VOD upsert re-checking the broadcast on every segment, `paid_promotion` on discovery cards, `/api/channels/{username}/live`, every video and Beacon JSON, Studio's `paid_promotion_live`, and the staff action. Tests: the editor block and broadcast start in `tests/streams.rs`, and `tests/streams/staff_streams.rs`, `discovery.rs` and `playback.rs`.
+**Built December 1, 2026, and brought up to date December 24, 2026 (migration 0233).** The Studio switch and the editor checkbox, the snapshot at broadcast start, the raise when switched on live, the triggers on `videos` and `beacons`, the VOD upsert re-checking the broadcast on every segment, `paid_promotion` on discovery cards, `/api/channels/{username}/live`, every video and Beacon JSON, Studio's `paid_promotion_live`, and the staff action. Tests: the editor block and broadcast start in `tests/streams.rs`, and `tests/streams/staff_streams.rs`, `discovery.rs` and `playback.rs`, and `scripts/check-discovery.cjs` for the cards and the editor box.
 
 ## Stream language
 
