@@ -1068,6 +1068,72 @@ async fn suspended_streamer_stops_renewals() {
 async fn banned_member_stops_renewals() {
     with_stripe(|e| async move { renewal_stops::member(&e).await }).await;
 }
+/// On a live, recorded stream too, a save never waits for the owner's account (a reconnect holds it
+/// while it waits for this broadcast), whatever the save changes together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saves_on_a_live_recording_never_wait() {
+    with_stripe(|e| async move { saves_on_a_live_recording(&e).await }).await;
+}
+async fn saves_on_a_live_recording(e: &Env) {
+    let editor = chat::person(e, "stream-editor", "StreamEditor", true).await;
+    e.sql("INSERT INTO stream_settings(owner_id,title) VALUES('stream-owner','Building')")
+        .await;
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('both','stream-owner','both',1,'LIVE','s','v','c',now(),now(),now())").await;
+    e.sql("INSERT INTO channel_editors(channel_id,user_id) VALUES('stream-owner','stream-editor')")
+        .await;
+    e.sql("INSERT INTO videos(id,owner_id,broadcast_id,kind,status,visibility,title,started_at,duration_ms) SELECT 'both-'||kind,'stream-owner',b.id,kind,'READY','PUBLIC','Both',now(),8000 FROM broadcasts b,(VALUES('VOD'),('HIGHLIGHT')) k(kind) WHERE b.owner_id='stream-owner' AND b.state='LIVE'").await;
+    e.sql("INSERT INTO beacons(id,owner_id,clip_id,broadcast_id,source,status,title,seed,request_key) SELECT 'both-beacon','stream-owner',id,broadcast_id,'CLIP','PUBLISHED','B',1,'both-beacon' FROM videos WHERE id='both-HIGHLIGHT'").await;
+    for (category, mature, paid) in [
+        ("coding", true, true),
+        ("art", false, true),
+        ("art", true, false),
+        ("art", true, true),
+    ] {
+        e.sql("UPDATE stream_settings SET category_id='coding',revision=1,mature=false,paid_promotion=false WHERE owner_id='stream-owner'").await;
+        e.sql("UPDATE broadcasts SET mature=false,paid_promotion=false,detect_guess='minecraft',detect_streak=1 WHERE owner_id='stream-owner' AND state='LIVE'").await;
+        e.sql(
+            "UPDATE videos SET mature=false,paid_promotion=false,revision=1 WHERE id LIKE 'both-%'",
+        )
+        .await;
+        e.sql("UPDATE beacons SET mature=false,paid_promotion=false WHERE id='both-beacon'")
+            .await;
+        let mut holding = e.app.db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM users WHERE id='stream-owner' FOR UPDATE")
+            .execute(&mut *holding)
+            .await
+            .unwrap();
+        let mut body = json!({"title":"Building together","category_id":category,"revision":1});
+        for (label, on) in [("mature", mature), ("paid_promotion", paid)] {
+            if on {
+                body[label] = json!(true);
+            }
+        }
+        let (status, saved) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            chat::call(
+                e,
+                "PATCH",
+                "/api/channels/streamer/stream",
+                Some(&editor),
+                body,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            panic!("a save waited for the owner's account: {category} {mature} {paid}")
+        });
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        holding.rollback().await.unwrap();
+        let right: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM videos WHERE id LIKE 'both-%' AND mature=$1 AND paid_promotion=$2 AND revision=1+$1::int)+(SELECT count(*) FROM beacons WHERE id='both-beacon' AND mature=$1 AND paid_promotion=$2)+(SELECT count(*) FROM broadcasts WHERE owner_id='stream-owner' AND state='LIVE' AND mature=$1 AND paid_promotion=$2 AND (detect_guess IS NULL)=($3<>'coding'))")
+            .bind(mature)
+            .bind(paid)
+            .bind(category)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+        assert_eq!(right, 4, "{category} {mature} {paid}");
+    }
+}
 async fn exercise(e: &Env) {
     health::exercise(e).await;
     playback::exercise(e).await;
@@ -1127,6 +1193,11 @@ async fn exercise(e: &Env) {
         .unwrap();
         assert!(written, "no {kind} event");
     }
+    Box::pin(lifecycle(e)).await;
+}
+/// Its own function, so the flows above don't carry its variables on the stack: together they
+/// overflow a debug build's 2 MB thread.
+async fn lifecycle(e: &Env) {
     let forged = Request::builder()
         .method("POST")
         .uri("/api/internal/srs/publish")
