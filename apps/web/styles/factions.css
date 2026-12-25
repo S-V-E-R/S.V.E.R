@@ -59,9 +59,9 @@
 @media (min-width:960px) { .map-board:has(.genre-card:nth-child(2)),.beside-map { display: none; } }
 @media (max-width:959px) { .contribution-columns { grid-template-columns: 1fr; }.war-map-view,.war-view { display: none; }.hub-header { padding: 1rem; gap: 1rem; }.hub-header > img { width: 80px; height: 80px; }.war-scoreboard { gap: .5rem; }.war-scoreboard li { font-size: .85rem; align-content: flex-start; }.war-scoreboard strong { font-size: 1rem; }.war-scoreboard strong,.war-scoreboard .muted { flex-basis: 100%; }.map-board .genre-board { display: grid; }
   /* Phones: the genre board is the map, so it comes before the explainers, one compact card per genre. */
-  .war-page > section.panel,.war-page > .war-rules { order: 1; }.war-page > details { order: 2; }.genre-extra { display: none; }.genre-board { gap: .5rem; }.genre-card { padding: .75rem; }.genre-card p { margin: .25rem 0; }.genre-scores { grid-template-columns: repeat(3,1fr); gap: .5rem; margin: .5rem 0 0; }.genre-scores div { flex-direction: column; gap: 0; }.genre-scores dt { font-size: .8rem; color: var(--ink-muted); } }
+  .war-page > section.panel,.war-page > .war-rules { order: 1; }.war-page > details { order: 2; }.genre-extra { display: none; }.genre-board { gap: .5rem; }.genre-card { padding: .75rem; }.genre-card p { margin: .25rem 0; }.genre-scores { grid-template-columns: repeat(3,auto); gap: .5rem; margin: .5rem 0 0; }.genre-scores div { flex-direction: column; justify-content: flex-start; gap: 0; }.genre-scores meter { margin-block: .5rem; }.genre-scores dt { font-size: .8rem; color: var(--ink-muted); } }
 
-.genre-scores dd { display: flex; align-items: center; gap: .5rem; } .genre-scores meter { width: 55px; height: 7px; accent-color: var(--accent); }
+.genre-scores dd { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .5rem; } .genre-scores meter { width: 55px; height: 7px; accent-color: var(--accent); }
 .capital-seal { fill: #0A0A0C; stroke: var(--accent); stroke-width: 1.6; }
 .capital .crater circle { fill: none; stroke: #D9CCA4; stroke-opacity: .45; stroke-width: .8; stroke-dasharray: 3 3; }
 .territory-label .capital-name { font-family: var(--font-display); font-size: 8.5px; font-weight: 700; letter-spacing: .12em; text-transform: none; fill: var(--accent-light); }

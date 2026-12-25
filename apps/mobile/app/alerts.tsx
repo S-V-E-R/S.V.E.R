@@ -16,6 +16,7 @@ const KINDS: [string, string][] = [
   ["squad_invite", "Co-stream invitations"],
   ["dm", "Direct messages"],
   ["light", "Lights"],
+  ["guild_live", "Guild members going live"],
 ];
 
 function phoneLine(phone: PushState | null, registered: boolean): string {
@@ -94,7 +95,7 @@ export default function AlertsScreen() {
           <Panel>
             <Row
               label="Push when a channel you follow goes live"
-              hint="At most once every six hours for each channel. This is the same push switch as the website, so turning it off stops push there too. To stop one channel, use the bell beside Following on the website."
+              hint="At most once every six hours for each channel. This is the same push switch as the website, so turning it off stops push there too, and it also stops guild members going live. To stop one channel, use the bell beside Following on the website."
               checked={settings.push}
               disabled={busy}
               onChange={value => { void save({ ...settings, push: value }); }}
