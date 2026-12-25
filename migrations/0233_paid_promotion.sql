@@ -22,12 +22,20 @@ CREATE TRIGGER beacons_inherit_paid_promotion BEFORE INSERT ON beacons
     EXECUTE FUNCTION inherits_paid_promotion();
 
 CREATE FUNCTION broadcast_labels_paid_promotion() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    -- Both labels can go on in one save. Mature is set here too then, as 0178 does, because it
+    -- would otherwise update the same rows again: that makes Postgres recheck their owner, whose
+    -- account a reconnecting stream holds while it waits for this broadcast. (Triggers run in
+    -- name order, so this one is first and 0178's finds nothing left to do.)
+    also_mature boolean := NEW.mature AND NOT OLD.mature;
 BEGIN
     -- Whoever is cutting a clip or Beacon holds its source video; wait for them here, so the
     -- updates below (each sees what was committed before it began) include what they made.
     PERFORM 1 FROM videos WHERE broadcast_id=NEW.id ORDER BY id FOR UPDATE;
-    UPDATE videos SET paid_promotion=true WHERE broadcast_id=NEW.id AND NOT paid_promotion;
-    UPDATE beacons SET paid_promotion=true WHERE broadcast_id=NEW.id AND NOT paid_promotion;
+    UPDATE videos SET paid_promotion=true,mature=mature OR also_mature,revision=revision+(also_mature AND NOT mature)::int
+        WHERE broadcast_id=NEW.id AND (NOT paid_promotion OR also_mature AND NOT mature);
+    UPDATE beacons SET paid_promotion=true,mature=mature OR also_mature
+        WHERE broadcast_id=NEW.id AND (NOT paid_promotion OR also_mature AND NOT mature);
     RETURN NULL;
 END $$;
 CREATE TRIGGER broadcasts_label_paid_promotion AFTER UPDATE OF paid_promotion ON broadcasts
