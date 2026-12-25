@@ -286,6 +286,8 @@ pub struct App {
     pub chat: chat::Hub,
     /// Direct-message events (`dm:{user}`), apart from the busy chat bus.
     pub dms: chat::Hub,
+    /// Channels whose S.V.E.R Desktop has game control on, and the gateway sessions that said so.
+    pub game_control: gateway::GameControl,
 }
 impl App {
     pub async fn new(db: PgPool, config: Config) -> Result<Self> {
@@ -302,6 +304,7 @@ impl App {
             dummy_hash: Arc::new(security::hash_sync(&security::token())?),
             chat: chat::Hub::default(),
             dms: chat::Hub::default(),
+            game_control: Default::default(),
         })
     }
 }
