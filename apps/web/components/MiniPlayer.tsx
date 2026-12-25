@@ -31,7 +31,8 @@ export function useMiniPlayer(enabled: boolean) {
     // The slot's first video is the stream or its recording; an ad's comes after it.
     const dock = () => {
       const video = node.querySelector("video");
-      if (away && video && !video.paused && !document.fullscreenElement) setPast(was => was ?? { height: node.offsetHeight, closed: false });
+      // The exact height: offsetHeight rounds, and half a pixel can bring the player back and send it off again, without end.
+      if (away && video && !video.paused && !document.fullscreenElement) setPast(was => was ?? { height: node.getBoundingClientRect().height, closed: false });
     };
     const observer = new IntersectionObserver(entries => {
       const entry = entries[entries.length - 1]!;
