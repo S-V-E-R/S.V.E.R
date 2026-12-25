@@ -23,7 +23,7 @@
    clear of its controls, each with its name and buttons under its picture. */
 .costream-pip{--tile:min(max(26%,168px),31%);position:relative}.costream-pip .pip-tile:last-child{--place:0}.costream-pip .pip-tile:nth-last-child(2){--place:1}.costream-pip .pip-tile:nth-last-child(3){--place:2}
 .costream-pip .pip-tile{position:absolute;top:12px;right:calc(12px + var(--place)*(var(--tile) + 8px));width:var(--tile);min-height:28px;z-index:2;border:1px solid var(--line);background:#000;box-shadow:0 4px 14px rgba(0,0,0,.5)}
-.costream-pip .pip-tile .live-player{aspect-ratio:16/9}.costream-pip>:first-child .live-player:not(.mini,.ad-on)>:is(.player-action,.player-status){top:calc(100% - 96px)}.costream-pip>:first-child .live-player:not(.mini):has(>.player-cc){margin-bottom:48px}.costream-pip>:first-child .live-player:not(.mini)>.player-cc{top:calc(100% + 4px);right:0}
+.costream-pip .pip-tile .live-player{aspect-ratio:16/9}.costream-pip>:first-child .live-player:not(.mini,.ad-on)>:is(.player-action,.player-status){top:calc(100% - 96px)}.costream-pip>:first-child .live-slot:has(>.live-player>.player-cc){margin-bottom:48px}.costream-pip>:first-child .live-player:not(.mini)>.player-cc{top:calc(100% + 4px);right:0}
 /* The row moves below a main stream with no picture (a mature warning, say) or an ad break, so nothing
    covers them (docs/ADS.md), and below the narrow player that small laptops get beside the menu and chat. */
 .costream-pip:not(:has(>:first-child .live-slot)) .pip-tile,.costream-pip:has(>:first-child :is(.ad-on,.player-action[role=alert])) .pip-tile{position:relative;top:0;right:0;display:inline-block;vertical-align:top;margin:0 8px 8px 0}
