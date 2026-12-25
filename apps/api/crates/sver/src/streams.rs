@@ -634,17 +634,19 @@ async fn apply(
             "Staff labeled this broadcast mature; the label stays on until it ends.",
         ));
     }
-    // One update, and below only broadcasts that change: a row updated twice makes Postgres recheck
-    // its owner, which going live and the media loop hold while they wait for these same rows.
+    // One update, and one below for broadcasts: a row updated twice makes Postgres recheck its
+    // owner, which going live and the media loop hold while they wait for these same rows.
     // `category_at` starts a fresh labeling window for game detection (streams/detect.rs).
     let revision: Option<i64> = sqlx::query_scalar("UPDATE stream_settings SET title=$2,category_id=$3,category_at=CASE WHEN category_id IS DISTINCT FROM $3 THEN now() ELSE category_at END,mature=coalesce($5,mature),language=coalesce($6,language),tags=coalesce($8,tags),edited_by=$7,paid_promotion=coalesce($9,paid_promotion),revision=revision+1,updated_at=clock_timestamp() WHERE owner_id=$1 AND revision=$4 RETURNING revision")
         .bind(owner).bind(title).bind(&category_id).bind(input.revision).bind(input.mature).bind(&input.language).bind(editor).bind(&tags).bind(input.paid_promotion).fetch_optional(&mut *tx).await?;
     let revision = revision
         .ok_or_else(|| conflict("This changed in another tab. Reload to see the latest."))?;
-    // A broadcast labeled at any point stays labeled (its VOD, clips and Beacons inherit it).
-    sqlx::query("UPDATE broadcasts b SET mature=b.mature OR s.mature,paid_promotion=b.paid_promotion OR s.paid_promotion FROM stream_settings s WHERE b.owner_id=$1 AND s.owner_id=$1 AND (s.mature AND NOT b.mature OR s.paid_promotion AND NOT b.paid_promotion) AND b.state<>'ENDED'")
-        .bind(owner).execute(&mut *tx).await?;
-    if previous.as_deref() != Some(category_id.as_str()) {
+    let recategorized = previous.as_deref() != Some(category_id.as_str());
+    // A broadcast labeled at any point stays labeled (its VOD, clips and Beacons inherit it). A new
+    // category clears a pending game suggestion.
+    sqlx::query("UPDATE broadcasts b SET mature=b.mature OR s.mature,paid_promotion=b.paid_promotion OR s.paid_promotion,detect_guess=CASE WHEN $2 THEN NULL ELSE b.detect_guess END,detect_streak=CASE WHEN $2 THEN 0 ELSE b.detect_streak END FROM stream_settings s WHERE b.owner_id=$1 AND s.owner_id=$1 AND (s.mature AND NOT b.mature OR s.paid_promotion AND NOT b.paid_promotion OR $2 AND b.detect_guess IS NOT NULL) AND b.state<>'ENDED'")
+        .bind(owner).bind(recategorized).execute(&mut *tx).await?;
+    if recategorized {
         let label: String = sqlx::query_scalar("SELECT name FROM stream_categories WHERE id=$1")
             .bind(&category_id)
             .fetch_one(&mut *tx)
@@ -658,7 +660,6 @@ async fn apply(
         )
         .await
         .map_err(|_| Error::internal())?;
-        detect::category_changed(&mut *tx, owner).await?;
     }
     // Paid promotion is what viewers see: a live broadcast keeps the label after the switch goes off.
     let info: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',s.title,'category',k.name,'language',s.language,'tags',s.tags,'mature',s.mature,'paid_promotion',s.paid_promotion OR EXISTS(SELECT 1 FROM broadcasts b WHERE b.owner_id=s.owner_id AND b.state<>'ENDED' AND b.paid_promotion)) FROM stream_settings s LEFT JOIN stream_categories k ON k.id=s.category_id WHERE s.owner_id=$1")
