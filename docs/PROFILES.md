@@ -128,13 +128,14 @@ Not done in this module: email or push notifications of any kind, live state, fa
 
 ### Claiming an inactive username
 - Added October 10, 2026 by Joe's decision (replaces the archived "username negotiation"; no escrow, decay or money).
-- A verified, unrestricted user who hasn't renamed in 60 days can ask for a name whose holder has had no session for 12 months, has an account at least that old, and is not staff, internal or deleted. Every refusal gives the same message, so accounts can't be probed. One open claim per name and per requester.
-- The holder is emailed and keeps the name by signing in within 30 days (the claim becomes KEPT). After 30 days it waits for staff at `/admin/usernames`.
+- A verified, unrestricted user who hasn't renamed in 60 days can ask for a name whose holder hasn't used their account for 12 months, has an account at least that old, and is not staff, internal or deleted. Every refusal gives the same message, so accounts can't be probed. One open claim per name and per requester.
+- "Used" is `users.last_seen_at`, set at sign-in and refreshed at most once a day by any signed-in request, so signing out or being away a month never counts as a year (December 21, 2026, migration 0220). There was no earlier record: every account started as seen on the day 0220 ran, and claims open then were closed with that reason, so no name can be claimed until 12 months after it.
+- The holder is emailed and keeps the name by signing in within 30 days (the claim becomes KEPT), even if they sign out again straight away. After 30 days it waits for staff at `/admin/usernames`.
 - Release re-checks inactivity and the requester's 60-day rename rule (409 if the requester renamed or claimed in the last 60 days), renames the holder to a generated `user…` name (`username_history` reason `released`), gives the requester the name (reason `claim`, counts toward the 60-day rule) and holds the requester's old name with a 30-day redirect. Release and reject are audited.
 
 ## Identity fields
 
-All profile text is NFC-normalized and trimmed. Control characters, bidi overrides and zero-width characters are rejected (ZWJ is allowed only inside emoji sequences). Text is plain and rendered escaped; nothing is interpreted as HTML or markdown unless a section below says so. A shared text filter (the existing abuse list plus slur list, **Proposed** home `apps/api/crates/sver/src/security.rs`) rejects with "Remove the blocked word and try again." without naming the word. Owner edits apply immediately; there is no pre-publication review.
+All profile text is NFC-normalized and trimmed. Control characters, bidi overrides and zero-width characters are rejected (ZWJ is allowed inside emoji sequences, and ZWJ and ZWNJ between letters of scripts that spell with them, such as Persian and Sinhala). Text is plain and rendered escaped; nothing is interpreted as HTML or markdown unless a section below says so. A shared text filter (the existing abuse list plus slur list, **Proposed** home `apps/api/crates/sver/src/security.rs`) rejects with "Remove the blocked word and try again." without naming the word; it compares text with lookalike widths folded and invisible characters dropped. Owner edits apply immediately; there is no pre-publication review.
 
 ### Display name
 - **Rules:**
@@ -238,7 +239,7 @@ All profile text is NFC-normalized and trimmed. Control characters, bidi overrid
 - **About:** custom blocks in the owner's order, sponsors, streaming setup.
 - **Fan Art:** only when enabled.
 - Followers and Following are list pages, not tabs.
-- Empty sections are hidden from visitors, except the Schedule tab, which always exists and shows an empty state ("No streams scheduled this week."). The owner sees each one with an add prompt.
+- Empty sections are hidden from visitors, the Schedule tab included until the channel has streamed or set a schedule (see "Persona pass"). The schedule page itself always loads, with an empty state ("No streams scheduled this week."). The owner sees each one with an add prompt.
 - Each tab is server-rendered with its own URL. Tab content is paginated, never loaded all at once.
 
 ## Follows
@@ -446,7 +447,7 @@ One short intro video per channel, so visitors get a feel for the streamer befor
 - **Contents:** avatar, display name, @username, the first 160 characters of the bio, follower count, "Joined {Month YYYY}", Follow button, "View channel", and a menu with Block and Report.
 - **Stubs:** faction badge (Module 4), live indicator (Module 3), moderator actions (Module 3). These are reserved slots with nothing rendered.
 - **Ineligible targets:** internal, deleted, held and restricted accounts show no card; their chips are plain text.
-- **Player card (October 11, 2026, Joe's feedback):** the card also opens from names in chat (it used to go straight to the channel) and from the conversation header in Messages (`PlayerCardButton` in `components/UserChip.tsx`). On desktop it's fixed to the screen next to the name, flipping above it near the bottom, so a scrolling list never clips it; scrolling elsewhere closes it. It shows the faction crest and rank title, the level, and a **Message** button when `viewer.can_message` is true (the same check as sending: `dms::refusal`). The channel page shows the same Message button.
+- **Player card (October 11, 2026, Joe's feedback):** the card also opens from names in chat (it used to go straight to the channel) and from the conversation header in Messages (`PlayerCardButton` in `components/UserChip.tsx`). On desktop it's fixed to the screen next to the name, flipping above it near the bottom, so a scrolling list never clips it; scrolling elsewhere closes it. It shows the faction crest and rank title, the level, and a **Message** button when `viewer.can_message` is true (the same check as sending: `dms::refusal`). The channel page shows the same Message button. Since December 11, 2026 it also shows the person's creator-tier badge (linking to `/help/creator-tiers`) and a Staff badge, the same marks chat shows beside their name (`creator_tier`, `staff` on `GET /api/users/{username}/card`). Opened from a channel's chat (`?channel={name}`), it also shows the person's role in that channel under "In @channel": Broadcaster (the channel's owner only, Joe, December 11, 2026), Moderator, Editor, and their subscription tier and months (`in_channel`). The card itself doesn't animate; only the Greycloak wolf mark's eyes blink, and every animation stops with reduced motion.
 
 ## Safety: blocking, reports, strikes, appeals and the admin review queue
 
@@ -607,7 +608,7 @@ One short intro video per channel, so visitors get a feel for the streamer befor
 - **Queue tabs:** Reports (`/admin/reports`) and Appeals (`/admin/appeals`). An admin user page, `/admin/users/{username}`, shows that user's standing, strikes, restrictions and moderation history, and lets staff issue a strike directly (optionally converting an open interim restriction) or set or lift an interim restriction.
 
 ## Visual direction
-- The game-client look from the homepage concept PDFs (see `AGENTS.md`): framed panels with code-drawn corner brackets, beveled buttons, Cinzel headings (self-hosted, no third-party font requests) and steel neutrals. **No glows, no gradients, no image frames.**
+- The game-client look from the homepage concept PDFs (see [DESIGN.md](DESIGN.md)): framed panels with code-drawn corner brackets, beveled buttons, Cinzel headings (self-hosted, no third-party font requests) and steel neutrals. **No glows, no gradient washes (only the tint, bevel and progress-bar gradients DESIGN.md defines), no image frames.**
 - **The channel area wears the owner's faction colors** (decided October 3, 2026), within the variant the owner picks (see "Persona pass"). Neutral steel when the owner has no faction. The rest of the site keeps the viewer's colors.
 - Theme tokens are CSS variables (`data-theme` on the channel wrapper), so profile components never hard-code faction colors.
 - Legacy elements are restyled, not copied. The War Council grid, wall cards, the song card and the sponsor and setup lists all use the frame style. The legacy `ProfileFrame` tier rings, animated borders and radial glows are ARCHIVE.
@@ -749,6 +750,7 @@ Public reads need no session. Mutations need a session and the exact Origin. Res
   - wall posts, replies and likes they authored elsewhere
   - fan art they submitted or received
   - blocks in both directions
+  - what the Discord bot keeps about their linked Discord account, except moderation records ([DISCORD_BOT.md](DISCORD_BOT.md) "Deleting a member's data"; Joe, December 23, 2026)
 - Strikes, appeals and interim restrictions on the account are deleted. Reports they filed keep the snapshot with `reporter_id` cleared, and their feedback rows go with it. Reports about them are closed as ACTIONED with the note "account erased". `moderation_actions` rows keep the action with `target_id` retained, because they are the audit record.
 - Username history is deleted, and the username is held 30 days without a redirect.
 - Held legacy accounts are never erased automatically (Login rule).
@@ -915,7 +917,7 @@ Run against real Postgres, plus a local S3-compatible test bucket or the filesys
 5. **Channel page**
    - Signed-out visitors see the page with counts and links.
    - The owner sees edit controls; other viewers see Follow, Block and Report.
-   - Empty sections are hidden from visitors; the Schedule tab always shows, with an empty state.
+   - Empty sections are hidden from visitors; the schedule page always loads, with an empty state.
    - No authenticated HTML reaches an anonymous follow-up request.
    - The metadata tags are present.
 6. **Follows**
@@ -1102,7 +1104,7 @@ The user approved items 1-19 as drafted, together with fixes 20-23.
 
 ## Parity additions: Joe's decisions, October 3, 2026 (2:34 PM ET)
 
-The parity audit (`docs/PROFILES_PARITY.md`) found 9 legacy features that Module 2 neither had nor deferred. Joe decided to build all 9 before closing Profiles. These are his decisions. Each one lists the rules, the edge cases and the acceptance tests. Migration `0009_profile_parity.sql` carries the schema for all of them.
+The October 2026 parity audit found 9 legacy features that Module 2 neither had nor deferred. Joe decided to build all 9 before closing Profiles. These are his decisions. Each one lists the rules, the edge cases and the acceptance tests. Migration `0009_profile_parity.sql` carries the schema for all of them.
 
 ### P1. Share / copy link on channels
 
@@ -1310,20 +1312,20 @@ Rules:
   - Intro card: a title (0–60, one line) and a body (0–500, up to 6 line breaks, plain text). Shown only when the body isn't empty; with no title, the heading is "About this page".
   - Page vibe: 0–24 characters, one line, shown as "Vibe: {text}" in the counts row. No default.
   - "Show the label and welcome line" toggle, default on.
-- Empty label or welcome means "use the default". All text is plain, word-filtered, with no links or markup.
-- The channel API returns `header: {label, welcome, intro_title, intro_body, vibe}` with the defaults resolved. `label` and `welcome` are null when the toggle is off.
+- All text is plain, word-filtered, with no links or markup.
+- The channel API returns `header: {label, welcome, intro_title, intro_body, vibe}`. `label` and `welcome` are null when empty or when the toggle is off.
 - Design: the label is a bordered small-caps pill (no fill, gradient or glow), the welcome line is muted text under the handle, and the intro card is a standard panel at the top of Home.
-- **Safety:** reportable as the channel field `header`. The staff field reset `header` restores the defaults and turns the toggle on.
+- **Safety:** reportable as the channel field `header`. The staff field reset `header` clears all five fields and turns the toggle on.
 
 Edge cases:
-- Imported and new channels show the defaults.
+- New channels show no label or welcome line.
 - Whitespace-only input counts as empty.
 - A stale save gets 409 like the other sections.
 
 Acceptance:
-- Defaults render for a new channel; edits persist and render.
-- Clearing restores the defaults; toggle off hides the label and welcome line; the intro is hidden when its body is empty.
-- Limits and the filter are enforced; the reset field restores the defaults.
+- A new channel shows none of it; edits persist and render.
+- Clearing a field hides it; toggle off hides the label and welcome line; the intro is hidden when its body is empty.
+- Limits and the filter are enforced; the staff reset clears the fields.
 
 ## Setup parts picker: Joe's decision, October 3, 2026 (4:52 PM ET)
 Spec addition. Users build their streaming setup by picking parts instead of typing everything.

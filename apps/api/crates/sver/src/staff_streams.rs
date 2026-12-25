@@ -107,7 +107,7 @@ async fn lock_mature(
 }
 /// POST /api/admin/streams/{id}/paid-promotion: labels a broadcast paid promotion after a report
 /// shows undisclosed promotion (docs/CHANNEL_ADDITIONS.md "Paid promotion"). Any state, so an
-/// ended broadcast's recording, clips and Beacons get it too (migration 0187). Audited.
+/// ended broadcast's recording, clips and Beacons get it too (migration 0233). Audited.
 async fn label_paid_promotion(
     State(app): State<App>,
     jar: CookieJar,

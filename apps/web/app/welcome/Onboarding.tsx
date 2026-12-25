@@ -11,9 +11,12 @@ import { useChoreography } from "../../lib/choreography";
 import { send, useLoad } from "../../lib/client-api";
 import { FACTIONS, crestSrc, factionOf, type FactionSlug } from "../../lib/factions";
 import type { Chip, Sizes } from "../../lib/types";
+import { switchLine, type Switching } from "../../lib/war";
 
 type Step = "side" | "joined" | "profile" | "follow" | "ready";
-type Standing = { faction: FactionSlug | null; can_choose: boolean; free_switch_until: string | null };
+type Standing = Switching & { faction: FactionSlug | null; can_choose: boolean };
+/** "January 4 at 10:13 PM", in the reader's own time. */
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
 type Profile = { display_name: string; bio: string; avatar: Sizes; revisions: { profile: number }; logo_style: LogoStyle };
 
 /**
@@ -66,7 +69,7 @@ function ChooseSide({ current, pick, onJoined, onKeep }: { current: FactionSlug 
       <h1 id="side-title">Choose your side</h1>
       <p>Every kind of creator belongs here. Your faction isn&apos;t about what you stream; it&apos;s about how you show up. Pick the people whose beliefs feel like yours.</p>
     </header>
-    {locked && current && <p className="notice">You&apos;re in {factionOf(current)?.name}. Your free switch has been used or has ended; you can switch between seasons.</p>}
+    {standing && current && <p className="notice">You&apos;re in {factionOf(current)?.name}. {locked && "Your free switch has been used or has ended. "}{switchLine(standing, when)}</p>}
     {error && <p className="notice error" role="alert">{error}</p>}
     <div className="faction-picks" role="radiogroup" aria-label="Faction">
       {FACTIONS.map(f => <button key={f.slug} type="button" role="radio" aria-checked={choice === f.slug} className={`faction-pick ${f.slug}`} disabled={locked && f.slug !== current} onClick={() => setChoice(f.slug)}>
@@ -115,12 +118,12 @@ const ceremony = (root: HTMLElement, { stagger }: typeof import("motion")): Anim
 
 function Joined({ slug, play, onPlayed, onNext }: { slug: FactionSlug; play: boolean; onPlayed: () => void; onNext: () => void }) {
   const f = factionOf(slug)!;
-  const [until, setUntil] = useState<string | null>(null);
+  const [standing, setStanding] = useState<Standing | null>(null);
   const [playing, setPlaying] = useState(play);
   const root = useRef<HTMLElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const skip = useChoreography(root, playing ? ceremony : null, () => setPlaying(false));
-  useEffect(() => { send<Standing>("GET", "/api/me/faction").then(r => r.ok && setUntil(r.data.free_switch_until)); }, []);
+  useEffect(() => { send<Standing>("GET", "/api/me/faction").then(r => r.ok && setStanding(r.data)); }, []);
   useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
   useEffect(() => { if (play) onPlayed(); }, [play, onPlayed]);
   return <section ref={root} className={playing ? "onboarding-step joined frame ceremony" : "onboarding-step joined frame"} aria-labelledby="joined-title">
@@ -138,7 +141,7 @@ function Joined({ slug, play, onPlayed, onNext }: { slug: FactionSlug; play: boo
       <div data-play><strong>Your colors</strong><span>The whole site now wears {f.name}&apos;s colors.</span></div>
       <div data-play><strong>Your crest</strong><span>Shown on your channel, your player card and next to your name.</span></div>
       <div data-play><strong>Your side</strong><span><Link href={`/factions/${slug}`}>The {f.name} hub</Link> and <Link href="/war-map">the war map</Link> show where your side stands this season.</span></div>
-      <div data-play><strong>Your switch</strong><span>{until ? `One free switch until ${new Date(until).toLocaleDateString(undefined, { month: "long", day: "numeric" })}, then only between seasons.` : "Switching opens between seasons."}</span></div>
+      <div data-play><strong>Your switch</strong><span>{standing ? switchLine(standing, when) : "Switching opens between seasons."}</span></div>
     </div>
     <p className="joined-cry" data-play>{f.battleCry}</p>
     <button type="button" className="primary" onClick={onNext} data-play>Continue</button>
@@ -156,12 +159,21 @@ const RELICS: Record<FactionSlug, string[]> = {
   // The Crown's outline.
   glint: ["M22 88L22 40L42 62L60 30L78 62L98 40L98 88Z", "M22 98L98 98"],
 };
+/** Each step moves focus to its heading, so keyboard and screen reader users start at the new step
+ *  instead of on the button that was just removed. */
+function useFocusOnMount() {
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus({ preventScroll: true }); }, []);
+  return heading;
+}
+
 /** The faction's relic, a thin line behind the crest. Drawn in during the ceremony, then 20% opacity. */
 function Relic({ slug }: { slug: FactionSlug }) {
   return <svg className="relic" viewBox="0 0 120 120" aria-hidden="true" data-play>{RELICS[slug].map(d => <path key={d} d={d} pathLength={1} />)}</svg>;
 }
 
 function ProfileStep({ username, onNext, onBack }: { username: string; onNext: () => void; onBack: () => void }) {
+  const heading = useFocusOnMount();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [error, setError] = useState<{ message: string; field?: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -193,7 +205,7 @@ function ProfileStep({ username, onNext, onBack }: { username: string; onNext: (
   }
 
   return <section className="onboarding-step frame" aria-labelledby="profile-title">
-    <h1 id="profile-title" className="auth-title">Set up your profile</h1>
+    <h1 id="profile-title" className="auth-title" ref={heading} tabIndex={-1}>Set up your profile</h1>
     <p className="intro">How should people know you? You can change all of this later in Settings.</p>
     {error && <p className="notice error" role="alert">{error.message}</p>}
     {!profile ? <p className="loading">Loading your profile…</p> : <form onSubmit={save}>
@@ -217,6 +229,7 @@ function ProfileStep({ username, onNext, onBack }: { username: string; onNext: (
 }
 
 function FollowStep({ onNext, onBack }: { onNext: (count: number) => void; onBack: () => void }) {
+  const heading = useFocusOnMount();
   const [items, setItems] = useState<Chip[] | null>(null);
   const [following, setFollowing] = useState<Set<string>>(new Set());
   const [error, setError] = useState("");
@@ -232,7 +245,7 @@ function FollowStep({ onNext, onBack }: { onNext: (count: number) => void; onBac
 
   return <section className="onboarding-step wide" aria-labelledby="follow-title">
     <header className="onboarding-head">
-      <h1 id="follow-title">Follow some creators</h1>
+      <h1 id="follow-title" ref={heading} tabIndex={-1}>Follow some creators</h1>
       <p>You&apos;ll get an alert when they go live. Live channels and your own side come first.</p>
     </header>
     {error && <p className="notice error" role="alert">{error}</p>}
@@ -261,6 +274,7 @@ function FollowStep({ onNext, onBack }: { onNext: (count: number) => void; onBac
 }
 
 function Ready({ slug, followed, username }: { slug: FactionSlug | null; followed: number; username: string }) {
+  const heading = useFocusOnMount();
   const f = factionOf(slug);
   const [verified, setVerified] = useState<boolean | null>(null);
   const [resent, setResent] = useState(false);
@@ -271,7 +285,7 @@ function Ready({ slug, followed, username }: { slug: FactionSlug | null; followe
   }
   return <section className="onboarding-step ready frame" aria-labelledby="ready-title">
     {f && <Image src={crestSrc(f.slug)} width={88} height={88} alt="" unoptimized />}
-    <h1 id="ready-title" className="auth-title">You&apos;re in!</h1>
+    <h1 id="ready-title" className="auth-title" ref={heading} tabIndex={-1}>You&apos;re in!</h1>
     <ul className="ready-chips">
       {f && <li>{f.name} · {f.title}</li>}
       <li>{followed} {followed === 1 ? "channel" : "channels"} followed</li>

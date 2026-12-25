@@ -88,7 +88,7 @@ export async function ChannelFrame({ data, path, children }: { data: Channel; pa
       : <>
         <section className="channel-stream" aria-label="Stream"><LivePlayer username={c.username} signedIn={!!data.viewer.signed_in} /></section>
         <Crowd username={c.username} signedIn={!!data.viewer.signed_in} />
-        {c.board && <Board username={c.username} />}
+        <Board username={c.username} published={!!c.board} />
       </>)}
     {c.song_notice && owner && <p className="panel notice">Spotify links aren&apos;t supported. <Link href="/settings/profile#sound">Add a YouTube or SoundCloud track</Link>.</p>}
     <ChannelTabs username={c.username} live={c.live} tabs={data.tabs} />

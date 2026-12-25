@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
+process.chdir(path.join(__dirname, "..")); // Paths below are from the repo root, wherever this is run from.
 const webRequire = createRequire(path.resolve("apps/web/package.json"));
-const { JSDOM } = require(process.argv[2] || "jsdom");
+const { JSDOM } = process.argv[2] ? require(process.argv[2]) : webRequire("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/Streamer/live" });
 for (const name of ["window", "document", "HTMLElement", "Event", "location"]) global[name] = dom.window[name];
 HTMLElement.prototype.scrollIntoView = function () {};
@@ -18,7 +19,14 @@ const ts = webRequire("typescript");
 function compile(file, deps = {}) {
   const source = ts.transpileModule(fs.readFileSync(file, "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
   const module = { exports: {} };
-  vm.runInThisContext(`(function(require,module,exports){${source}\n})`, { filename: file })(name => deps[name] || webRequire(name), module, module.exports);
+  // Stubs first; any other relative import loads the real module (so new child components don't break this).
+  vm.runInThisContext(`(function(require,module,exports){${source}\n})`, { filename: file })(name => {
+    if (deps[name]) return deps[name];
+    if (name.endsWith(".css")) return {};
+    if (!name.startsWith(".")) return webRequire(name);
+    const base = path.resolve(path.dirname(file), name);
+    return compile([".tsx", ".ts"].map(ext => base + ext).find(fs.existsSync), deps);
+  }, module, module.exports);
   return module.exports;
 }
 const sockets = [], calls = [];
@@ -32,6 +40,9 @@ class Socket {
   emit(value) { this.onmessage({ data: JSON.stringify(value) }); }
 }
 global.WebSocket = Socket;
+// jsdom lays nothing out: the test says when the list's height changed.
+let resized;
+global.ResizeObserver = class { constructor(fn) { resized = fn; } observe() {} disconnect() {} };
 window.prompt = () => "Synthetic reason";
 const message = (id, body, extra = {}) => ({ id, seq: Number(id), author: { username: "Writer", display_name: "Writer" }, body, created_at: "2026-10-04T12:00:00Z", role: null, mentions: [], reply: null, ...extra });
 const first = message("1", "<img src=x onerror=alert(1)> @Viewer @Unknown hi@Viewer @@Viewer", { role: "owner", mentions: ["Viewer"] });
@@ -43,7 +54,9 @@ global.fetch = async (url, options = {}) => {
   calls.push({ url, method: options.method, body });
   let data;
   if (url.endsWith("/moderation")) data = { role: "owner" };
-  else if (url.endsWith("/outside-emotes")) data = { emotes: [] };
+  else if (url.endsWith("/outside-emotes") || url.startsWith("/api/emotes/signatures")) data = { emotes: [] };
+  else if (url === "/api/me/linked-chat/status") data = { accounts: [] };
+  else if (url.endsWith("/commands")) data = { commands: [], bot: "" };
   else if (url.endsWith("/pin")) data = { pinned: body.message_id ? message(body.message_id, "new pin") : null };
   else if (options.method === "POST") data = { message: message(body.id, body.body) };
   else data = snapshot;
@@ -77,6 +90,16 @@ async function draft(value) {
 (async () => {
   try {
     await act(async () => root.render(React.createElement(Chat, { username: "Streamer", account: "Viewer" })));
+    const list = document.querySelector(".chat-messages");
+    Object.defineProperties(list, { scrollHeight: { value: 900 }, clientHeight: { value: 200 } });
+    list.scrollTop = 0; resized();
+    assert.equal(list.scrollTop, 900, "A list that changes height stays at the newest message");
+    list.scrollTop = 100;
+    await act(async () => list.dispatchEvent(new window.Event("scroll", { bubbles: true })));
+    resized();
+    assert.equal(list.scrollTop, 100, "unless the reader scrolled up");
+    list.scrollTop = 900;
+    await act(async () => list.dispatchEvent(new window.Event("scroll", { bubbles: true })));
     const socket = sockets.at(-1);
     await act(async () => { socket.onopen(); socket.emit({ type: "snapshot", ...snapshot }); });
     assert.equal(document.querySelector("img"), null, "Message and quote markup stays text");
@@ -90,7 +113,10 @@ async function draft(value) {
     await act(async () => document.querySelector("form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     assert.equal(socket.sent.at(-1).reply_to, "1");
     assert.equal(socket.sent.at(-1).body, "answer");
-    assert.equal(document.querySelector(".chat-reply-draft"), null);
+    // The draft and reply clear only once the server acks the send.
+    const sent = socket.sent.at(-1);
+    await act(async () => socket.emit({ type: "ack", id: sent.id, message: message(sent.id, sent.body, { seq: 4 }) }));
+    assert.ok(!document.querySelector(".chat-reply-draft"), "reply draft clears on ack");
     await act(async () => socket.emit({ type: "delete", id: "1" }));
     assert.equal(document.querySelectorAll(".chat-quote").length, 2);
     for (const quote of document.querySelectorAll(".chat-quote")) assert.equal(quote.textContent, "Message deleted");
@@ -99,7 +125,7 @@ async function draft(value) {
     assert.equal(document.querySelector('[aria-label="Pinned message"]'), null);
     await click(button("Pin"));
     assert.equal(calls.at(-1).body.message_id, "3");
-    assert.equal(calls.at(-1).body.reason, "Synthetic reason");
+    assert.equal(calls.at(-1).body.reason, "", "pins need no reason");
     await click(button("Unpin"));
     assert.equal(calls.at(-1).body.message_id, null);
     await draft("New pinned text");
@@ -113,7 +139,7 @@ async function draft(value) {
     await act(async () => socket.emit({ type: "snapshot", ...snapshot }));
     assert.match(document.querySelector('[aria-label="Pinned message"]').textContent, /@Viewer/);
     await act(async () => root.render(React.createElement(Chat, { key: "guest", username: "Streamer", account: null })));
-    await act(async () => sockets.at(-1).onclose());
+    await act(async () => sockets.at(-1).onclose({ code: 1006 }));
     assert.ok(document.querySelector('[aria-label="Pinned message"]'));
     assert.equal(button("Unpin"), undefined);
     assert.equal(document.querySelector("textarea"), null);
@@ -135,7 +161,7 @@ async function draft(value) {
     await act(async () => live.emit({ type: "snapshot", messages: snapshot.messages, pinned: null, emotes: [] }));
     assert.equal(document.querySelectorAll("img").length, 0, "A different channel catalog cannot reuse old emotes");
     // GIFs: a still frame until tapped (never autoplay), the GIF button only when the snapshot allows it.
-    assert.equal(document.querySelector('[aria-expanded]'), null, "No GIF button without access");
+    assert.equal(button("GIF"), undefined, "No GIF button without access");
     const gif = { slug: "s", still: "https://static.klipy.com/still.jpg", play: "https://static.klipy.com/play.webp", width: 220, height: 124 };
     window.matchMedia = () => ({ matches: true });
     await act(async () => live.emit({ type: "snapshot", messages: [message("5", "GIF: Victory", { gif })], pinned: null, emotes: [], gifs: { key: "k", who: "everyone" } }));
@@ -147,7 +173,41 @@ async function draft(value) {
     assert.equal(document.querySelector(".chat-gif img").getAttribute("src"), gif.play, "A tap plays it");
     assert.equal(document.querySelector(".chat-gif").getAttribute("aria-label"), "Victory, playing");
     assert.ok([...document.querySelectorAll("button")].some(b => b.textContent === "GIF"), "GIF button with access");
-    console.log("Chat UI passed: mentions/replies/pins/badges, emote exact tokens/case/escaping, insertion, catalog removal, reconnect, HTTP fallback and GIF stills.");
+    // A new stream clears the chat, even for a reader who had scrolled up; an ordinary reload keeps their lines.
+    const old = [message("11", "old one"), message("12", "old two")];
+    const lines = () => [...document.querySelectorAll(".chat-body")].map(n => n.textContent);
+    for (const [how, clear] of [
+      ["as it starts", async ws => ws.emit({ type: "snapshot", starts_after: 20, messages: [], pinned: null })],
+      ["after a dropped connection", async ws => {
+        // Run the page's delayed reconnect now; the new socket opens with the server's snapshot.
+        const wait = global.setTimeout;
+        let reconnect;
+        global.setTimeout = fn => { reconnect = fn; };
+        try { ws.onclose({ code: 1006 }); } finally { global.setTimeout = wait; }
+        reconnect();
+        assert.notEqual(sockets.at(-1), ws);
+        sockets.at(-1).onopen();
+        sockets.at(-1).emit({ type: "snapshot", ...snapshot });
+      }],
+    ]) {
+      snapshot = { starts_after: 10, messages: old, pinned: null };
+      await act(async () => root.render(React.createElement(Chat, { key: how, username: "Streamer", account: null })));
+      const ws = sockets.at(-1);
+      await act(async () => { ws.onopen(); ws.emit({ type: "snapshot", ...snapshot }); });
+      const box = document.querySelector(".chat-messages");
+      Object.defineProperties(box, { scrollHeight: { value: 900 }, clientHeight: { value: 200 } });
+      box.scrollTop = 100;
+      await act(async () => box.dispatchEvent(new window.Event("scroll", { bubbles: true })));
+      await act(async () => ws.emit({ type: "message", message: message("13", "newest") }));
+      assert.ok(button("New messages below"), "Scrolled up, a button says there are newer messages");
+      await act(async () => ws.emit({ type: "snapshot", starts_after: 10, messages: [message("13", "newest")], pinned: null }));
+      assert.deepEqual(lines(), ["old one", "old two", "newest"], "The same stream reloaded keeps a scrolled-up reader's lines");
+      snapshot = { starts_after: 20, messages: [], pinned: null };
+      await act(async () => clear(ws));
+      assert.deepEqual(lines(), [], `A new stream clears the chat ${how}`);
+      assert.equal(button("New messages below"), undefined);
+    }
+    console.log("Chat UI passed: mentions/replies/pins/badges, emote exact tokens/case/escaping, insertion, catalog removal, reconnect, HTTP fallback, GIF stills and a fresh chat each stream.");
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

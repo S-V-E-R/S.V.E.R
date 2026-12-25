@@ -250,11 +250,46 @@ async fn desktop_clip_uploads_check_remux_and_publish() {
             .any(|c| c["video"]["id"] == id),
         "{latest}"
     );
+    let original = private.join(format!("{id}/upload"));
+    assert!(!original.exists(), "the original is removed");
+    // The signed link lasts an hour: a file put back with it goes once the link has expired.
+    std::fs::write(&original, b"put back").unwrap();
     sver::videos::worker::maintain(&e.app).await.unwrap();
-    assert!(
-        !private.join(format!("{id}/upload")).exists(),
-        "the original is removed"
-    );
+    assert!(original.exists());
+    e.sql("UPDATE video_objects SET delete_after=delete_after-interval '65 minutes' WHERE key LIKE '%/upload'")
+        .await;
+    sver::videos::worker::maintain(&e.app).await.unwrap();
+    assert!(!original.exists());
+
+    // A recording whose live segment took too long to read is compared in full once it's ready.
+    use sver::media::frames;
+    let source = format!("video:{id}");
+    let mut one = e.app.db.acquire().await.unwrap();
+    frames::skipped(&mut one, &source, 0).await.unwrap();
+    assert!(!frames::indexed(&mut one, &source).await.unwrap());
+    sver::videos::worker::maintain(&e.app).await.unwrap();
+    work(&e.app).await;
+    assert!(frames::indexed(&mut one, &source).await.unwrap());
+    // One that can't be compared at all is hidden until staff have watched it.
+    let shown = async || {
+        let latest = e.call("GET", "/api/clips/latest", Value::Null).await;
+        latest.to_string().contains(&id)
+    };
+    assert!(shown().await);
+    frames::report(&mut one, &source, "Synthetic: unreadable frames")
+        .await
+        .unwrap();
+    assert!(!shown().await);
+    let report: String = sqlx::query_scalar("SELECT reference FROM video_holds WHERE video_id=$1")
+        .bind(&id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    sver::videos::review::release(&mut one, "REPORT", &[report])
+        .await
+        .unwrap();
+    assert!(shown().await);
+    drop(one);
 
     // A file that isn't H.264, or isn't a video, fails the clip with a reason; it never shows.
     let refused = upload(&e, "Old codec", &mpeg4).await;

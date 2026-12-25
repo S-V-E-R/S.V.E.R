@@ -1,6 +1,9 @@
 use super::*;
 use crate::media::frames;
-use std::{process::Stdio, time::Duration};
+use std::{
+    process::Stdio,
+    time::{Duration, Instant},
+};
 use tokio::{io::AsyncWriteExt, process::Command};
 
 #[derive(sqlx::FromRow)]
@@ -29,6 +32,8 @@ async fn object(app: &App, key: &str) -> Res<Vec<u8>> {
         .await?
         .ok_or_else(|| Fail::unavailable("Recording storage is catching up."))
 }
+/// Tries before giving up on a file FFmpeg keeps running out of time on.
+const SLOW_ATTEMPTS: i32 = 3;
 /// Deterministic destination keys and a fenced database publish make retries idempotent.
 pub async fn run_one(app: &App, segments: bool) -> Res<bool> {
     let token = profiles::new_id();
@@ -82,7 +87,7 @@ async fn process(app: &App, job: &Job) -> Res<bool> {
             let key = job.object_key.as_deref().ok_or_else(Fail::internal)?;
             let bytes = job.payload.as_ref().ok_or_else(Fail::internal)?;
             put(app, key, bytes.clone(), "video/mp2t").await?;
-            let sampled = live_frames(app, key, bytes).await?;
+            let sampled = live_frames(app, &job.video_id, key, bytes).await?;
             let mut tx = app.db.begin().await?;
             fence(&mut tx, job).await?;
             sqlx::query("UPDATE video_objects SET ready=true WHERE key=$1")
@@ -113,10 +118,34 @@ async fn process(app: &App, job: &Job) -> Res<bool> {
             if video.status != "READY" {
                 return Ok(true);
             }
-            let hashes = frames(app, &video).await?;
+            let source = format!("video:{}", video.id);
+            let from = job.input["from"].as_i64().unwrap_or(0);
+            let turn = Duration::from_secs(app.config.videos.tuning.frame_turn_seconds);
+            let mut hashes = vec![];
+            let read = frames(app, &video, from, turn, &mut hashes).await;
+            let unread =
+                job.attempts >= SLOW_ATTEMPTS && read.as_ref().is_err_and(frames::too_slow);
+            let next = if unread { None } else { read? };
             let mut tx = app.db.begin().await?;
             fence(&mut tx, job).await?;
             compare(app, &mut tx, &video.id, &hashes).await?;
+            if let Some(next) = next {
+                // The rest of a long recording is read after the jobs already waiting.
+                frames::skipped(&mut tx, &source, next).await?;
+                sqlx::query("UPDATE video_jobs SET input=input || $2 WHERE id=$1")
+                    .bind(&job.id)
+                    .bind(json!({"from":next}))
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                return Ok(false);
+            }
+            frames::finished(&mut tx, &source).await?;
+            if unread {
+                // It can't be compared with removed media, so staff look at it instead.
+                let note = "Its frames take too long to read, so it couldn't be compared with media removed under Take It Down. Watch it before deciding.";
+                frames::report(&mut tx, &source, note).await?;
+            }
             tx.commit().await?;
             Ok(true)
         }
@@ -126,7 +155,12 @@ async fn process(app: &App, job: &Job) -> Res<bool> {
 /// Take It Down frame matching (docs/TAKE_IT_DOWN.md): a live recording is compared every
 /// `frame_every_ms`, using the keyframe of the first segment due. A segment without a keyframe
 /// passes the turn to the next one. A decode problem never holds up the recording itself.
-async fn live_frames(app: &App, key: &str, bytes: &[u8]) -> Res<Option<(i64, Vec<i64>)>> {
+async fn live_frames(
+    app: &App,
+    video: &str,
+    key: &str,
+    bytes: &[u8],
+) -> Res<Option<(i64, Vec<i64>)>> {
     let segment: Option<(i64, Option<i64>)> = sqlx::query_as("SELECT s.start_ms,f.decoded_ms FROM video_segments s LEFT JOIN frame_sources f ON f.source='video:'||s.video_id WHERE s.object_key=$1")
         .bind(key)
         .fetch_optional(&app.db)
@@ -136,8 +170,12 @@ async fn live_frames(app: &App, key: &str, bytes: &[u8]) -> Res<Option<(i64, Vec
         Some((start, last)) if frames::due(start, last, every) => {
             match frames::segment_hashes(bytes).await {
                 Ok(hashes) => Ok(hashes.map(|hashes| (start, hashes))),
-                Err(_) => {
+                Err(error) => {
                     eprintln!("frames_event=live outcome=unavailable");
+                    if frames::too_slow(&error) {
+                        let mut db = app.db.acquire().await?;
+                        frames::skipped(&mut db, &format!("video:{video}"), start).await?;
+                    }
                     Ok(None)
                 }
             }
@@ -146,36 +184,50 @@ async fn live_frames(app: &App, key: &str, bytes: &[u8]) -> Res<Option<(i64, Vec
     }
 }
 /// Frames of a stored video: a clip's MP4, or a recording's segments sampled as live. Objects
-/// already deleted are skipped rather than waited for.
-async fn frames(app: &App, video: &Video) -> Res<Vec<i64>> {
+/// already deleted are skipped rather than waited for. A recording is read from `from` on, and
+/// returns where to go on from when `limit` runs out first (always at least one segment further).
+/// On an error, `hashes` keeps what was read.
+async fn frames(
+    app: &App,
+    video: &Video,
+    from: i64,
+    limit: Duration,
+    hashes: &mut Vec<i64>,
+) -> Res<Option<i64>> {
     let get = |key: String| async move { app.config.videos.storage.get(&app.http, &key).await };
     if video.kind == "CLIP" {
-        return match video.mp4_key.clone() {
-            Some(key) => match get(key).await? {
-                Some(bytes) => frames::video_hashes(&bytes, "mp4").await,
-                None => Ok(vec![]),
-            },
-            None => Ok(vec![]),
-        };
+        if let Some(key) = video.mp4_key.clone()
+            && let Some(bytes) = get(key).await?
+        {
+            hashes.extend(frames::video_hashes(&bytes, "mp4").await?);
+        }
+        return Ok(None);
     }
     let every = app.config.videos.tuning.frame_every_ms;
     let segments: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT object_key,start_ms FROM video_segments WHERE video_id=$1 ORDER BY start_ms",
+        "SELECT object_key,start_ms FROM video_segments WHERE video_id=$1 AND start_ms>=$2 ORDER BY start_ms",
     )
     .bind(&video.id)
+    .bind(from)
     .fetch_all(&app.db)
     .await?;
-    let (mut hashes, mut last) = (vec![], None);
+    let started = Instant::now();
+    let mut last = None;
     for (key, start) in segments {
-        if frames::due(start, last, every)
-            && let Some(bytes) = get(key).await?
+        if !frames::due(start, last, every) {
+            continue;
+        }
+        if start > from && started.elapsed() >= limit {
+            return Ok(Some(start));
+        }
+        if let Some(bytes) = get(key).await?
             && let Some(found) = frames::segment_hashes(&bytes).await?
         {
             hashes.extend(found);
             last = Some(start);
         }
     }
-    Ok(hashes)
+    Ok(None)
 }
 /// Stores the frames; a match with removed media files a report and holds the video.
 async fn compare(app: &App, db: &mut PgConnection, video: &str, hashes: &[i64]) -> Res<()> {
@@ -410,6 +462,10 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
         Duration::from_secs(60),
         Command::new("ffprobe")
             .args([
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                "mov",
                 "-v",
                 "error",
                 "-print_format",
@@ -442,7 +498,9 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
     let Ok(remux) = tokio::time::timeout(
         Duration::from_secs(300),
         Command::new("ffmpeg")
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+            .args(["-protocol_whitelist", "file"])
+            .args(["-format_whitelist", "mov", "-i"])
             .arg(&input)
             .args([
                 "-map",
@@ -490,6 +548,19 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
         )
         .await;
     }
+    // A clip that can't be compared with removed media in time (the FRAMES job) is never published.
+    match frames::file_hashes(&output).await {
+        Err(error) if frames::too_slow(&error) => {
+            return refuse(
+                app,
+                job,
+                source,
+                "That clip couldn't be processed. Export it again.",
+            )
+            .await;
+        }
+        read => read?,
+    };
     let key = format!("{}/{}.mp4", job.video_id, job.lease_token);
     sqlx::query("INSERT INTO video_objects(key,video_id,content_type,delete_after) VALUES($1,$2,'video/mp4',now()+interval '1 day') ON CONFLICT DO NOTHING").bind(&key).bind(&job.video_id).execute(&app.db).await?;
     let upload = storage.begin_mp4(&app.http, &key).await?;
@@ -523,9 +594,16 @@ async fn upload(app: &App, job: &Job) -> Res<()> {
     tx.commit().await?;
     finish_cut(app, job, Some(&key)).await?;
     // The original is no longer needed once the clip is published.
-    sqlx::query("UPDATE video_objects SET delete_after=now() WHERE key=$1")
+    spent(&mut *app.db.acquire().await?, source).await?;
+    let _ = storage.delete(&app.http, source).await;
+    Ok(())
+}
+/// Queues a finished upload for deletion once its signed link has expired: until then the link can
+/// put the file back.
+async fn spent(db: &mut PgConnection, source: &str) -> Res<()> {
+    sqlx::query("UPDATE video_objects SET delete_after=now()+interval '65 minutes' WHERE key=$1")
         .bind(source)
-        .execute(&app.db)
+        .execute(db)
         .await?;
     Ok(())
 }
@@ -537,11 +615,9 @@ async fn refuse(app: &App, job: &Job, source: &str, reason: &str) -> Res<()> {
         .bind(reason)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE video_objects SET delete_after=now() WHERE key=$1")
-        .bind(source)
-        .execute(&mut *tx)
-        .await?;
+    spent(&mut tx, source).await?;
     tx.commit().await?;
+    let _ = app.config.videos.storage.delete(&app.http, source).await;
     eprintln!("video_event=upload outcome=refused");
     Ok(())
 }
@@ -619,7 +695,16 @@ async fn thumbnail(app: &App, job: &Job) -> Res<()> {
         let _ = stdin.write_all(&bytes).await;
         drop(stdin);
     };
-    let (_, output) = tokio::join!(feed, child.wait_with_output());
+    let work = async { tokio::join!(feed, child.wait_with_output()).1 };
+    let Ok(output) = tokio::time::timeout(Duration::from_secs(60), work).await else {
+        if job.attempts < SLOW_ATTEMPTS {
+            return Err(Fail::unavailable("Thumbnail will retry."));
+        }
+        // It stays without a thumbnail, and lets go of the segments it was cut from.
+        eprintln!("video_event=thumbnail outcome=gave_up");
+        release_sources(&mut *app.db.acquire().await?, &video.id).await?;
+        return Ok(());
+    };
     let output = output.map_err(|_| Fail::internal())?;
     if !output.status.success() || output.stdout.is_empty() || output.stdout.len() > 1024 * 1024 {
         if format == "mp4" && job.attempts >= MP4_THUMBNAIL_ATTEMPTS {
@@ -645,8 +730,16 @@ async fn thumbnail(app: &App, job: &Job) -> Res<()> {
         .bind(key)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM video_copy_sources WHERE video_id=$1 AND EXISTS(SELECT 1 FROM videos WHERE id=$1 AND status='READY')").bind(&video.id).execute(&mut *tx).await?;
+    release_sources(&mut tx, &video.id).await?;
     tx.commit().await?;
+    Ok(())
+}
+/// A finished cut no longer pins the segments it was copied from.
+async fn release_sources(db: &mut PgConnection, video: &str) -> Res<()> {
+    sqlx::query("DELETE FROM video_copy_sources WHERE video_id=$1 AND EXISTS(SELECT 1 FROM videos WHERE id=$1 AND status='READY')")
+        .bind(video)
+        .execute(db)
+        .await?;
     Ok(())
 }
 async fn remove(app: &App, job: &Job) -> Res<bool> {
@@ -658,13 +751,28 @@ async fn remove(app: &App, job: &Job) -> Res<bool> {
             None
         } else {
             let video = load(&mut *app.db.acquire().await?, &job.video_id).await?;
-            Some(frames(app, &video).await?)
+            let limit = Duration::from_secs(10 * app.config.videos.tuning.frame_turn_seconds);
+            let mut hashes = vec![];
+            // A slow or very long recording never holds up a legal removal: it goes on with the
+            // frames read so far, and the request tells staff to look for its other copies.
+            let unread = match frames(app, &video, 0, limit, &mut hashes).await {
+                Ok(until) => until.map(Some),
+                Err(error) if frames::too_slow(&error) => Some(None),
+                Err(error) => return Err(error),
+            };
+            Some((hashes, unread))
         };
         // One transaction: a crash never leaves the source indexed without its frames.
         let mut tx = app.db.begin().await?;
-        if let Some(hashes) = hashes {
+        if let Some((hashes, unread)) = hashes {
+            if let Some(until) = unread {
+                eprintln!("video_event=delete frames=partial");
+                crate::take_down::frames_unread(app, &mut tx, &job.video_id, until).await?;
+            }
             let distance = app.config.videos.tuning.frame_distance;
             frames::record(&mut tx, &source, &hashes, distance).await?;
+            // The next batch of deletes doesn't read them again.
+            frames::finished(&mut tx, &source).await?;
         }
         frames::removed(&mut tx, &source).await?;
         tx.commit().await?;
@@ -787,7 +895,7 @@ pub async fn maintain(app: &App) -> Res<()> {
         request_delete(&mut tx, &id, false).await?;
     }
     // Videos saved before frame matching, or never sampled live, are compared once.
-    let unindexed: Vec<String> = sqlx::query_scalar("SELECT id FROM videos v WHERE status='READY' AND NOT EXISTS(SELECT 1 FROM frame_sources WHERE source='video:'||v.id) AND NOT EXISTS(SELECT 1 FROM video_jobs j WHERE j.video_id=v.id AND j.kind IN ('FRAMES','DELETE')) ORDER BY created_at LIMIT 20")
+    let unindexed: Vec<String> = sqlx::query_scalar("SELECT id FROM videos v WHERE status='READY' AND NOT EXISTS(SELECT 1 FROM frame_sources WHERE source='video:'||v.id AND NOT slow) AND NOT EXISTS(SELECT 1 FROM video_jobs j WHERE j.video_id=v.id AND j.kind IN ('FRAMES','DELETE')) ORDER BY created_at LIMIT 20")
         .fetch_all(&mut *tx).await?;
     for id in unindexed {
         enqueue(

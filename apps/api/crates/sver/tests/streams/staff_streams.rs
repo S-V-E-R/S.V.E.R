@@ -260,7 +260,7 @@ pub async fn exercise(e: &Env) {
     assert_eq!(unlabeled, 0);
 
     // Paid promotion: staff label a broadcast after a report; its clips and Beacons, earlier and
-    // later, carry it (migration 0187).
+    // later, carry it (migration 0233).
     sqlx::query(clip)
         .bind("so-clip-pp-before")
         .execute(&e.app.db)

@@ -293,6 +293,30 @@ pub async fn exercise(e: &Env, media_dir: &std::path::Path) {
         .unwrap();
     assert_eq!(after, media, "no media row for a refused upload");
 
+    // A Take It Down request can name a copied image: it hides in every chat, its files go, and the
+    // next sync doesn't bring it back, even under another emote.
+    use sver::media::removal;
+    let mut db = e.app.db.acquire().await.unwrap();
+    let root = removal::existing_root(&mut db, "outside/7tv/01other/28.webp")
+        .await
+        .unwrap();
+    assert_eq!(root.as_deref(), Some("outside/7tv/01other"));
+    let held = removal::hold(&mut db, &[root.unwrap()]).await.unwrap();
+    assert!(
+        held.contains(&"outside/7tv/01seven".to_string()),
+        "the same image under another emote is hidden too: {held:?}"
+    );
+    for root in &held {
+        removal::quarantine(&e.app, root).await.unwrap();
+        removal::make_permanent(&mut db, root, false).await.unwrap();
+    }
+    assert!(shown(e).await.0.is_empty());
+    e.sql("DELETE FROM outside_emote_files").await;
+    e.sql("DELETE FROM media_removal_holds").await;
+    sver::outside_emotes::sync(&e.app).await.unwrap();
+    assert!(shown(e).await.0.is_empty());
+    assert!(!media_dir.join("outside/7tv/01other/28.webp").exists());
+
     e.call(
         "PUT",
         "/api/me/outside-emotes",

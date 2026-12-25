@@ -83,6 +83,17 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     .bind(&ids)
     .fetch_all(&mut *db)
     .await?;
+    let exporting: Vec<String> = sqlx::query_scalar(
+        "SELECT beacon_id FROM beacon_jobs WHERE beacon_id=ANY($1) AND kind='EXPORT'",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *db)
+    .await?;
+    let exported: Vec<String> = beacons
+        .iter()
+        .filter(|b| b.export_key.is_some())
+        .map(|b| b.id.clone())
+        .collect();
     let mut items = present(&app, &mut db, beacons, Some(&user), true).await?;
     for item in &mut items {
         let id = item["beacon"]["id"]
@@ -97,6 +108,13 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         };
         item["stats"] = json!({"completions":count("COMPLETION"),"follows":count("FOLLOW"),"live_joins":count("LIVE_JOIN")});
         item["clip_restricted"] = json!(restricted.contains(&id));
+        // The vertical export: being made, ready to download, or failed with a reason.
+        item["export"] = json!({
+            "making": exporting.contains(&id),
+            "ready": exported.contains(&id),
+            "caption": item["beacon"]["export_caption"],
+            "failure": item["beacon"]["export_failure"],
+        });
     }
     // Approved public clips of this channel (only those can become Beacons), newest first, with a
     // short-lived preview for the crop tool.
@@ -292,7 +310,7 @@ async fn from_clip(tx: &mut PgConnection, b: ClipBeacon<'_>) -> Res<()> {
         return Err(Fail::bad("Only public clips can become Beacons."));
     }
     let charity: Option<(String, String)> = sqlx::query_as(
-        "SELECT cs.charity_name,cs.donate_url FROM charity_streams cs WHERE cs.broadcast_id=$1 AND EXISTS(SELECT 1 FROM charity_links k WHERE k.url=cs.donate_url AND k.status='approved') LIMIT 1",
+        "SELECT k.charity_name,cs.donate_url FROM charity_streams cs JOIN charity_links k ON k.url=cs.donate_url AND k.status='approved' WHERE cs.broadcast_id=$1 LIMIT 1",
     )
     .bind(&clip.broadcast_id)
     .fetch_optional(&mut *tx)
@@ -564,11 +582,17 @@ async fn remove(
         return Err(Fail::denied("You can't delete this Beacon."));
     }
     let mut tx = app.db.begin().await?;
-    sqlx::query("SELECT id FROM beacons WHERE id=$1 FOR UPDATE")
+    let status: String = sqlx::query_scalar("SELECT status FROM beacons WHERE id=$1 FOR UPDATE")
         .bind(&id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
-    request_delete(&mut tx, &id, false).await?;
+    if held(&mut tx, &id).await? {
+        return Err(Fail::denied("This Beacon is held for a review."));
+    }
+    // Already going: queueing it again could turn a legal removal into an ordinary one.
+    if !matches!(status.as_str(), "DELETING" | "DELETED") {
+        request_delete(&mut tx, &id, false).await?;
+    }
     tx.commit().await?;
     Ok(Json(json!({"queued":true})))
 }

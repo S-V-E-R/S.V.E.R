@@ -153,6 +153,37 @@ pub async fn exercise(e: &Env, dir: &std::path::Path) {
             .len(),
         10
     );
+    // An animated upload stays animated, with first-frame stills for reduced motion.
+    let spin = include_bytes!("../fixtures/emote-animated.png");
+    let (status, uploaded) = owner
+        .upload(
+            "/api/me/emotes",
+            &[("code", "Spin"), ("tier", "1")],
+            Some(&spin[..]),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{uploaded}");
+    let animated = media::process(spin, media::Kind::Emote, None).unwrap();
+    assert!(animated.animated());
+    for v in &animated.variants {
+        assert!(dir.join(&v.key).exists());
+    }
+    let catalog = sver::emotes::catalog(&e.app, &owner_id).await.unwrap();
+    let still = |code: &str| catalog.iter().find(|v| v["code"] == code).unwrap()["still"].clone();
+    assert!(
+        still("Spin")["28"]
+            .as_str()
+            .unwrap()
+            .ends_with("/28.still.webp")
+    );
+    assert_eq!(still("wave"), Value::Null);
+    owner
+        .ok(
+            "DELETE",
+            &format!("/api/me/emotes/{}", uploaded["id"].as_str().unwrap()),
+            Value::Null,
+        )
+        .await;
     owner
         .ok("DELETE", &format!("/api/me/emotes/{id}"), Value::Null)
         .await;

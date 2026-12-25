@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Words rejected by the shared profile text filter, matched against a compacted form.
 /// The message never names the matched word.
-const SLURS: &[&str] = &[
+pub(crate) const SLURS: &[&str] = &[
     "nigger",
     "nigga",
     "faggot",
@@ -21,7 +21,7 @@ const SLURS: &[&str] = &[
     "1488",
 ];
 
-fn is_emoji(c: char) -> bool {
+pub(crate) fn is_emoji(c: char) -> bool {
     matches!(c as u32,
         0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0x2300..=0x23FF | 0x2B00..=0x2BFF | 0x2190..=0x21FF
         | 0x3030 | 0x303D | 0x3297 | 0x3299 | 0x00A9 | 0x00AE | 0x203C | 0x2049 | 0x2122 | 0x2139
@@ -46,6 +46,11 @@ pub fn invisible(c: char) -> bool {
 fn selector(c: char) -> bool {
     matches!(c as u32, 0xFE00..=0xFE0F | 0xE0000..=0xE0FFF)
 }
+/// Letters and marks of scripts whose spelling uses zero-width joiners (Persian, Urdu, Hindi,
+/// Sinhala and their neighbors). Filters drop the joiners before comparing (`unmasked`).
+fn joins(c: char) -> bool {
+    matches!(c as u32, 0x0620..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF | 0x0900..=0x0DFF)
+}
 /// `text` as filters compare it: compatibility forms folded (fullwidth, ligatures) and every
 /// default-ignorable character dropped, so neither can split or disguise a banned word or link.
 pub fn unmasked(text: &str) -> String {
@@ -66,13 +71,21 @@ pub fn stacked(value: &str) -> bool {
 }
 
 /// NFC-normalizes and trims, then rejects control, bidi-override and zero-width characters.
-/// ZWJ is allowed only between emoji, variation selectors and tags only after an emoji part. `allow_newlines` keeps `\n` (after normalizing `\r\n`).
+/// ZWJ is allowed only between emoji, ZWJ and ZWNJ between letters of a script that spells with
+/// them, variation selectors and tags only after an emoji part. `allow_newlines` keeps `\n` (after normalizing `\r\n`).
 pub fn clean(value: &str, field: &'static str, allow_newlines: bool) -> Result<String, Fail> {
     let normalized: String = value.replace("\r\n", "\n").nfc().collect();
     let text = normalized.trim().to_string();
     let chars: Vec<char> = text.chars().collect();
     for (i, &c) in chars.iter().enumerate() {
         let code = c as u32;
+        if matches!(code, 0x200C | 0x200D)
+            && i > 0
+            && joins(chars[i - 1])
+            && chars.get(i + 1).is_some_and(|&next| joins(next))
+        {
+            continue;
+        }
         let bad = (c.is_control() && !(allow_newlines && c == '\n'))
             || matches!(code, 0x2028 | 0x2029)
             || (invisible(c) && code != 0x200D)
@@ -118,12 +131,13 @@ pub fn compact(value: &str) -> String {
 
 /// The shared filter: the existing abuse list plus the slur list. Never echoes the word.
 pub fn filter(value: &str, field: &'static str) -> Result<(), Fail> {
+    let value = unmasked(value);
     let plain: String = value
         .chars()
         .flat_map(char::to_lowercase)
         .filter(|c| c.is_alphanumeric())
         .collect();
-    let compacted = compact(value);
+    let compacted = compact(&value);
     if SLURS
         .iter()
         .chain(crate::reserved::ABUSE.iter())
@@ -176,6 +190,19 @@ pub fn plain(
     }
     if filtered {
         filter(&text, field)?;
+    }
+    Ok(text)
+}
+
+/// One line a viewer writes to be shown on someone's stream or in their Studio: plain filtered text
+/// without piled-up accent marks, as chat takes.
+pub fn viewer_line(value: &str, field: &'static str, max: usize) -> Result<String, Fail> {
+    let text = plain(value, field, 1, max, 0, true)?;
+    if stacked(&text) {
+        return Err(Fail::field(
+            field,
+            "Remove the stacked accent marks and try again.",
+        ));
     }
     Ok(text)
 }

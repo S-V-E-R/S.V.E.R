@@ -28,10 +28,14 @@ mod ads;
 mod alerts;
 #[path = "streams/analytics.rs"]
 mod analytics;
+#[path = "streams/app_store.rs"]
+mod app_store;
 #[path = "streams/bans.rs"]
 mod bans;
 #[path = "streams/beacons.rs"]
 mod beacons;
+#[path = "streams/bluesky.rs"]
+mod bluesky;
 #[path = "streams/boards.rs"]
 mod boards;
 #[path = "streams/catalog.rs"]
@@ -54,6 +58,8 @@ mod discord;
 mod discord_community;
 #[path = "streams/discord_moderation.rs"]
 mod discord_moderation;
+#[path = "streams/discord_privacy.rs"]
+mod discord_privacy;
 #[path = "streams/discord_streamers.rs"]
 mod discord_streamers;
 #[path = "streams/discovery.rs"]
@@ -102,6 +108,8 @@ mod raids;
 mod ravens_eye;
 #[path = "streams/real_media.rs"]
 mod real_media;
+#[path = "streams/renewal_stops.rs"]
+mod renewal_stops;
 #[path = "streams/reports.rs"]
 mod reports;
 #[path = "streams/resets.rs"]
@@ -112,10 +120,14 @@ mod rest;
 mod restream;
 #[path = "streams/skirmish.rs"]
 mod skirmish;
+#[path = "streams/staff_alerts.rs"]
+mod staff_alerts;
 #[path = "streams/staff_streams.rs"]
 mod staff_streams;
 #[path = "streams/staff_window.rs"]
 mod staff_window;
+#[path = "streams/store.rs"]
+mod store;
 #[path = "streams/subs.rs"]
 mod subs;
 #[path = "streams/support.rs"]
@@ -149,7 +161,9 @@ struct Media {
     account: Value,
     /// What GET /v1/checkout/sessions/{id} returns.
     session: Value,
-    /// POSTs to this path are declined (402), and every POST's idempotency key is kept.
+    /// Subscriptions ended with DELETE.
+    deleted: Vec<String>,
+    /// POSTs and DELETEs to this path are declined (402), and every POST's idempotency key is kept.
     decline: Option<String>,
     keys: Vec<String>,
     /// Board webhooks received: (signature header, body); `hook_fail` answers 500.
@@ -241,15 +255,17 @@ async fn stripe(
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
         m.keys.push(key.to_owned());
-        if m.decline.as_deref() == Some(path.as_str()) {
-            return (
-                StatusCode::PAYMENT_REQUIRED,
-                Json(
-                    json!({"error": {"type": "card_error", "message": "Your card was declined."}}),
-                ),
-            )
-                .into_response();
-        }
+    }
+    if method != axum::http::Method::GET && m.decline.as_deref() == Some(path.as_str()) {
+        return (
+            StatusCode::PAYMENT_REQUIRED,
+            Json(json!({"error": {"type": "card_error", "message": "Your card was declined."}})),
+        )
+            .into_response();
+    }
+    if method == axum::http::Method::DELETE {
+        let subscription = path.trim_start_matches("/v1/subscriptions/").to_owned();
+        m.deleted.push(subscription);
     }
     // Only calls that create something are logged (and number the synthetic ids).
     if method == axum::http::Method::POST {
@@ -290,7 +306,17 @@ async fn stripe(
             json!({"data": [{"payment": {"payment_intent": format!("pi_{invoice}")}}]})
         }
         p if p.starts_with("/v1/subscriptions/") => {
-            json!({"items": {"data": [{"id": "si_test", "price": {"product": "prod_test"}}]}})
+            // sub_sb_keep is still in its trial (tests/streams/subs.rs).
+            let status = if p.ends_with("/sub_sb_keep") {
+                "trialing"
+            } else if p.ends_with("-owing") {
+                "past_due"
+            } else {
+                "active"
+            };
+            // A subscriber named `-owing` has a renewal Stripe is still collecting.
+            let invoice = if p.ends_with("-owing") { "open" } else { "paid" };
+            json!({"status": status, "latest_invoice": {"status": invoice}, "items": {"data": [{"id": "si_test", "price": {"product": "prod_test"}}]}})
         }
         p if p.starts_with("/v1/checkout/sessions/") => m.session.clone(),
         _ => m.account.clone(),
@@ -472,6 +498,97 @@ async fn isolated_database() -> (sqlx::PgPool, sqlx::PgPool, String) {
     (admin, db, schema)
 }
 
+#[tokio::test]
+async fn the_role_command_keeps_the_last_admin() {
+    let (admin, db, schema) = isolated_database().await;
+    for (id, name) in [("cli-a", "CliAdminOne"), ("cli-b", "CliAdminTwo")] {
+        sqlx::query("INSERT INTO users(id,email,username,email_verified,date_of_birth) VALUES($1,$1||'@example.test',$2,true,'1990-01-01')")
+            .bind(id).bind(name).execute(&db).await.unwrap();
+    }
+    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options[search_path]", &schema);
+    let role = |verb: &str, name: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sver-admin"))
+            .args(["role", verb, name])
+            .env("DATABASE_URL", url.as_str())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(role("grant", "CliAdminOne") && role("grant", "CliAdminTwo"));
+    assert!(role("revoke", "CliAdminOne"));
+    assert!(!role("revoke", "CliAdminTwo"), "the last admin stays");
+    let left: Vec<String> = sqlx::query_scalar("SELECT user_id FROM staff_roles")
+        .fetch_all(&db)
+        .await
+        .unwrap();
+    assert_eq!(left, ["cli-b"]);
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
+/// `sver-admin discord forget`: only digits are a Discord user ID, and only that member's data goes.
+#[tokio::test]
+async fn the_forget_command_deletes_one_member() {
+    let (admin, db, schema) = isolated_database().await;
+    sqlx::query("INSERT INTO discord_home(singleton,guild_id,settings) VALUES(true,'900','{\"myria\": \"61\"}')")
+        .execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO discord_members(discord_user,faction) VALUES('97001','myria'),('97002','myria')")
+        .execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO discord_xp(discord_user,total) VALUES('97001',500),('97002',500)")
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO discord_cases(user_id,action,reason) VALUES('97001','warn','Rude')")
+        .execute(&db)
+        .await
+        .unwrap();
+    let mut url = url::Url::parse(&std::env::var("DATABASE_URL").unwrap()).unwrap();
+    url.query_pairs_mut()
+        .append_pair("options[search_path]", &schema);
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_sver-admin"))
+            .args(args)
+            .env("DATABASE_URL", url.as_str())
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let left = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT discord_user FROM discord_xp ORDER BY 1")
+            .fetch_all(&db)
+            .await
+            .unwrap()
+    };
+    for bad in ["", "97001x", "<@97001>", "97001' OR '1'='1", "-97001"] {
+        let (ok, said) = run(&["discord", "forget", bad]);
+        assert!(!ok && said.contains("digits only"), "{bad}: {said}");
+    }
+    for bad in [&["discord", "forget"][..], &["discord", "remove", "97001"]] {
+        assert!(!run(bad).0, "{bad:?}");
+    }
+    assert_eq!(left().await, ["97001", "97002"]);
+    assert!(run(&["discord", "forget", "97001"]).0);
+    assert_eq!(left().await, ["97002"]);
+    let (members, cases, queued): (i64, i64, Vec<String>) = sqlx::query_as("SELECT (SELECT count(*) FROM discord_members WHERE discord_user='97001'),
+        (SELECT count(*) FROM discord_cases WHERE user_id='97001'),ARRAY(SELECT path FROM discord_cleanup)")
+        .fetch_one(&db).await.unwrap();
+    assert_eq!((members, cases), (0, 1), "their strike stays");
+    assert_eq!(queued, ["/guilds/900/members/97001/roles/61"]);
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+}
+
 async fn synthetic_owner(app: App, fake: Fake) -> Env {
     let cookie = sec::token();
     sqlx::query("INSERT INTO users(id,email,username,email_verified,mfa_enabled,mfa_secret,date_of_birth) VALUES('stream-owner','stream@example.test','Streamer',true,true,$1,'1990-01-01')")
@@ -613,6 +730,91 @@ async fn discord_bot() {
     result.unwrap();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn discord_newcomers() {
+    let _apis = OUTSIDE_APIS.lock().await;
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { discord_privacy::newcomers(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn discord_restrictions() {
+    let _apis = OUTSIDE_APIS.lock().await;
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { discord_privacy::restrictions(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn discord_data_download() {
+    let _apis = OUTSIDE_APIS.lock().await;
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { discord_privacy::download(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn discord_erasure() {
+    let _apis = OUTSIDE_APIS.lock().await;
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { discord_privacy::erasure(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bluesky_go_live_posts() {
+    let _apis = OUTSIDE_APIS.lock().await;
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { bluesky::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn youtube_linked_chat() {
     let _apis = OUTSIDE_APIS.lock().await;
     let (admin, db, schema) = isolated_database().await;
@@ -689,6 +891,20 @@ async fn kick_linked_chat() {
     admin.close().await;
     result.unwrap();
 }
+/// App Store and Google Play packs (docs/SUPPORT.md "Store packs") against synthetic stores, with
+/// development, production and unconfigured servers sharing one database.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn store_purchases() {
+    let (admin, db, schema) = isolated_database().await;
+    let result = tokio::spawn(app_store::exercise(db.clone())).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn third_party_emotes() {
     let (admin, db, schema) = isolated_database().await;
@@ -736,6 +952,83 @@ async fn guilds_and_squads() {
     admin.close().await;
     std::fs::remove_dir_all(media_dir).unwrap();
     result.unwrap();
+}
+/// Runs `test` in its own database against the synthetic Stripe.
+async fn with_stripe<T>(test: impl FnOnce(Env) -> T)
+where
+    T: Future<Output = ()> + Send + 'static,
+{
+    let (admin, db, schema) = isolated_database().await;
+    let fake: Fake = Arc::new(Mutex::new(Media::default()));
+    let api = Router::new()
+        .route("/v1/checkout/sessions", post(stripe))
+        .route("/v1/invoice_payments", get(stripe))
+        .route(
+            "/v1/subscriptions/{id}",
+            get(stripe).post(stripe).delete(stripe),
+        )
+        .with_state(fake.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    config.stripe = sver::stripe::Config {
+        secret_key: "sk_test_synthetic".into(),
+        webhook_secret: "whsec_synthetic".into(),
+        api_url: format!("http://{address}"),
+    };
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, fake).await;
+    let result = tokio::spawn(test(env)).await;
+    upstream.abort();
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+/// Reports, appeals and integrity cases reaching staff (tests/streams/staff_alerts.rs), alone in its
+/// database so nothing else is waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn staff_hear_about_reports() {
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    config.staff_push = Default::default();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { staff_alerts::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+/// Paid support earning faction influence (tests/streams/subs.rs), against the synthetic Stripe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn support_influence() {
+    with_stripe(|e| async move { subs::influence(&e).await }).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn banned_member_cancels() {
+    with_stripe(|e| async move { renewal_stops::banned_member(&e).await }).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wallet_cancels_any_card_subscription() {
+    with_stripe(|e| async move { renewal_stops::from_the_wallet(&e).await }).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn suspended_streamer_stops_renewals() {
+    with_stripe(|e| async move { renewal_stops::streamer(&e).await }).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn banned_member_stops_renewals() {
+    with_stripe(|e| async move { renewal_stops::member(&e).await }).await;
 }
 async fn exercise(e: &Env) {
     health::exercise(e).await;
@@ -959,8 +1252,7 @@ async fn exercise(e: &Env) {
         StatusCode::CONFLICT
     );
     // Channel editors: title, category, language, Mature and Paid promotion on; never either off,
-    // never the key;
-    // every edit is attributed and removal is immediate.
+    // never the key; every edit is attributed and removal is immediate.
     let editor = chat::person(e, "stream-editor", "StreamEditor", true).await;
     let appointed = e
         .call(
@@ -1140,7 +1432,23 @@ async fn exercise(e: &Env) {
     );
     let mine = e.mine().await;
     assert_eq!(mine["settings"]["paid_promotion_live"], true, "{mine}");
+    // Switched on while live it labels this broadcast; switched off again, the broadcast keeps it.
     e.sql("UPDATE stream_settings SET paid_promotion=false WHERE owner_id='stream-owner'")
+        .await;
+    e.sql("UPDATE broadcasts SET paid_promotion=false WHERE owner_id='stream-owner'")
+        .await;
+    for (revision, on) in [(1, true), (2, false)] {
+        e.call(
+            "PATCH",
+            "/api/me/stream",
+            json!({"title":"Building together","category_id":"coding","revision":revision,"paid_promotion":on}),
+        )
+        .await;
+        let settings = e.mine().await["settings"].clone();
+        assert_eq!(settings["paid_promotion"], on, "{settings}");
+        assert_eq!(settings["paid_promotion_live"], true, "{settings}");
+    }
+    e.sql("UPDATE stream_settings SET revision=1 WHERE owner_id='stream-owner'")
         .await;
     e.sql("UPDATE broadcasts SET paid_promotion=false WHERE owner_id='stream-owner'")
         .await;
@@ -1339,6 +1647,8 @@ async fn exercise(e: &Env) {
         StatusCode::OK
     );
     e.fake.lock().unwrap().streams.clear();
+    playback::drops(e, &key).await;
+    chat::fresh_each_stream(e, &key).await;
 
     assert_eq!(
         e.hook(&key, "before-rotation", "publish").await,

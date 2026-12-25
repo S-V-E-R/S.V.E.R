@@ -64,12 +64,17 @@ async fn change_password(
         .execute(&mut *tx)
         .await?;
     auth::invalidate(&mut tx, &user.id, Some(&session.id)).await?;
+    // Integrations keep working: ending them here would silently break a live channel's tools.
+    let what = format!(
+        "your password was just changed and your other devices were signed out.\n\nConnected apps, webhooks, Studio integrations and overlay links still work. Remove any you don't recognize:\n{0}/settings/connections\n{0}/settings/developer\n{0}/studio/board\n{0}/studio/overlays",
+        app.config.origin
+    );
     notice(
         &app,
         &mut tx,
         &user,
         "Your S.V.E.R password was changed",
-        "your password was just changed and your other devices were signed out.",
+        &what,
     )
     .await?;
     tx.commit().await?;
@@ -261,7 +266,8 @@ async fn export(State(app): State<App>, jar: CookieJar) -> Result<impl IntoRespo
         FROM information_schema.columns c JOIN information_schema.tables t ON t.table_schema=c.table_schema AND t.table_name=c.table_name AND t.table_type='BASE TABLE'
         WHERE c.table_schema=current_schema() AND c.column_name=ANY($1) AND c.table_name<>ALL($2) AND c.table_name NOT LIKE '\\_%' ORDER BY 1,2")
         .bind(&SUBJECT_COLUMNS[..]).bind(&EXCLUDED_TABLES[..]).bind(SECRET_COLUMNS).fetch_all(&mut *db).await?;
-    let mut data = serde_json::Map::new();
+    // The Discord bot's rows are keyed by the linked Discord account, not by this one.
+    let mut data = crate::discord::personal::export(&mut db, &user.id).await?;
     for (table, column, hidden) in tables {
         // ponytail: 10,000 rows per table and column; a background export job if anyone exceeds it.
         // Identifiers come from information_schema and are quoted, never from the request.

@@ -2,6 +2,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Section, Status, type SaveState } from "./Form";
 import { send, useLoad } from "../lib/client-api";
+import { dollars } from "../lib/format";
 
 type Creative = { id: string; format: string; title: string; link: string; status: string; teen_safe: boolean; review_note: string; picture: string; video: string | null };
 type Campaign = { id: string; name: string; placement: string; impressions: number; delivered: number; amount_cents: number; refund_cents: number; starts_on: string; ends_on: string; status: string; ending: string | null; creative_id: string | null; can_cancel: boolean; can_withdraw: boolean; stats?: { served: number; verified: number; clicks: number; rejected: Record<string, number>; days: { day: string; verified: number }[] } };
@@ -10,7 +11,6 @@ type View = { blocked: string | null; account: { name: string; website: string; 
 type Quote = { amount_cents: number; cpm_cents: number; available: number; fits: boolean; soonest_start: string | null; below_minimum: boolean; min_spend_cents: number };
 type Genre = { id: string; name: string };
 
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const placements: Record<string, string> = { break: "Streamer ad breaks", feed: "Beacons feed cards", site: "Site placement (Home and Browse)" };
 const formats: Record<string, string> = { video_landscape: "Video, 16:9 (ad breaks)", video_portrait: "Video, 9:16 (feed)", image_portrait: "Picture, 9:16 (feed)", image_landscape: "Picture, 16:9 (site)" };
 const statuses: Record<string, string> = { checkout: "Waiting for payment", paid: "Paid, waiting to start", running: "Running", disputed: "Paused: payment disputed", delivered: "Delivered", refund_due: "Refunding", cancelled: "Cancelled", withdrawn: "Withdrawn" };
@@ -26,7 +26,7 @@ function Account({ view, reload }: { view: View; reload: () => void }) {
     setState(r.ok ? { saved: "Saved." } : r);
     if (r.ok) reload();
   }
-  return <Section title="Your business" intro="Shown with your ads and on receipts.">
+  return <Section title="Your business" intro="Shown with your ads and on receipts. Changing the name or website pauses your approved ads until staff review them again.">
     <form onSubmit={save}>
       <label className="field"><span>Business or person name</span><input name="name" required maxLength={80} defaultValue={view.account?.name} /></label>
       <label className="field"><span>Website</span><input name="website" type="url" required placeholder="https://" defaultValue={view.account?.website} /></label>
@@ -145,9 +145,9 @@ function Campaigns({ view, reload }: { view: View; reload: () => void }) {
           {Object.keys(c.stats.rejected).length > 0 && <p>Not counted: {Object.entries(c.stats.rejected).map(([r, n]) => `${n.toLocaleString()} ${reasons[r] ?? r}`).join(" · ")}. You&apos;re only billed for verified impressions.</p>}
           {c.stats.days.length > 0 && <table className="table"><thead><tr><th scope="col">Day</th><th scope="col">Verified impressions</th></tr></thead><tbody>{c.stats.days.map(d => <tr key={d.day}><th scope="row">{d.day}</th><td>{d.verified.toLocaleString()}</td></tr>)}</tbody></table>}
         </details>}
-        {c.status === "paid" && ad?.status !== "approved" && <p className="small">Waiting for the ad to be approved{ad?.status === "rejected" ? `: it wasn't approved (${ad.review_note}). Choose another ad or cancel.` : "."}</p>}
+        {(c.status === "paid" || c.status === "running") && ad?.status !== "approved" && <p className="small">Waiting for the ad to be approved{ad?.status === "rejected" ? `: it wasn't approved (${ad.review_note}). Choose another ad${c.can_cancel ? " or cancel" : ""}.` : "."}</p>}
         <div className="row wrap">
-          {(c.status === "paid" || c.status === "checkout") && options.length > 1 && <label className="field narrow"><span>Ad</span><select defaultValue={c.creative_id ?? ""} onChange={e => swap(c, e.target.value)}>{options.map(o => <option key={o.id} value={o.id}>{o.title}</option>)}</select></label>}
+          {["paid", "checkout", "running"].includes(c.status) && options.some(o => o.id !== c.creative_id) && <label className="field narrow"><span>Ad</span><select defaultValue={ad?.status === "rejected" ? "" : c.creative_id ?? ""} onChange={e => swap(c, e.target.value)}>{ad?.status === "rejected" && <option value="" disabled>Choose another ad</option>}{options.map(o => <option key={o.id} value={o.id}>{o.title}</option>)}</select></label>}
           {c.can_cancel && <button type="button" className="small quiet" onClick={() => act(c, "cancel")}>Cancel</button>}
           {c.can_withdraw && <button type="button" className="small quiet" onClick={() => act(c, "withdraw")}>Withdraw and refund the rest</button>}
         </div>

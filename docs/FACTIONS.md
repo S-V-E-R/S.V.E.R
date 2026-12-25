@@ -20,7 +20,7 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 - **Choosing a side shipped early** (October 4, 2026, with the UI rebuild): sign-up step 2, the one free switch within 7 days, the switch log, and faction colors and crests across the site. Accounts that existed before choose on their next visit (the sidebar and the home banner send them to the onboarding wizard at `/welcome`). Everything else in this spec still arrives with Module 4.
 - **Every account has a faction**, chosen at sign-up step 2 ("Choose your side", [DESIGN.md](DESIGN.md)). This applies to viewers and streamers alike (legacy limited factions to creator accounts).
 - Accounts imported from legacy keep their legacy faction; accounts with none choose on their next sign-in.
-- **Switching:** one free switch during the first 7 days after choosing; after that, only in the gap between seasons. Every switch is logged.
+- **Switching:** one free switch during the first 7 days after choosing; after that, only in the gap between seasons. Every switch is logged. The welcome page says which applies: the free switch and its deadline while it can still be used, the date the break closes, or the date switching opens again.
 - Switching never affects guild membership (guilds are cross-faction).
 - Influence already earned stays with the faction it was earned for.
 
@@ -42,7 +42,8 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 - **Who earns:** verified accounts with Trusted playback sessions only (Module 3 viewer integrity). Chat influence is capped per person per hour; every source has a per-person daily cap, counted in UTC inside the same database transaction as the award.
 - Streaming influence requires a verified broadcaster, confirmed advancing live media and at least one Trusted viewer (Joe, October 4, 2026). The broadcaster's own preview never supplies that viewer.
 - **Where it counts:** in the genre of the stream's category. Viewers' watch time and chat count for their own faction in the genre they're watching.
-- **Enemy turf:** streaming or watching in a genre held by another faction earns **1.5×**.
+- **Support:** a payment to a creator counts its supporter once per channel per UTC day for that channel's faction, in the genre it's streaming, while the supporter watches it live as a Trusted viewer. Tributes, subscriptions (by Valor or card, renewals and upgrades included) and gift subscriptions (for the gifter) count; Skills don't ([CROWDSYNC.md](CROWDSYNC.md)), nor do Valor packs or payments to S.V.E.R itself ([SUPPORTERS.md](SUPPORTERS.md)). A card subscription or gift counts if the buyer was watching when they opened Stripe Checkout, since it settles after they've left the stream (Joe, November 22, 2026); a renewal or upgrade counts if they're watching when Stripe charges. In a merged co-stream, each member the payment pays counts the supporter once. Refunds and disputes neither add influence nor take it back.
+- **Enemy turf:** streaming or watching in a genre held by another faction earns **1.5×**. Nothing counts in the break, so the watch page doesn't promise it then, category tiles say "Your turf" without "defend it", and nothing is marked contested.
 - **War council target:** each faction's members vote each week on one target genre; the winning target earns that faction **+10%** influence there for the following week. Votes and tallies are visible only to the faction's members, and voter identities are never shown.
 - **No home-capital bonus**, no fortification, sieges or Valor-bought defenses (legacy systems dropped).
 - Every award is a row in an append-only influence ledger with an idempotency key, so nothing is counted twice.
@@ -59,7 +60,10 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 
 - Three calendar months, with a seven-day break between seasons (when switching is open; Joe, October 4, 2026).
 - **Winner:** the faction holding the most genres at the final checkpoint. Ties go to the faction with the most genre-weeks held during the season: each week counts whoever held a genre during that week, so week 1 counts and a flip at the final checkpoint doesn't.
-- **Rewards:** members of the winning faction who earned influence for it during the season (verified, eligible accounts) get a season badge and profile banner; the faction is featured on the homepage for the next season; bonus Valor once Valor exists (Module 6), credited then if earned earlier. Amounts live in tuning.
+- **Rewards:** members of the winning faction who earned influence for it during the season (verified, eligible accounts) get a season badge, the "Season N champion" tile on their profile ([PROFILES.md](PROFILES.md), "Showcase strip"; there is no profile banner, Joe, December 24, 2026); the faction is featured on the homepage for the next season; bonus Valor once Valor exists (Module 6), credited then if earned earlier. Amounts live in tuning.
+- **Telling members** (built December 24, 2026, migration 0230): when the season ends, every eligible member gets one notification on the bell, never a push or an email. It names the winner, says whether their side won and whether they earned the badge, and says switching is open. The bot posts the result once on Discord ([DISCORD_BOT.md](DISCORD_BOT.md)). Through the break the war map, hubs and home name the winner, and the war map and hubs keep the Hill's final holder and say how each genre's last battle ended ("Myria led the last battle by 3.0%"), from the scores recorded at the final checkpoint, so members switching sides don't change them; hubs head the objective "Faction objective" and list the last battle's contributors under "Last battle" instead of "This week"; the next season's war map and hubs say who won the last one.
+- **The last battle** (Joe, December 24, 2026): the final week ends with the season, so it can be shorter than a week, and it counts as a full battle. No week follows it, so the war map and hubs say it is the last one and the council vote and moderator election are closed until the next season. That week's target and moderators still apply.
+- **Dates:** the season's end, the next season's start and the switching dates show in the reader's own time with the hour. Before the page's scripts load they show in UTC, marked "UTC".
 - **Rollover:** every genre returns to its faction's **home turf** for the new season; neutral genres return to neutral. All influence starts at zero.
 - **Season 1** starts on deployment (Joe, October 4, 2026). The 7-day free switch applies from each person's own choice. Joe authorized conservative starting influence weights and caps in private server tuning.
 - Season jobs are durable and replayable: a missed checkpoint or rollover runs once when the worker recovers, never twice.
@@ -70,7 +74,7 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 
 - The war map or board, this week's standings and the season scoreboard.
 - **This week's target** (war council vote, members only).
-- **Contribution leaderboard:** members ranked by influence earned this week and season (effort-based; no spending ranks).
+- **Contribution leaderboard:** members ranked by influence earned this week (in the break, in the last battle) and season (effort-based; no spending ranks).
 - **Suggested streamers:** live members of the faction, in fair rotation (MAGNet rules; never by viewer count).
 - **Faction board:** members-only posts (up to 500 characters), reportable, with slow mode; staff and faction-chosen moderators can remove posts.
 - **Board moderator elections:** verified members vote weekly for consenting candidates from their faction. The top three candidates with at least three votes each serve the following week (Joe, October 4, 2026). Leaving the faction or losing eligibility removes that authority.
@@ -111,11 +115,11 @@ Built October 11, 2026 by Joe's decision (migration 0099); the numbers are **Pro
 
 ## Not in this module
 
-Other faction events (Skirmish Hour, Territory Spotlight, Raid Night and King of the Hill are built above), faction ranks and titles (Progression, Phase 2), faction prediction markets (dropped), Discord-sourced influence (dropped), faction chat rooms (the faction board covers it).
+Other faction events (Skirmish Hour, Territory Spotlight, Raid Night and King of the Hill are built above), faction ranks and titles (Progression, Phase 2), faction prediction markets (dropped), Discord-sourced influence (built later with the [Discord bot](DISCORD_BOT.md)), faction chat rooms (the faction board covers it).
 
 ## Legacy notes
 
-Reviewed October 4, 2026. Kept: faction copy and colors, the append-only ledger with idempotency keys, durable season rollover, an underdog balance (now by active members), the war council and members-only board, the paged directory. Fixed: factions were creator-only; control flipped on every write; season winner was raw influence (favoring the biggest faction); chat and poll influence were never produced; support counted by amount; no session-trust checks; caps checked outside the transaction; the council strategy tally and voter IDs were readable by anyone logged in; guilds required one faction. Dropped: capitals, fortification, sieges, adjacency bonuses, fog of war, Discord-sourced influence, faction prediction markets, wall-post rank requirements, the "Tricolor" event name.
+Reviewed October 4, 2026. Kept: faction copy and colors, the append-only ledger with idempotency keys, durable season rollover, an underdog balance (now by active members), the war council and members-only board, the paged directory. Fixed: factions were creator-only; control flipped on every write; season winner was raw influence (favoring the biggest faction); chat and poll influence were never produced; support counted by amount; no session-trust checks; caps checked outside the transaction; the council strategy tally and voter IDs were readable by anyone logged in; guilds required one faction. Dropped: capitals, fortification, sieges, adjacency bonuses, fog of war, Discord-sourced influence (since rebuilt by the Discord bot), faction prediction markets, wall-post rank requirements, the "Tricolor" event name.
 
 ## Done when
 
@@ -125,7 +129,7 @@ New users choose a faction at sign-up and imported users keep theirs; the 7-day 
 
 `FACTIONS_TUNING_FILE` points to a private JSON file outside the source tree; production requires it and an explicit `starts_at`. `config/factions.example.json` contains demonstration values only. Copy it outside the repo for local testing. Without a file, local development leaves the season unstarted so unrelated module tests remain isolated. Production values must never be committed.
 
-The first and final weeks may be partial weeks. The final checkpoint runs at the season end. An exact tie after both specified tiebreaks produces joint winners. Enemy-territory bonuses apply to streaming and watching; the council bonus applies to every source. The launch support rule counts each supporter once per broadcaster per UTC day. Module 6 must call `factions::support` in its settlement transaction with a stable event ID; the public API cannot mint influence. Until Support exists, that source has no live payment producer. Winning members' Valor entitlements remain pending for Module 6; this module creates no balances.
+The first and final weeks may be partial weeks. The final checkpoint runs at the season end. An exact tie after both specified tiebreaks produces joint winners. Enemy-territory bonuses apply to streaming and watching; the council bonus applies to every source. The launch support rule counts each supporter once per broadcaster per UTC day. Module 6 calls `factions::support` in its settlement transaction with a stable event ID (the tribute's message, the Valor payment's request, the checkout or the invoice) and the broadcasts `factions::watching` found when the supporter paid, kept with a card checkout (a subscription's `sver_watched` metadata) until it settles; the public API cannot mint influence. Winning members' Valor entitlements remain pending for Module 6; this module creates no balances.
 
 The board uses the existing staff reports and appeals workflow. Weekly moderators can remove posts from their own faction with a reason. Genre creation, renames, category moves and merges require staff step-up and an audit note. Across-genre moves and merges are blocked during a season.
 

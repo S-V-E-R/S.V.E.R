@@ -1,3 +1,5 @@
+//! The API server: loads config, connects (running migrations), starts the background loops and
+//! serves `sver::router`. `preview-mail` as an argument writes queued local mail to a file instead.
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let config = sver::Config::from_env()?;
@@ -92,6 +94,18 @@ async fn main() -> Result<(), String> {
             }
         });
     }
+    // The 480p option (docs/LIVE_STREAMS.md); off unless LOW_QUALITY_SOURCE is set.
+    if let Some(source) = sver::low_quality::source() {
+        let encodes = app.clone();
+        tokio::spawn(async move {
+            loop {
+                if sver::low_quality::tick(&encodes, &source).await.is_err() {
+                    eprintln!("low_quality_event=supervise outcome=retry");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+            }
+        });
+    }
     // Live events (docs/DEVELOPER_PLATFORM.md §2): the outbox goes out every second.
     let events = app.clone();
     tokio::spawn(async move {
@@ -105,6 +119,13 @@ async fn main() -> Result<(), String> {
     let jobs = app.clone();
     tokio::spawn(async move {
         loop {
+            // Takes the time from here, not inside jobs::tick, so tests never depend on the hour.
+            if sver::staff_push::daily(&jobs, chrono::Utc::now())
+                .await
+                .is_err()
+            {
+                eprintln!("staff_push_event=daily_summary outcome=retry");
+            }
             if sver::jobs::tick(&jobs).await.is_err() {
                 eprintln!("Login maintenance will retry.");
             }
@@ -164,6 +185,16 @@ async fn main() -> Result<(), String> {
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     });
+    // Bluesky go-live posts wait on Bluesky; keep them off the shared loops too.
+    let bluesky = app.clone();
+    tokio::spawn(async move {
+        loop {
+            if sver::bluesky::tick(&bluesky).await.is_err() {
+                eprintln!("bluesky_event=tick outcome=retry");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
     // The community bot's Gateway connection (docs/DISCORD_BOT.md); off unless DISCORD_GATEWAY=1.
     if sver::discord::gateway::enabled() {
         tokio::spawn(sver::discord::gateway::run(app.clone()));
@@ -216,6 +247,21 @@ async fn main() -> Result<(), String> {
         });
     }
     if app.config.videos.storage.available() {
+        // Store files share it too (docs/STOREFRONTS.md); one scan runs at a time.
+        let store = app.clone();
+        tokio::spawn(async move {
+            loop {
+                match sver::store::scan_one(&store).await {
+                    Ok(true) => {}
+                    _ => {
+                        if let Err(error) = sver::store::maintain(&store).await {
+                            eprintln!("store_event=delete_failed error={error:?}");
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(2)).await
+                    }
+                }
+            }
+        });
         // Beacons share the private recording store; one worker keeps re-encodes one at a time.
         let beacons = app.clone();
         tokio::spawn(async move {

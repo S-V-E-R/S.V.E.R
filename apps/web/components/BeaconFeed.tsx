@@ -229,6 +229,7 @@ function BeaconPlayer({ item, sound, onUnmute, ageAck, signedIn, credit = null }
   return <article className="beacon" aria-roledescription="Beacon" aria-label={`${b.title} by ${c.display_name}`}>
     <div className="beacon-video">
       {item.playback
+        // eslint-disable-next-line jsx-a11y/media-has-caption -- Beacons have no caption files yet
         ? <video ref={video} src={hd ? item.playback.hd : item.playback.sd} poster={item.thumbnail ?? undefined} autoPlay muted={!sound} loop playsInline preload="auto" controlsList="nodownload nofullscreen" disablePictureInPicture
             onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onClick={tap} aria-label={sound ? "Pause or play" : "Unmute"} />
         : <div className="beacon-gate"><p role="status">{b.status === "PROCESSING" ? "This Beacon is still processing." : "This Beacon isn't available."}</p></div>}

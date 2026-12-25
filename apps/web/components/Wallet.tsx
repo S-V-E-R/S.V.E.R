@@ -2,9 +2,9 @@
 import { useCallback, useState } from "react";
 import { Section } from "./Form";
 import { send, useLoad } from "../lib/client-api";
+import { dollars } from "../lib/format";
 
 type Data = { valor: number; locked: boolean; available: boolean; packs: { cents: number; valor: number }[]; minor: boolean; guardian_confirmed: boolean; month_cents: number | null; cap_cents: number | null; allow_gifts: boolean };
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 
 /** Purchased Valor (docs/SUPPORT.md): balance and packs. Checkout is Stripe-hosted; Valor arrives by webhook. */
 export function Wallet({ returned }: { returned: boolean }) {

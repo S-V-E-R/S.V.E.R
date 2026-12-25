@@ -316,6 +316,11 @@ pub async fn exercise(e: &Env) {
     let (status, needs) = redeem(e, &viewer, song, json!({"id": id()})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(needs["field"], "input");
+    let hidden = json!({"id": id(), "input": "Dead\u{202e} of Night"});
+    assert_eq!(
+        redeem(e, &viewer, song, hidden).await.0,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         redeem(
             e,
@@ -392,8 +397,10 @@ pub async fn exercise(e: &Env) {
             .unwrap()
             .to_string()
     };
+    // Platform staff resolving one is in the channel's log and the staff audit log; the owner isn't.
+    let staff = super::bans::staff(e, "ev-staff", "EvStaff").await;
     assert_eq!(
-        resolve(e, &owner, find("Hydrate"), "refund").await.0,
+        resolve(e, &staff, find("Hydrate"), "refund").await.0,
         StatusCode::OK
     );
     assert_eq!(balance(e, "ev-viewer").await, 600);
@@ -405,6 +412,21 @@ pub async fn exercise(e: &Env) {
         resolve(e, &owner, find("Song request"), "refund").await.0,
         StatusCode::CONFLICT
     );
+    let logged: Vec<(String, String, String)> = sqlx::query_as("SELECT m.action,m.actor_id,l.target_id FROM channel_moderation_log l JOIN moderation_actions m ON m.detail->>'log'=l.id WHERE l.channel_id='ev-owner'")
+        .fetch_all(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        logged,
+        [(
+            "refund_redemption".into(),
+            "ev-staff".into(),
+            "ev-viewer".into()
+        )]
+    );
+    // Later scenarios count the platform's admins.
+    e.sql("DELETE FROM staff_roles WHERE user_id='ev-staff'")
+        .await;
     assert_eq!(balance(e, "ev-viewer").await, 600);
 
     // Watch page loyalty: the viewer's standing, and this week's leaders by points earned here.

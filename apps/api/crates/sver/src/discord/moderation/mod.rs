@@ -10,6 +10,7 @@
 mod actions;
 mod automod;
 mod tickets;
+pub(super) use actions::restricted;
 
 use super::{
     api, bot_token, call,
@@ -48,16 +49,7 @@ impl By {
     async fn of(app: &App, h: &Home, i: &Interaction) -> Self {
         let permissions = match call(app, Method::GET, &format!("/guilds/{}", h.guild), None).await
         {
-            Some((200, g)) if g["owner_id"] == i.user.as_str() => u64::MAX,
-            Some((200, g)) => g["roles"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| {
-                    r["id"] == h.guild.as_str() || i.roles.iter().any(|m| r["id"] == m.as_str())
-                })
-                .filter_map(|r| r["permissions"].as_str()?.parse::<u64>().ok())
-                .fold(0, |all, p| all | p),
+            Some((200, g)) => super::permissions(&g, &h.guild, &i.user, &i.roles),
             _ => 0,
         };
         Self {
@@ -170,6 +162,7 @@ pub fn definitions() -> Vec<Value> {
                 json!({"type": 4, "name": "id", "description": "The strike's number (all when left out)", "min_value": 1})]),
             sub("mute", "Time a member out.", vec![user.clone(), length.clone(), reason(false)]),
             sub("unmute", "End a member's timeout.", vec![user.clone()]),
+            sub("unrestrict", "Lift a member's restriction.", vec![user.clone()]),
             sub("kick", "Kick a member.", vec![user.clone(), reason(false)]),
             sub("ban", "Ban someone, for a while or for good.", vec![user.clone(), length.clone(), reason(false)]),
             sub("softban", "Ban and unban at once, deleting a week of messages.", vec![user.clone(), reason(false)]),

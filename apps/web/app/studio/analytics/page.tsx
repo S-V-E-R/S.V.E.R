@@ -1,6 +1,8 @@
-import { ViewerAnalytics } from "../../../components/ViewerAnalytics";
+import { AnalyticsHead, Overview } from "../../../components/StudioAnalytics";
+import { rangeDays } from "../../../lib/analytics";
 
-/** Creator Studio → Analytics (docs/ANALYTICS.md): the streamer's own viewer analytics. */
-export default function StudioAnalytics() {
-  return <><h1>Analytics</h1><ViewerAnalytics endpoint="/api/me/analytics" /></>;
+/** Creator Studio → Analytics → Overview (docs/ANALYTICS.md): the streamer's own channel, totals only. */
+export default async function StudioAnalytics({ searchParams }: { searchParams: Promise<{ days?: string }> }) {
+  const days = rangeDays((await searchParams).days);
+  return <><AnalyticsHead tab="" days={days} /><Overview days={days} /></>;
 }

@@ -17,14 +17,14 @@ Beacons are short vertical videos that lead people to creators and their live st
 - **From a clip:** the creator picks one of their channel's approved clips ([VODS_CLIPS.md](VODS_CLIPS.md)), then drags a 9:16 crop window over it. The crop they last used is remembered. A clip from a VOD or Highlight works the same way. The Beacon links back to its clip and broadcast. Only a public clip can be used, and the Beacon is shown to other people only while its clip stays public; the creator still sees it in Creator Studio, marked as hidden.
 - **Automatically from approved clips** (October 25, 2026; migration 0148): with "Make Beacons from clips I approve" on in Creator Studio → Videos & clips (off by default), each clip the streamer approves there, including automatic suggestions, is posted as a Beacon in their last crop, or a centered 9:16 window the first time. It applies the same rules as posting by hand (has streamed, the clip is public, not restricted or copyright-restricted, the daily limit, one Beacon per clip) and is skipped quietly when one fails; the approval always stands. With it off, an approval offers "Make a Beacon", which opens the crop tool on that clip.
 - **Upload:** MP4, MOV or WebM, up to 200 MB, 5–60 seconds.
-  - The upload goes straight to private storage through a signed upload URL, then the creator marks it complete.
+  - The upload goes straight to private storage through a signed upload URL, then the creator marks it complete. The link itself doesn't enforce the 200 MB limit: the server checks the size after the upload.
   - The server probes the file itself. File type, length and size come from the probe, never from the browser, and anything that isn't a real video in an allowed format is rejected.
 - **Title:** up to 120 characters, and goes through automod.
 - **Category:** chosen from the same list as streams. A Beacon from a clip inherits the clip's category.
 
-## Processing (the one re-encode)
+## Processing (a re-encode)
 
-- Beacons are S.V.E.R's only re-encode ([AGENTS.md](../AGENTS.md)). It's cheap at 60 seconds or less.
+- Beacons and advertiser videos ([ADVERTISERS.md](ADVERTISERS.md)) are S.V.E.R's only re-encodes; streams, recordings and clips are transmuxed. A Beacon is cheap to encode at 60 seconds or less.
 - **One job per Beacon** in the Postgres job queue, with a processing lease, so it runs exactly once and recovers after a crash.
 - **Output:** 9:16 H.264 and AAC MP4s at 1080×1920 and 720×1280, each set up for fast playback start, plus a thumbnail.
   - If the source isn't 9:16, it's framed by the creator's crop.
@@ -78,7 +78,7 @@ Beacons are short vertical videos that lead people to creators and their live st
 - The Beacons feed (`/beacons`) and each Beacon's own page, with preview tags so links show the video on Discord, X and Reddit.
 - The **Beacons shelf** on the home page (9:16 cards) and the channel's **Beacons tab**, replacing the stub from [PROFILES.md](PROFILES.md).
 - Search results, alongside channels and categories.
-- **Charity streams:** a Beacon made from a charity stream ([SUPPORT.md](SUPPORT.md), Shine) carries the Shine label and the charity's donate link. It does not change its place in the feed.
+- **Charity streams:** a Beacon made from a charity stream ([SUPPORT.md](SUPPORT.md), Shine) carries the Shine label and the charity's donate link, only while staff's approval of that link stands. It does not change its place in the feed.
 
 ## Content rules and safety
 
@@ -88,7 +88,7 @@ Beacons are short vertical videos that lead people to creators and their live st
 - **Take It Down:** a valid request removes the Beacon, everything it was made from and every copy within 48 hours, and purges the CDN.
 - **Copyright:** claims go through the copyright process in [VODS_CLIPS.md](VODS_CLIPS.md), and repeat infringers lose posting.
 - **18+ streams:** a Beacon from an 18+ stream keeps the 18+ gate and only appears in feeds for viewers who have passed it.
-- **Deleting:** the creator can delete any of their Beacons, and deleting removes every rendition, the thumbnail and the clean copy, and purges the CDN.
+- **Deleting:** the creator can delete any of their Beacons, and deleting removes every rendition, the thumbnail and the clean copy, and purges the CDN. A Beacon named in an open Take It Down request can't be deleted until staff decide it. If its clip or the creator's account is deleted meanwhile, the Beacon stays hidden and goes when the request is decided.
 
 ## Not in this module
 
@@ -127,6 +127,17 @@ Built October 10, 2026 by Joe's decision (`beacons/comments.rs`, migration 0097)
 - The author or the Beacon's owner deletes a comment. Anyone signed in can report one (`beacon_comment`); staff removal hides it and an overturned decision restores it, as for wall replies.
 - The newest 50 show, newest first. Comments never affect the feed's order.
 
+## Export for TikTok, Shorts and Reels
+
+Built December 12, 2026 at Joe's request (`beacons/export.rs`, migration 0204), so streamers can take their clips to the short-video apps where small channels find new viewers.
+
+- In Creator Studio → Beacons, a Ready or Published Beacon has **Export for TikTok, Shorts and Reels**. The creator types an optional caption (up to 80 characters, prefilled with the title) and gets a 1080×1920 H.264/AAC MP4, fast-start and stripped of metadata like every other output.
+- The caption is drawn near the top as white text on a dark band, centered, starting 13.5% down so it clears the apps' top bar and stays above the area where they put their own description and buttons. It wraps at 20 characters a line, up to four lines. Emoji and symbols are refused because the font can't draw them, and the caption goes through the channel's banned words like a title. An empty caption gives a copy with only the watermark.
+- The export carries the same moving "@username · sver.tv" mark as the public copies (same seed, same corners), so a repost still points back to the creator.
+- It's re-encoded once from the clean copy by an `EXPORT` job in `beacon_jobs` (lease, token fence, retries, and a reason shown in Studio if it fails). Each caption line is written to a file the filter reads with expansion off, so caption text never enters the filter graph. Up to 20 exports per creator per day.
+- Only the creator can download it, on an `export` ticket like the clean copy's. A new export replaces the previous file. Its hash joins the Beacon's hashes, so a legal removal blocks it too, and deleting the Beacon deletes it.
+- Not built: posting straight to TikTok, YouTube or Instagram. Each needs a developer app registered by S.V.E.R and approved by the platform (TikTok's Content Posting API audit, without which posts stay private; Google's OAuth verification for the YouTube upload scope plus YouTube's API audit, without which uploads stay private; Meta app review for Instagram publishing, which works only for Business and Creator accounts), plus each streamer linking their account. Spoken-word subtitles aren't generated either, since S.V.E.R doesn't decode audio; the apps can add their own auto captions after upload.
+
 ## Done when
 
 1. An eligible creator turns an approved clip into a 9:16 Beacon with a chosen crop, and uploads a video that the server probes, re-encodes and strips of metadata.
@@ -140,13 +151,13 @@ Built October 10, 2026 by Joe's decision (`beacons/comments.rs`, migration 0097)
 
 ## Implementation and activation
 
-Module 9 is in development (started October 7, 2026). The backend lives in `apps/api/crates/sver/src/beacons/` with migration `0045_beacons`, and the web pages are `/beacons`, `/beacons/{id}`, `/{username}/beacons` and `/studio/beacons`. Production activation and the full acceptance run remain open.
+Module 9 started October 7, 2026 and closed October 15 for Beacons made from clips (see the top of this spec). The backend lives in `apps/api/crates/sver/src/beacons/` with migration `0045_beacons`, and the web pages are `/beacons`, `/beacons/{id}`, `/{username}/beacons` and `/studio/beacons`. Video uploads stay off in production (see Uploads below).
 
 - **Storage.** Beacons share the private recording store from [VODS_CLIPS.md](VODS_CLIPS.md) (`VOD_STORAGE`), under the `beacons/` key prefix. Every file plays through a five-minute ticket and `no-store`; link-preview tags (`/share`) get a 7-day ticket because Discord, X and Reddit cache them, which still stops working the moment the Beacon is hidden, removed or changed. The clean copy is served only on a `clean` ticket issued to its creator.
 - **Processing.** One `PROCESS` job per Beacon in `beacon_jobs`, with a 90-second renewed lease and a token fence before anything is published. Attempts back off, and after six the Beacon fails with a reason the creator can retry. A single FFmpeg pass crops or pads to 9:16 and writes the 1080×1920 and 720×1280 watermarked H.264/AAC renditions plus the clean 1080×1920 copy. Every output is fast-start, with global, stream and chapter metadata and the encoder's SEI units removed. A WebP thumbnail is taken from the watermarked copy. FFprobe reads every source; the container, codec, length, size and rotation come from the probe.
 - **Watermark.** `beacons::watermark::plan` turns each Beacon's random seed into a schedule. Each cycle visits all four corners in a shuffled order, no corner repeats across cycles, and each corner is held for a time between `watermark_min_ms` and `watermark_max_ms` from the private `BEACON_TUNING_FILE`. The corners sit inside the safe area: the right-hand corners stop at 80% of the width, clear of the rail, and the bottom corners sit 25% above the bottom edge, clear of the captions. The text is DejaVu Sans Bold at 50% opacity (`fonts-dejavu-core` in the API image; override with `BEACON_FONT_FILE`).
 - **Take It Down.** SHA-256 hashes of the source and of each output are stored on the Beacon. Processing refuses a source whose hash is on `blocked_media_hashes`, matches held removal fingerprints, or belongs to a Beacon hidden for review, and it checks again under the publishing lock. A staff removal from the report queue keeps the files privately (for an overturn) and purges `/beacons/{id}`. A legal removal deletes every copy, purges `/beacons/{id}` and adds all of its hashes to the blocklist. Removing a clip or recording (Take It Down, a report or a copyright notice) also removes every Beacon made from it. While the source clip has a `TAKE_DOWN` or `COPYRIGHT` hold, those Beacons are out of public view. Take It Down requests accept `/beacons/{id}` links. Frames of the source and the crop are compared with removed media at publishing; a close match hides the Beacon and files a staff report (see [video-frame matching](TAKE_IT_DOWN.md)).
-- **Uploads.** `BEACON_UPLOADS=on` is refused in production until the known-abuse matching service is integrated, as this spec requires. With S3, the browser `PUT`s straight to a SigV4 query-signed URL valid for one hour for one key. The bucket's CORS must allow `PUT` from the site origin. Local filesystem storage uses a ticketed `PUT /api/beacons/{id}/upload`. Abandoned drafts are deleted after their upload window and give their daily slot back.
+- **Uploads.** `BEACON_UPLOADS=on` is refused in production until the known-abuse matching service is integrated, as this spec requires. With S3, the browser `PUT`s straight to a SigV4 query-signed URL valid for one hour for one key. The bucket's CORS must allow `PUT` from the site origin. Local filesystem storage uses a ticketed `PUT /api/beacons/{id}/upload`. Abandoned drafts are deleted after their upload window and give their daily slot back. FFmpeg only opens an upload as MP4, MOV or WebM; its other parsers never see one. A processed or deleted upload is deleted again once its link has expired, in case the link was used again.
 - **Feed.** Followed creators, then the viewer's faction (excluding followed), then the fair rotation. The rotation numbers each creator's Beacons newest first and orders by that turn number, then by `md5(creator || viewer seed)`, so every creator gets a turn before anyone gets a second. The three sources are interleaved one at a time and de-duplicated. Signed-out visitors see the rotation only. No query reads views, likes, viewer counts or money. Muted creators, blocks, channel bans, holds and ungated 18+ Beacons are filtered in SQL.
 - **Counts.** `POST /api/beacons/{id}/beat` uses the viewer-integrity assessment with a 3-second window. Watch time accrues only while playback is visible and advancing, and a view counts once per account or guest session per day. A completion is 90% of the length watched. A Live now tap is recorded and becomes a live join once the same session has a counted lease on the creator's stream within 10 minutes. A follow made from the rail within five minutes is attributed once. Likes, beats, taps and mutes are rate-limited from the private tuning file. Because a guest can make up new browser IDs, new guest sessions are also capped per network per hour, and Live now taps per IP.
 - **Reports.** The report target type is `beacon`. A report doesn't hide the Beacon. Staff can hide or return it (`POST /api/admin/beacons/{id}/hide`, audited) and open evidence (`GET /api/admin/beacons/{id}/review`, audited). Staff removal marks it Removed and keeps the files privately, so an overturned decision restores it.

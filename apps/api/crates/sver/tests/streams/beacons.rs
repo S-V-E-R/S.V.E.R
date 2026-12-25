@@ -433,6 +433,193 @@ async fn beacons_publish_watermark_count_and_remove() {
         StatusCode::FORBIDDEN
     );
 
+    // Vertical export: the creator asks for a captioned copy; only they can download it.
+    let export_path = format!("/api/beacons/{id}/export");
+    assert_eq!(
+        call(
+            &e,
+            "POST",
+            &export_path,
+            Some(&viewer),
+            json!({"caption":"Mine now"})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        e.request(
+            "POST",
+            &export_path,
+            json!({"caption":"Big win 🔥"}),
+            true,
+            true,
+            false
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        e.request(
+            "POST",
+            &format!("{export_path}/download"),
+            Value::Null,
+            true,
+            true,
+            false
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST,
+        "nothing to download before an export is made"
+    );
+    e.call(
+        "POST",
+        &export_path,
+        json!({"caption":"The clutch round that won the season"}),
+    )
+    .await;
+    let studio = e.call("GET", "/api/me/beacons", Value::Null).await;
+    let mine = |studio: &Value| {
+        studio["beacons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["beacon"]["id"] == id.as_str())
+            .unwrap()["export"]
+            .clone()
+    };
+    assert_eq!(mine(&studio)["making"], true);
+    work(&e.app).await;
+    let exported = mine(&e.call("GET", "/api/me/beacons", Value::Null).await);
+    assert_eq!(exported["ready"], true, "{exported}");
+    assert_eq!(exported["making"], false);
+    assert_eq!(exported["caption"], "The clutch round that won the season");
+    let row = beacon(&e, &id).await;
+    let export = private.join(row["export_key"].as_str().unwrap());
+    let info = probe(&export);
+    let video = info["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["codec_type"] == "video")
+        .unwrap();
+    assert_eq!(
+        (video["width"].as_i64(), video["height"].as_i64()),
+        (Some(1080), Some(1920))
+    );
+    assert_eq!(video["codec_name"], "h264");
+    assert!(
+        info["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["codec_name"] == "aac")
+    );
+    let tags = info["format"]["tags"].to_string().to_lowercase();
+    assert!(
+        !tags.contains("encoder") && !tags.contains("location"),
+        "{tags}"
+    );
+    let bytes = std::fs::read(&export).unwrap();
+    let moov = bytes.windows(4).position(|w| w == b"moov").unwrap();
+    let mdat = bytes.windows(4).position(|w| w == b"mdat").unwrap();
+    assert!(moov < mdat, "fast start");
+    // The caption band sits near the top, the middle of the frame is untouched, and the moving
+    // watermark is in the same planned corner as on the public copy.
+    let (marked, plain) = (frame(&export, 0.3), frame(&clean, 0.3));
+    let band = |y0: usize, y1: usize| {
+        let mut total = 0.0;
+        for y in y0..y1 {
+            for x in 40..176 {
+                total += (marked[y * 216 + x] as f64 - plain[y * 216 + x] as f64).abs();
+            }
+        }
+        total / ((y1 - y0) * 136) as f64
+    };
+    assert!(band(50, 96) > 20.0, "caption band: {}", band(50, 96));
+    assert!(band(160, 240) < 3.0, "middle: {}", band(160, 240));
+    let here = corner_difference(&marked, &plain, steps[0].1);
+    for elsewhere in [
+        sver::beacons::watermark::Corner::BottomLeft,
+        sver::beacons::watermark::Corner::BottomRight,
+    ]
+    .into_iter()
+    .filter(|c| *c != steps[0].1)
+    {
+        let there = corner_difference(&marked, &plain, elsewhere);
+        assert!(
+            here > there * 3.0 + 0.5,
+            "watermark not in {:?}: {here} vs {there} in {elsewhere:?}",
+            steps[0].1
+        );
+    }
+    assert!(
+        row["hashes"].as_array().unwrap().len() >= 5,
+        "the export's hash is kept"
+    );
+    let export_url = e
+        .call("POST", &format!("{export_path}/download"), Value::Null)
+        .await["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = fetch(&e.app, &export_url, Some(&e.cookie)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, bytes);
+    assert_eq!(
+        fetch(&e.app, &export_url, Some(&viewer)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        fetch(&e.app, &export_url, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    // Each ticket opens only its own file.
+    for url in [
+        export_url.replace("q=export", "q=hd"),
+        export_url.replace("q=export", "q=clean"),
+        clean_url.replace("q=clean", "q=export"),
+        hd_url.replace("q=hd", "q=export"),
+    ] {
+        assert_eq!(
+            fetch(&e.app, &url, Some(&e.cookie)).await.0,
+            StatusCode::NOT_FOUND,
+            "{url}"
+        );
+    }
+    assert_eq!(
+        call(
+            &e,
+            "POST",
+            &format!("{export_path}/download"),
+            Some(&viewer),
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    // A new export replaces the old file; an empty caption leaves only the watermark.
+    e.call("POST", &export_path, json!({"caption":""})).await;
+    work(&e.app).await;
+    let again = beacon(&e, &id).await;
+    assert_ne!(again["export_key"], row["export_key"]);
+    assert!(!export.exists(), "the previous export is deleted");
+    let plain_export = private.join(again["export_key"].as_str().unwrap());
+    let (marked, plain) = (frame(&plain_export, 0.3), frame(&clean, 0.3));
+    let mut top = 0.0;
+    for y in 50..96 {
+        for x in 40..176 {
+            top += (marked[y * 216 + x] as f64 - plain[y * 216 + x] as f64).abs();
+        }
+    }
+    assert!(
+        top / (46.0 * 136.0) < 3.0,
+        "no caption band without a caption"
+    );
+
     // Uploads: the server's own probe decides. Not a video, too long and too big never publish.
     let upload = |title: &str| json!({"source":"UPLOAD","title":title,"category_id":"art","request_id":uuid::Uuid::new_v4().to_string()});
     let fake_video = e
@@ -515,7 +702,39 @@ async fn beacons_publish_watermark_count_and_remove() {
         Value::Null,
     )
     .await;
+    // WebM uploads work like MP4 and MOV ones.
+    let webm_file = root.join("good.webm");
+    ffmpeg(&[
+        "-i",
+        tall_file.to_str().unwrap(),
+        "-c:v",
+        "libvpx",
+        "-deadline",
+        "realtime",
+        "-c:a",
+        "libopus",
+        webm_file.to_str().unwrap(),
+    ]);
+    let webm = e
+        .call("POST", "/api/me/beacons", upload("WebM build"))
+        .await;
+    let webm_id = webm["id"].as_str().unwrap().to_string();
+    put_bytes(
+        &e,
+        webm["upload"]["url"].as_str().unwrap(),
+        std::fs::read(&webm_file).unwrap(),
+    )
+    .await;
+    e.call(
+        "POST",
+        &format!("/api/beacons/{webm_id}/complete"),
+        Value::Null,
+    )
+    .await;
     work(&e.app).await;
+    assert_eq!(beacon(&e, &webm_id).await["status"], "PUBLISHED");
+    e.call("DELETE", &format!("/api/beacons/{webm_id}"), Value::Null)
+        .await;
     assert_eq!(
         beacon(&e, &fake_id).await["failure"],
         "That file isn't a video we can read."
@@ -538,7 +757,14 @@ async fn beacons_publish_watermark_count_and_remove() {
         Value::Null,
         "the upload is removed once processed"
     );
-    assert!(!private.join(format!("beacons/{good_id}/upload")).exists());
+    let original = private.join(format!("beacons/{good_id}/upload"));
+    assert!(!original.exists());
+    // The signed link lasts an hour: a file put back with it goes once the link has expired.
+    std::fs::write(&original, b"put back").unwrap();
+    e.sql("UPDATE beacon_objects SET deleted_at=now()-interval '65 minutes' WHERE key LIKE '%/upload' AND deleted_at IS NOT NULL")
+        .await;
+    sver::beacons::worker::maintain(&e.app).await.unwrap();
+    assert!(!original.exists());
     // Uploads are padded, not stretched: the 4:3 picture keeps black bars above and below
     // (rows 0-110 of 384). Rows 24-46 are skipped, where a top-corner watermark may sit.
     let padded = frame(&private.join(good_row["mp4_key"].as_str().unwrap()), 1.0);
@@ -1165,6 +1391,25 @@ async fn beacons_publish_watermark_count_and_remove() {
             .unwrap();
     assert!(ticket["until"].as_i64().unwrap() > chrono::Utc::now().timestamp() + 6 * 24 * 3600);
 
+    // A charity link shows only while its approval stands, under the name staff approved.
+    e.sql("INSERT INTO charity_links(url,charity_name,status) VALUES('https://charity.example/give','Synthetic Relief','approved')")
+        .await;
+    sqlx::query("UPDATE beacons SET charity_name='Typed name',charity_url='https://charity.example/give' WHERE id=$1")
+        .bind(&id)
+        .execute(&db)
+        .await
+        .unwrap();
+    let path = format!("/api/beacons/{id}");
+    let (_, shown) = call(&e, "GET", &path, None, Value::Null).await;
+    assert!(
+        shown.to_string().contains("Synthetic Relief") && !shown.to_string().contains("Typed name"),
+        "{shown}"
+    );
+    e.sql("UPDATE charity_links SET status='rejected' WHERE url='https://charity.example/give'")
+        .await;
+    let (_, shown) = call(&e, "GET", &path, None, Value::Null).await;
+    assert!(!shown.to_string().contains("charity.example"), "{shown}");
+
     // Reports reach the admin queue; the Beacon keeps playing until staff act.
     let (status, _) = call(
         &e,
@@ -1227,6 +1472,85 @@ async fn beacons_publish_watermark_count_and_remove() {
         json!({"hidden":false,"reason":"Cleared"}),
     )
     .await;
+    // Hidden for two reasons at once, it returns only when both have ended, whichever ends first.
+    let flag = async || {
+        let mut tx = db.begin().await.unwrap();
+        sver::media::frames::flag(&mut tx, &format!("beacon:{id}"), "image:synthetic")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let dismiss_report = async || {
+        let path = format!("/api/admin/reports/beacon/{id}/actions");
+        let body = json!({"action":"dismiss","note":"A different video"});
+        let (status, body) = call(&e, "POST", &path, Some(&staff), body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    let hidden = async || beacon(&e, &id).await["hidden"].as_bool().unwrap();
+    // Staff hide it and return it to the feeds during the request, then a match hides it again.
+    let request = removal_request(&e, "TID-TWO-1", &id).await;
+    let path = format!("/api/admin/beacons/{id}/hide");
+    for hide in [true, false] {
+        let body = json!({"hidden":hide,"reason":"Synthetic check"});
+        let (status, body) = call(&e, "POST", &path, Some(&staff), body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    flag().await;
+    dismiss_report().await;
+    assert!(hidden().await, "the request is still under review");
+    dismiss(&e, &staff, &request).await;
+    assert!(!hidden().await);
+    // A request that repeats a dismissed one doesn't keep it hidden.
+    flag().await;
+    let request = removal_request(&e, "TID-TWO-2", &id).await;
+    dismiss_report().await;
+    assert!(!hidden().await);
+    dismiss(&e, &staff, &request).await;
+    let request = removal_request(&e, "TID-TWO-3", &id).await;
+    flag().await;
+    dismiss(&e, &staff, &request).await;
+    assert!(hidden().await, "a possible copy still waits for staff");
+    dismiss_report().await;
+    assert!(!hidden().await);
+    // One whose account is gone never returns, even with nothing else holding it.
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("UPDATE beacons SET hidden=true,owner_id=NULL WHERE id=$1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sver::beacons::review::unhide(&mut tx, &id, &json!({"previous":false}))
+        .await
+        .unwrap();
+    let kept: bool = sqlx::query_scalar("SELECT hidden FROM beacons WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert!(kept);
+    tx.rollback().await.unwrap();
+    // Opening the evidence or dismissing another report while a Take It Down request is open isn't
+    // a decision to keep the Beacon down: dismissing the request brings it back.
+    for (number, method, path) in [
+        (
+            "TID-SEEN-1",
+            "GET",
+            format!("/api/admin/beacons/{id}/review"),
+        ),
+        (
+            "TID-SEEN-2",
+            "POST",
+            format!("/api/admin/reports/beacon/{id}/actions"),
+        ),
+    ] {
+        let request = removal_request(&e, number, &id).await;
+        let body = json!({"action":"dismiss","note":"Nothing wrong here"});
+        let (status, body) = call(&e, method, &path, Some(&staff), body).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(beacon(&e, &id).await["hidden"], true);
+        dismiss(&e, &staff, &request).await;
+        assert_eq!(beacon(&e, &id).await["hidden"], false, "{path}");
+    }
     let (status, body) = call(
         &e,
         "POST",
@@ -1248,6 +1572,18 @@ async fn beacons_publish_watermark_count_and_remove() {
             .0,
         StatusCode::NOT_FOUND
     );
+
+    // An open Take It Down request keeps the Beacon until staff decide it.
+    let request = removal_request(&e, "TID-HELD-1", &id).await;
+    let path = format!("/api/beacons/{id}");
+    assert_eq!(
+        call(&e, "DELETE", &path, Some(&e.cookie), Value::Null)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(beacon(&e, &id).await["status"], "REMOVED");
+    dismiss(&e, &staff, &request).await;
 
     // Deleting removes every rendition, the thumbnail and the clean copy.
     e.call("DELETE", &format!("/api/beacons/{id}"), Value::Null)
@@ -1298,12 +1634,26 @@ async fn beacons_publish_watermark_count_and_remove() {
         "FAILED",
         "a staff-removed video can't be posted again"
     );
+    let request = removal_request(&e, "TID-HELD-2", &again).await;
     let mut tx = db.begin().await.unwrap();
     sver::videos::request_delete(&mut tx, &clip2, false)
         .await
         .unwrap();
     tx.commit().await.unwrap();
     work(&e.app).await;
+    let kept = beacon(&e, &again).await;
+    assert_eq!(
+        (&kept["status"], &kept["hidden"]),
+        (&json!("FAILED"), &json!(true)),
+        "a Beacon named in an open request outlives its clip, out of view"
+    );
+    dismiss(&e, &staff, &request).await;
+    work(&e.app).await;
+    assert_eq!(
+        beacon(&e, &again).await["status"],
+        "DELETED",
+        "and goes once the request is dismissed"
+    );
     assert_eq!(
         beacon(&e, &first).await["status"],
         "DELETED",
@@ -1525,6 +1875,37 @@ async fn beacons_publish_watermark_count_and_remove() {
         .execute(&admin)
         .await
         .unwrap();
+}
+
+/// An open Take It Down request naming a Beacon, hidden as a submission hides it.
+async fn removal_request(e: &Env, number: &str, beacon: &str) -> String {
+    let mut tx = e.app.db.begin().await.unwrap();
+    let hidden = sver::beacons::review::hide(&mut tx, beacon).await.unwrap();
+    let details = json!({"name":"Synthetic Requester","email":"requester@example.invalid","capacity":"shown","locations":[],"good_faith":true,"signature":"Synthetic Requester","signed_on":"2026-12-01"});
+    let seal = |purpose: &str, value: Value| {
+        sver::security::seal(&e.app, purpose, &value.to_string()).unwrap()
+    };
+    sqlx::query("WITH r AS (INSERT INTO take_down_requests(number,email_hash,details) VALUES($1,'synthetic',$2) RETURNING id) INSERT INTO take_down_targets(request_id,kind,target_id,owner_id,snapshot) SELECT id,'beacon',$3,'stream-owner',$4 FROM r")
+        .bind(number)
+        .bind(seal("take-down-request", details))
+        .bind(beacon)
+        .bind(seal("take-down-target", json!({"content":null,"previous":hidden})))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    number.into()
+}
+async fn dismiss(e: &Env, staff: &str, number: &str) {
+    let (status, body) = call(
+        e,
+        "POST",
+        &format!("/api/admin/take-it-down/{number}"),
+        Some(staff),
+        json!({"action":"dismiss","reason":"Synthetic mistaken request"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// URLs the fake CDN was asked to purge.

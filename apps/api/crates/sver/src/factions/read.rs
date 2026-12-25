@@ -27,6 +27,14 @@ pub(super) async fn war_data(db: &mut PgConnection, app: &App, at: DateTime<Utc>
     .fetch_optional(&mut *db)
     .await?;
     let mut data = match &week {
+        // In the break, the last battle's recorded result: scores divide by each side's active
+        // members, and members can switch sides then.
+        Some(w) if w.completed_at.is_some() => {
+            sqlx::query_scalar("SELECT result FROM faction_weeks WHERE id=$1")
+                .bind(w.id)
+                .fetch_one(&mut *db)
+                .await?
+        }
         Some(w) => engine::standings(db, &app.config.factions, w, at.min(w.ends_at)).await?,
         None => json!({"genres":[],"factions":[]}),
     };
@@ -88,10 +96,11 @@ pub async fn hub(
         None => false,
     });
     let season = engine::latest(&mut tx).await?;
-    let week = engine::current(&mut tx, at).await?;
+    // The latest week, so the break shows who earned influence in the last battle.
+    let week = data["week"]["id"].as_i64();
     for (name, weekly) in [("weekly_leaders", true), ("season_leaders", false)] {
         let rows:Vec<(String,i64)>=sqlx::query_as("SELECT i.user_id,sum(i.points)::bigint FROM faction_influence i JOIN faction_weeks w ON w.id=i.week_id WHERE i.faction=$1 AND i.user_id IS NOT NULL AND CASE WHEN $2 THEN w.id=$3 ELSE w.season_id=$4 END GROUP BY i.user_id ORDER BY sum(i.points) DESC,i.user_id LIMIT 50")
-            .bind(&faction).bind(weekly).bind(week.as_ref().map(|w|w.id)).bind(season.as_ref().map(|s|s.id)).fetch_all(&mut *tx).await?;
+            .bind(&faction).bind(weekly).bind(week).bind(season.as_ref().map(|s|s.id)).fetch_all(&mut *tx).await?;
         let ids = rows.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
         let users = profiles::public_channels(&mut tx, &ids).await?;
         data[name] = json!(

@@ -5,6 +5,7 @@
 //!   interval whenever it is a second or more;
 //! - B-frames: video frames are reordered exactly when a PES timestamp's DTS differs from its PTS.
 use crate::{App, profiles::Res};
+use chrono::{DateTime, Utc};
 use serde_json::json;
 
 /// Above this, Studio warns (the OBS baseline is a one-second keyframe interval).
@@ -31,6 +32,14 @@ pub fn segments(playlist: &str) -> Vec<(f64, String)> {
         }
     }
     out
+}
+/// Whether a segment was cut since this connection started: after a drop the playlist can still end
+/// in the old one's. The media server names them `[stream]-[time in ms]-[seq].ts`.
+fn cut_since(uri: &str, started: DateTime<Utc>) -> bool {
+    uri.rsplit('-')
+        .nth(1)
+        .and_then(|ms| ms.parse::<i64>().ok())
+        .is_none_or(|ms| ms >= started.timestamp_millis())
 }
 /// The median segment length, rounded to a tenth of a second.
 pub fn keyframe_seconds(segments: &[(f64, String)]) -> Option<f64> {
@@ -134,16 +143,17 @@ pub async fn tick(app: &App) -> Res<()> {
     };
     // ponytail: one playlist and one segment fetch per live stream every 30 seconds; sample
     // fewer streams per pass if hundreds broadcast at once.
-    let due: Vec<(String, String)> = sqlx::query_as("SELECT id,public_id FROM broadcasts WHERE state='LIVE' AND coalesce((health->>'probed_at')::timestamptz<now()-interval '30 seconds',true) LIMIT 20")
+    let due: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as("SELECT id,public_id,publisher_started_at FROM broadcasts WHERE state='LIVE' AND coalesce((health->>'probed_at')::timestamptz<now()-interval '30 seconds',true) LIMIT 20")
         .fetch_all(&app.db)
         .await?;
-    for (id, public_id) in due {
+    for (id, public_id, started) in due {
         let playlist_url = format!("{base}/{public_id}.m3u8");
         let playlist = fetch(app, &playlist_url, PLAYLIST_LIMIT)
             .await
             .and_then(|b| String::from_utf8(b).ok())
             .unwrap_or_default();
-        let list = segments(&playlist);
+        let mut list = segments(&playlist);
+        list.retain(|(_, uri)| cut_since(uri, started));
         let keyframes = keyframe_seconds(&list);
         let mut reordered = None;
         let mut captioned = false;
@@ -161,9 +171,16 @@ pub async fn tick(app: &App) -> Res<()> {
         if captioned {
             measured["captions"] = json!(true);
         }
-        sqlx::query("UPDATE broadcasts SET health=health||$2 WHERE id=$1 AND state='LIVE'")
+        // Sticky too: one failed fetch (null) must not flip viewers back to WebRTC (playback::live).
+        // Turning B-frames off takes a reconnect, so only a connection's first measurement (or one
+        // right after a failed fetch) may clear it.
+        if reordered == Some(true) {
+            measured["b_frames_seen"] = json!(true);
+        }
+        sqlx::query("UPDATE broadcasts SET health=CASE WHEN $3 AND health->>'b_frames' IS NULL THEN health-'b_frames_seen' ELSE health END||$2 WHERE id=$1 AND state='LIVE'")
             .bind(&id)
             .bind(measured)
+            .bind(reordered == Some(false))
             .execute(&app.db)
             .await?;
     }
@@ -185,8 +202,9 @@ const CAPTION_SIGNATURE: &[u8] = &[0xb5, 0x00, 0x31, b'G', b'A', b'9', b'4', 0x0
 /// fade or a game's black transition, and a still stays on every card for a minute. The stream
 /// itself is never altered.
 pub async fn snapshot(ts: Vec<u8>) -> Option<Vec<u8>> {
-    let out = first_frame(
+    let out = frames(
         ts,
+        1,
         &[
             "-vf",
             "scale=640:-2,thumbnail=30",
@@ -212,8 +230,9 @@ pub async fn region(ts: Vec<u8>, area: [f32; 4], width: u32, height: u32) -> Opt
         x1 - x0,
         y1 - y0
     );
-    let out = first_frame(
+    let out = frames(
         ts,
+        1,
         &[
             "-vf", &filter, "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
         ],
@@ -221,7 +240,36 @@ pub async fn region(ts: Vec<u8>, area: [f32; 4], width: u32, height: u32) -> Opt
     .await?;
     (out.len() == (width * height * 3) as usize).then_some(out)
 }
-async fn first_frame(ts: Vec<u8>, output: &[&str]) -> Option<Vec<u8>> {
+/// How much of the picture inside `area` changes during a segment, 0 to 1, in the quarter of it
+/// that changes least: a game moves everywhere, while a still picture of one with a webcam, a chat
+/// box or a scrolling strip over it stays still in at least one quarter.
+pub async fn moving(ts: Vec<u8>, area: [f32; 4]) -> Option<f64> {
+    const W: usize = 32;
+    const H: usize = 18;
+    const CELLS: usize = W * H;
+    let [x0, y0, x1, y1] = area;
+    let filter = format!(
+        "crop=iw*{}:ih*{}:iw*{x0}:ih*{y0},fps=2,scale=32:18:flags=area",
+        x1 - x0,
+        y1 - y0
+    );
+    let out = frames(
+        ts,
+        4,
+        &[
+            "-vf", &filter, "-pix_fmt", "gray", "-f", "rawvideo", "pipe:1",
+        ],
+    )
+    .await?;
+    let (first, later) = out.as_chunks::<CELLS>().0.split_first()?;
+    let mut changed = [0u32; 4];
+    for i in (0..CELLS).filter(|&i| later.iter().any(|f| f[i].abs_diff(first[i]) > 6)) {
+        changed[i / W / (H / 2) * 2 + i % W / (W / 2)] += 1;
+    }
+    let least = changed.into_iter().min()?;
+    Some(f64::from(least) / (CELLS / 4) as f64)
+}
+async fn frames(ts: Vec<u8>, count: u32, output: &[&str]) -> Option<Vec<u8>> {
     use tokio::io::AsyncWriteExt;
     let mut child = tokio::process::Command::new("ffmpeg")
         .args([
@@ -231,7 +279,7 @@ async fn first_frame(ts: Vec<u8>, output: &[&str]) -> Option<Vec<u8>> {
             "-i",
             "pipe:0",
             "-frames:v",
-            "1",
+            &count.to_string(),
         ])
         .args(output)
         .stdin(std::process::Stdio::piped())
@@ -241,7 +289,7 @@ async fn first_frame(ts: Vec<u8>, output: &[&str]) -> Option<Vec<u8>> {
         .spawn()
         .ok()?;
     let mut stdin = child.stdin.take()?;
-    // ffmpeg may stop reading after the first frame; a broken pipe then is fine.
+    // ffmpeg may stop reading after the last frame it needs; a broken pipe then is fine.
     let feed = tokio::spawn(async move {
         let _ = stdin.write_all(&ts).await;
     });
@@ -330,6 +378,38 @@ pub async fn sweep_thumbnails(app: &App) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_segments_the_media_server_dated_earlier_are_skipped() {
+        let started = DateTime::from_timestamp_millis(1_000).unwrap();
+        assert!(!cut_since("abc-999-7.ts", started));
+        assert!(cut_since("abc-1000-8.ts", started));
+        assert!(cut_since("now.ts", started), "a name without a time");
+    }
+    #[tokio::test]
+    async fn a_still_picture_does_not_move() {
+        let segment = |graph: &str| {
+            let out = std::process::Command::new("ffmpeg")
+                .args(["-v", "error", "-filter_complex", graph, "-t", "2"])
+                .args(["-c:v", "libx264", "-f", "mpegts", "pipe:1"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            out.stdout
+        };
+        const ALL: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+        let still = "mandelbrot=s=1280x720:r=30,trim=end_frame=1,loop=-1:1,setpts=N/30/TB";
+        let needed = crate::magnet::Tuning::default().moving_share;
+        assert_eq!(moving(segment(still), ALL).await, Some(0.0));
+        // A large webcam and a moving strip over the still don't make it a game.
+        let overlaid = format!(
+            "{still}[a];testsrc2=s=512x288:r=30,hue=H=2*PI*t[b];testsrc2=s=1280x60:r=30,hue=H=2*PI*t[c];[a][b]overlay=0:432:shortest=1[d];[d][c]overlay=0:660:shortest=1"
+        );
+        assert!(moving(segment(&overlaid), ALL).await.unwrap() < needed);
+        let game = "testsrc2=s=1280x720:r=30,hue=H=2*PI*t";
+        assert!(moving(segment(game), ALL).await.unwrap() >= needed);
+        assert_eq!(moving(b"not a segment".to_vec(), ALL).await, None);
+    }
 
     #[tokio::test]
     #[ignore = "requires ffmpeg with libwebp; run explicitly with --ignored"]

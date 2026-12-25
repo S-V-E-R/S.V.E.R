@@ -1,5 +1,6 @@
 import SitePage from "../../components/SitePage";
 import { apiGet } from "../../lib/server-api";
+import { Bars, type Bar } from "../../components/Charts";
 
 export const metadata = { title: "Open data | S.V.E.R", description: "How S.V.E.R is doing and where the money goes, week by week.", alternates: { canonical: "https://sver.tv/open-data" } };
 
@@ -61,38 +62,17 @@ function Headline({ rows, metric, unit }: { rows: Row[]; metric: Metric; unit: s
   </p>;
 }
 
-/** One figure over time: a bar per period, a flat stub where it's withheld, a faded bar for the period still in progress. */
-function Bars({ rows, metric }: { rows: Row[]; metric: Metric }) {
-  const values = rows.map(r => value(r, metric.key));
-  const unders = rows.map(r => metric.under ? value(r, metric.under.key) ?? 0 : 0);
-  const max = Math.max(1, ...values.map((v, i) => (v ?? 0) + unders[i]));
-  const describe = (r: Row, v: number | null, i = rows.indexOf(r)) => `${periodLabel(r)}: ${shown(metric, v)}${metric.under ? `, ${metric.under.title} ${format(metric, unders[i])}` : ""}${r.complete ? "" : " so far"}`;
-  // At least 12 slots wide, so a chart with few bars keeps the same scale as the rest.
-  const width = Math.max(rows.length, 12) * 28, every = Math.ceil(rows.length / 4);
-  return <svg className="open-chart" viewBox={`0 0 ${width} 132`} role="img" aria-label={rows.map((r, i) => describe(r, values[i])).join("; ")}>
-    <text x={2} y={9} className="open-tick">{format(metric, max)}</text>
-    <line x1={0} x2={width} y1={12} y2={12} className="open-gridline" />
-    {metric.under && <defs><pattern id={`open-under-${metric.key}`} width={4} height={4} patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width={4} height={4} className="open-bar-under" /><rect width={1.5} height={4} className="open-bar-under-stripe" /></pattern></defs>}
-    {rows.map((r, i) => {
-      const v = values[i];
-      const u = unders[i] > 0 ? Math.max(2, (unders[i] / max) * 100) : 0;
-      const h = v === null ? 0 : Math.max(2, (v / max) * 100);
-      const partial = r.complete ? "" : " open-bar-partial";
-      return <g key={r.period}>
-        <title>{describe(r, v)}</title>
-        {u > 0 && <rect x={i * 28 + 4} y={112 - u} width={20} height={u} fill={`url(#open-under-${metric.key})`} className={partial} />}
-        {v === null ? <rect x={i * 28 + 4} y={108 - u} width={20} height={4} className="open-bar-withheld" /> : <rect x={i * 28 + 4} y={112 - u - h} width={20} height={h} className={`open-bar${partial}`} />}
-        {(rows.length - 1 - i) % every === 0 && <text x={i * 28 + 14} y={126} textAnchor="middle" className="open-tick">{tick(r)}</text>}
-      </g>;
-    })}
-  </svg>;
-}
+/** One metric's periods as `Bars`: withheld periods stay null; `under` only when the metric has one. */
+const bars = (rows: Row[], m: Metric): Bar[] => rows.map(r => {
+  const v = value(r, m.key), under = m.under ? value(r, m.under.key) ?? 0 : undefined;
+  return { key: r.period, value: v, under, partial: !r.complete, tick: tick(r), title: `${periodLabel(r)}: ${shown(m, v)}${m.under ? `, ${m.under.title} ${format(m, under ?? 0)}` : ""}${r.complete ? "" : " so far"}` };
+});
 
 function Charts({ rows, metrics, notes, unit }: { rows: Row[]; metrics: Metric[]; notes: Record<string, string>; unit: string }) {
   return <div className="open-grid">{metrics.map(m => <section key={m.key} className="panel">
     <h3>{m.title}</h3>
     <Headline rows={rows} metric={m} unit={unit} />
-    <Bars rows={rows} metric={m} />
+    <Bars bars={bars(rows, m)} id={m.key} format={n => format(m, n)} />
     {m.under && <p className="open-legend small"><span className="open-swatch" /> Creators <span className="open-swatch open-swatch-under" /> {m.under.title} <span className="open-swatch open-swatch-withheld" /> Hidden</p>}
     <p className="muted small">{notes[m.key]}.{m.under && <> {notes[m.under.key]}.</>}</p>
   </section>)}</div>;
@@ -116,14 +96,14 @@ function Table({ rows, metrics: shownMetrics }: { rows: Row[]; metrics: Metric[]
 /** /open-data (docs/CHANNEL_ADDITIONS.md "Open data"): figures written nightly; no per-person numbers. */
 export default async function OpenData() {
   const data = (await apiGet<Data>("/api/open-data")).data;
-  return <SitePage path="/open-data" title="Open data" intro="How S.V.E.R is doing and where the money goes. There are no per-person or per-channel figures: a weekly count under 10 shows as fewer than 10 (faction members are shown exactly, since each faction's member directory is public), and a month in which fewer than 10 creators were paid is combined with the next." wide>
+  return <SitePage path="/open-data" title="Open data" intro="How S.V.E.R is doing and where the money goes. There are no per-person or per-channel figures: a weekly count under 10 shows as fewer than 10 (faction members are shown exactly, since each faction's member directory is public), and a month in which fewer than 10 creators were paid is combined with the next until 10 different creators were paid." wide>
     {!data ? <p role="alert">The figures couldn&apos;t be loaded. Please try again later.</p> : <>
       {data.updated && <p className="muted small">Updated {new Date(data.updated).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" })} UTC, once a day. Weeks run Monday to Sunday (UTC); a faded bar is the week or month still in progress.</p>}
       <h2>Weekly <a className="small" href="/api/open-data/weekly.csv" download>Download CSV</a></h2>
       <Charts rows={data.weekly} metrics={WEEKLY} notes={data.notes} unit="week" />
       <Table rows={data.weekly} metrics={WEEKLY} />
       <h2>Monthly <a className="small" href="/api/open-data/monthly.csv" download>Download CSV</a></h2>
-      {data.monthly.length === 0 ? <p className="muted">Monthly money figures appear once 10 creators have been paid in a month; until then each month is combined with the next.</p> : <>
+      {data.monthly.length === 0 ? <p className="muted">Monthly money figures appear once 10 different creators have been paid; until then each month is combined with the next.</p> : <>
         <Charts rows={data.monthly} metrics={MONTHLY} notes={data.notes} unit="period" />
         <Table rows={data.monthly} metrics={MONTHLY} />
       </>}

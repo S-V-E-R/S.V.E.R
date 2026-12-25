@@ -1,5 +1,6 @@
 //! Phase 4 ads, design first (docs/ADS.md; Joe's decision October 10, 2026: no ads and no provider
-//! yet). Staff run test ad breaks on a live broadcast and settle them with synthetic revenue; the
+//! yet). Staff run test ad breaks on a live broadcast (the player shows a sample ad to whoever
+//! started it, and nobody else) and settle them with synthetic revenue; the
 //! split (streamer by creator tier, 5% to viewers as Ad Valor, the rest to S.V.E.R) posts to the
 //! ledger's separate test book, whose accounts start with `adtest:` and never reach payouts.
 use crate::{
@@ -13,8 +14,10 @@ use axum::{
     routing::{get, post},
 };
 use axum_extra::extract::cookie::CookieJar;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 
 /// The ledger book for test settlements. A live book needs a provider, Joe's approval and its own
 /// migration (the `ad_segments.book` check allows only 'test').
@@ -23,6 +26,8 @@ const BOOK: &str = "adtest";
 const VIEWER_PERCENT: i64 = 5;
 /// The largest synthetic revenue staff can settle one segment with, in cents.
 const MAX_TEST_CENTS: i64 = 100_000;
+/// How long a test break's sample ad shows. Players look for breaks every 15 seconds.
+const SAMPLE_SECONDS: f64 = 60.0;
 
 /// Splits revenue (tenths of a cent): the streamer's tier share, an equal share of the viewers'
 /// pool per viewer, and S.V.E.R keeps the rest, including rounding and the pool when nobody counted.
@@ -49,6 +54,16 @@ async fn view(app: &App) -> Res<Json<Value>> {
 async fn ads(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     safety::staff(&app, &jar).await?;
     view(&app).await
+}
+
+/// The sample ad a test break shows, only to the staff member who started it: (id, end).
+pub(crate) async fn sample(
+    db: &mut PgConnection,
+    channel: &str,
+    viewer: &str,
+) -> Res<Option<(String, DateTime<Utc>)>> {
+    Ok(sqlx::query_as("SELECT s.id,s.created_at+make_interval(secs=>$3) FROM ad_segments s JOIN broadcasts b ON b.id=s.broadcast_id AND b.state IN ('LIVE','RECONNECTING') WHERE s.owner_id=$1 AND s.created_by=$2 AND s.created_at>now()-make_interval(secs=>$3) ORDER BY s.created_at DESC LIMIT 1")
+        .bind(channel).bind(viewer).bind(SAMPLE_SECONDS).fetch_optional(db).await?)
 }
 
 #[derive(Deserialize)]

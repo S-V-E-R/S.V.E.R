@@ -1,17 +1,4 @@
 /* Homepage and focused watching: DESIGN.md section order, light frames and native grids. */
-.home-page{max-width:1800px;margin:0 auto;padding:24px 32px 48px;display:flex;flex-direction:column;gap:32px}
-.home-page>section{min-width:0}
-.shelf-heading{display:flex;align-items:center;gap:12px;margin:0 0 16px;flex-wrap:wrap}
-.shelf-heading h2{margin:0;font-size:22px}.shelf-heading p{margin:0;color:var(--ink-dim);font-size:13px}
-.heading-diamond{width:6px;height:6px;transform:rotate(45deg);background:var(--accent);flex:none}
-.heading-rule{height:1px;background:var(--line);flex:1;min-width:20px}
-.shelf-heading>a{font:700 13px/1.5 var(--font-label);letter-spacing:.1em;text-transform:uppercase;min-height:44px;display:inline-flex;align-items:center}
-.spotlight{display:grid;grid-template-columns:minmax(0,2fr) minmax(200px,1fr);gap:24px;padding:24px;align-items:center}
-.spotlight .stream-card-info{display:none}.spotlight-copy h2{font-size:26px;overflow-wrap:anywhere}.spotlight-copy>p{color:var(--ink-muted)}
-.spotlight-controls{display:flex;gap:12px;align-items:center;margin-top:24px}.spotlight-controls button{padding:0;min-width:44px}.spotlight-controls span{font:600 13px/1 var(--font-label);color:var(--ink-muted)}
-.spotlight>.shelf-empty{grid-column:1/-1;min-height:240px;display:flex;flex-direction:column;align-items:flex-start;justify-content:center}
-.shelf-note{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--ink-dim);margin:12px 0 0}
-.shelf-note svg{flex:none}
 .stream-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr));gap:24px 16px}
 .stream-card{min-width:0}.stream-thumbnail{position:relative;display:flex;align-items:center;justify-content:center;aspect-ratio:16/9;background:var(--tint);border:1px solid var(--line);overflow:hidden;color:var(--ink-muted)}
 .stream-thumbnail:hover{border-color:var(--accent);text-decoration:none}.stream-thumbnail>img{width:100%;height:100%;object-fit:cover}
@@ -22,35 +9,86 @@
 .stream-card h3 a{color:var(--ink)}.stream-creator{display:block;color:var(--ink-muted);font-size:13px}
 .category-chip{display:table;border:1px solid var(--line);padding:1px 8px;margin-top:4px;font:600 11px/1.4 var(--font-label);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-muted)}
 .shelf-empty{padding:24px;margin:0;color:var(--ink-muted)}.shelf-empty h2{margin-top:0}.shelf-empty a:not(.button){text-decoration:underline}
-.beacons-shelf{padding:24px}.beacons-shelf>p{margin:0}
-.channel.watch{max-width:1800px;padding:24px;grid-template-columns:minmax(0,1fr) 340px;grid-template-areas:"player chat" "streamer chat" "interact chat" "next chat";gap:0 24px}
-.watch-main{display:contents}.watch-player{grid-area:player;min-width:0}.watch .live-player.focused video{max-height:none}
+.channel.watch{max-width:1800px;padding:24px;grid-template-columns:minmax(0,1fr) 340px;grid-template-areas:"player chat" "streamer chat" "board chat" "interact chat" "next chat";gap:0 24px}
+.watch-main,.watch-side{display:contents}.watch-player{grid-area:player;min-width:0}.watch .live-player.focused video{max-height:none}
 .watch-offline{aspect-ratio:16/9;padding:24px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;background:var(--bg)}
 .watch-offline h2{font-size:24px;overflow-wrap:anywhere}
 .streamer-bar{grid-area:streamer;display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:16px 0 24px;border-bottom:1px solid var(--line);min-width:0}
 .streamer-name{flex:1;min-width:140px}.streamer-name h1{font-size:20px;margin:0;overflow-wrap:anywhere}.streamer-name p{margin:0;font-size:12px}
 .streamer-bar .channel-actions{max-width:100%}.watch-next{grid-area:next;min-width:0;margin-top:24px}
-.watch>.chat{grid-area:chat;position:sticky;top:84px;height:calc(100dvh - 108px);max-height:920px;padding:16px}
+:is(.watch,.watch-side)>.chat{grid-area:chat;position:sticky;top:84px;height:calc(100dvh - 108px);max-height:920px;padding:16px}
 .watch .chat-messages{flex:1;max-height:none;min-height:160px}.watch .chat{overflow-wrap:anywhere}.watch .chat-form textarea{min-height:64px}
 .watch .stream-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
-@media(max-width:1199px){.spotlight{grid-template-columns:minmax(0,1fr)}.spotlight-copy{padding:0 4px 8px}.spotlight-copy h2{font-size:22px}.shelf-heading p{flex-basis:100%;order:5}}
-@media(max-width:959px){.home-page{padding:24px 16px 32px;gap:24px}.channel.watch{padding:16px;grid-template-columns:minmax(0,1fr);grid-template-areas:"player" "streamer" "interact" "chat" "next"}.watch>.chat{position:relative;top:auto;height:520px;max-height:none;margin-top:24px}.watch-next{margin-top:24px}.watch .chat-messages{min-height:120px}}
-@media(max-width:540px){.home-page{padding:16px 16px 32px}.spotlight{padding:12px;gap:8px}.shelf-heading{gap:8px}.shelf-heading h2{font-size:21px}.shelf-heading>a{font-size:12px}.heading-rule{min-width:8px}.stream-grid{grid-template-columns:minmax(0,1fr)}.channel.watch{padding:12px}.watch-offline{padding:16px}.watch-offline h1{font-size:20px}.watch .stream-grid{grid-template-columns:minmax(0,1fr)}.streamer-bar .small{min-height:44px}.beacons-shelf{padding:16px}.shelf-note{align-items:flex-start}}
+@media(max-width:959px){.channel.watch{padding:16px;grid-template-columns:minmax(0,1fr);grid-template-areas:"player" "streamer" "interact" "chat" "next"}:is(.watch,.watch-side)>.chat{position:relative;top:auto;height:520px;max-height:none;margin-top:24px}.watch-next{margin-top:24px}.watch .chat-messages{min-height:120px}}
+@media(max-width:540px){.stream-grid{grid-template-columns:minmax(0,1fr)}.channel.watch{padding:12px}.watch-offline{padding:16px}.watch-offline h1{font-size:20px}.watch .stream-grid{grid-template-columns:minmax(0,1fr)}.streamer-bar .small{min-height:44px}}
 
 
 
-/* Phones: the player, then a Play / Chat switch showing the stream's panels or chat one at a time
+/* Phones: the player, then a Play / Board / Chat switch showing the panels, the board or chat one at a time
    (components/WatchLayout.tsx), then the streamer bar. The top bar scrolls away so the stream and
    its board share the screen, and the war note keeps its heading, links and "What counts". */
 .watch-switch{display:none}
-@media(max-width:959px){body:has(.channel.watch) .topbar{position:static}.channel.watch{grid-template-areas:"turf" "player" "switch" "interact" "chat" "streamer" "next"}.watch .turf-strip{grid-area:turf}.watch-stage{display:contents}.watch-stage>:first-child{grid-area:player;min-width:0}.watch-switch{grid-area:switch;display:grid;grid-template-columns:1fr 1fr;gap:8px;padding-top:16px}.watch-switch button{position:relative;min-height:44px}.channel.watch[data-pane=chat] .watch-interact,.channel.watch[data-pane=play]>.chat{display:none}.watch>.chat{margin-top:16px}.streamer-bar{border-bottom:0;border-top:1px solid var(--line);margin-top:20px}}
+@media(max-width:959px){body:has(.channel.watch) .topbar{position:static}.channel.watch{grid-template-areas:"turf" "player" "switch" "interact" "board" "chat" "streamer" "next"}.watch .turf-strip{grid-area:turf}.watch-stage{display:contents}.watch-stage>:first-child{grid-area:player;min-width:0}.watch-switch{grid-area:switch;display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px;padding-top:16px}.watch-switch button{position:relative;min-height:44px}.channel.watch:is([data-pane=chat],[data-pane=board]) .watch-interact,.channel.watch:is([data-pane=play],[data-pane=board])>.watch-side>.chat,.channel.watch:is([data-pane=play],[data-pane=chat])>.watch-side>.board-panel{display:none}:is(.watch,.watch-side)>.chat,.watch-side>.board-panel{margin-top:16px}.streamer-bar{border-bottom:0;border-top:1px solid var(--line);margin-top:24px}}
 /* Upright phones and tablets: the video stays pinned while the page scrolls under it. The player's
    shell dissolves into the page grid so the frame can stick for the page's whole height. Sideways,
    the video would fill the screen, so it scrolls. */
-@media(max-width:959px) and (orientation:portrait){.watch-player:has(>.live-shell),.watch-player>.live-shell{display:contents}.channel.watch{grid-template-areas:"turf" "player" "details" "switch" "interact" "chat" "streamer" "next"}.watch .live-shell>.live-player{grid-area:player;min-width:0;position:sticky;top:0;z-index:5}.watch .live-shell>.live-details{grid-area:details;min-width:0}}
+@media(max-width:959px) and (orientation:portrait){.watch-player:has(>.live-shell),.watch-player>.live-shell{display:contents}.channel.watch{grid-template-areas:"turf" "player" "details" "switch" "interact" "board" "chat" "streamer" "next"}.watch .live-shell>.live-slot{grid-area:player;min-width:0;position:sticky;top:0;z-index:5}.watch .live-shell>.live-details{grid-area:details;min-width:0}}
 /* Wider screens: the player's shell dissolves into the stage so the war note can sit under the
    streamer bar, keeping the channel's name and Follow next to the video. */
 @media(min-width:960px){.watch-stage{display:flex;flex-direction:column}.watch-stage>.watch-player:has(>.live-shell),.watch-stage>.watch-player>.live-shell,.watch-stage>.watch-player>.live-shell>.live-details{display:contents}.watch-stage .war-activity{order:1}}
+/* Theater and Hide chat sit in the player (PlayerView), above the browser's control bar. Hidden, they
+   take no clicks; the pointer moving or the keyboard shows them. */
+.player-view{position:absolute;right:8px;bottom:56px;z-index:2;display:flex;gap:8px;opacity:0;pointer-events:none;transition:opacity .15s}
+.player-view.shown,.player-view:has(:focus-visible){opacity:1;pointer-events:auto}
+@media(hover:hover){.player-view:hover{opacity:1;pointer-events:auto}}
+.player-view button,.player-view button:hover:not(:disabled){background:rgba(7,8,11,.78)}.player-full{min-width:44px;padding:0;display:grid;place-items:center}
+/* Chrome only greys out its own full-screen button for controlsList=nofullscreen; ours replaces it. */
+.live-player video[controlslist~=nofullscreen]::-webkit-media-controls-fullscreen-button{display:none}
+.live-player.ad-on .player-view{right:calc(32% + 8px);bottom:calc(32% + 56px)}
+/* Without a player that holds them (WatchView): a row under the stream's details on wide screens.
+   Touch screens keep the row too, outside theater: there is no pointer to reveal the others.
+   Phones have the Play / Board / Chat switch and the video's own full screen. */
+.watch-view{display:none}
+@media(min-width:960px){
+.watch-stage:not(:has(.player-view,.live-player.player-loading))>.watch-view{display:flex}
+.watch-stage>.watch-view{justify-content:flex-end;gap:8px;padding-top:8px}
+.channel.watch[data-chat=hidden]{grid-template-columns:minmax(0,1fr);grid-template-areas:"player" "streamer" "board" "interact" "next"}
+.channel.watch[data-chat=hidden]>.watch-side>.chat{display:none}
+/* Chat's column no longer limits the width, so keep the whole picture on screen. */
+.channel.watch[data-chat=hidden]:not(:fullscreen) .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:calc(100dvh - 160px)}
+.channel.watch:fullscreen{max-width:none;padding:0;gap:0;grid-template-rows:100dvh;grid-template-areas:"player chat";overflow:hidden;background:#000}
+.channel.watch[data-chat=hidden]:fullscreen{grid-template-areas:"player"}
+.channel.watch:fullscreen .watch-main{display:block;grid-area:player;min-width:0;height:100dvh}
+.channel.watch:fullscreen .watch-main>:not(.watch-stage),.channel.watch:fullscreen .streamer-bar,.channel.watch:fullscreen .live-details>:not(.turnstile){display:none}
+/* Anything taller than the screen (a co-stream, the security check) scrolls instead of being clipped. */
+.channel.watch:fullscreen .watch-stage{height:100%;overflow-y:auto;justify-content:safe center}
+/* One stream fills the screen, leaving room for the security check so it is seen and the view counts;
+   co-stream tiles and an ad break keep their own sizes. */
+.channel.watch:fullscreen .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:100dvh}
+.channel.watch:fullscreen:has(.turnstile) .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:calc(100dvh - 100px)}
+/* A hosted stream shows the taller, compact check. */
+.channel.watch:fullscreen:has(.hosting .turnstile) .watch-player:not(.costream) .live-player.focused:not(.ad-on)>video{max-height:calc(100dvh - 172px)}
+.channel.watch:fullscreen .live-player:has(.player-view:not(.shown))>video{cursor:none}
+.channel.watch:fullscreen .watch-stage>.watch-view{padding:4px 8px}
+.channel.watch:fullscreen .hosting-bar,.channel.watch:fullscreen>.watch-next{display:none}
+.channel.watch:fullscreen>.watch-side>.chat{position:static;height:100dvh;max-height:none;border-radius:0}
+/* Theater keeps the board only where it sits over chat. */
+.channel.watch:fullscreen>.watch-side>.board-panel{display:none}
+/* The board over chat (components/Board.tsx): they share chat's column. Chat is never smaller than its own parts, the board keeps a usable height, and a column too short for both scrolls. */
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel){grid-area:chat;position:sticky;top:84px;height:calc(100dvh - 108px);max-height:920px;display:flex;flex-direction:column;gap:12px;overflow-y:auto}
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side>.board-panel{display:block;flex:0 1 auto;min-height:0;overflow-y:auto;margin:0}
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel)>.chat{position:relative;top:auto;flex:1 0 468px;height:auto;max-height:none}
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel) .chat-messages{flex:1 1 0px;min-height:96px}
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side>.board-panel:has(.board-grid){min-height:160px}
+/* The panel scrolls here, so its message sits past the panel's own padding. */
+.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side>.board-panel>.form-message{bottom:-12px}
+.channel.watch[data-board=side]:fullscreen:not([data-chat=hidden])>.watch-side:has(>.board-panel){position:static;height:100dvh;max-height:none;gap:0}
+}
+/* The week's most loyal fold away while the board is open, so board and chat keep a usable height. */
+@media(min-width:960px){.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel .board-grid) .effort-leaders{display:none}}
+@media(min-width:960px) and (max-height:840px){.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel)>.chat{flex-basis:356px}.channel.watch[data-board=side]:not([data-chat=hidden])>.watch-side:has(>.board-panel) .chat-messages{min-height:80px}}
+@media(min-width:960px) and (hover:none){.channel.watch:not(:fullscreen) .watch-stage>.watch-view{display:flex}}
+.watch-side>.board-panel{grid-area:board;min-width:0;margin-bottom:0}
 .watch-interact{grid-area:interact;min-width:0;display:flex;flex-direction:column;gap:16px}
 .watch-interact:has(> *){padding-top:24px}
 .streamer-tags{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0 0}

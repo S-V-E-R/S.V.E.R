@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
+process.chdir(path.join(__dirname, "..")); // Paths below are from the repo root, wherever this is run from.
 const webRequire = createRequire(path.resolve("apps/web/package.json"));
-const { JSDOM } = require(process.argv[2] || "jsdom");
+const { JSDOM } = process.argv[2] ? require(process.argv[2]) : webRequire("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/" });
 global.window = dom.window;
 global.document = dom.window.document;
@@ -21,13 +22,27 @@ function compile(file, dependencies = {}) {
   const compiled = { exports: {} };
   vm.runInThisContext(`(function(require,module,exports){${source}\n})`, { filename: file })(name => {
     if (name === "next/link") return ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children);
-    if (name === "next/navigation") return { usePathname: () => pathname };
+    if (name === "next/navigation") return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push() {}, replace() {}, refresh() {} }) };
     if (name === "next/image") return ({ unoptimized, ...props }) => React.createElement("img", props);
     if (dependencies[name]) return dependencies[name];
     if (name.startsWith(".")) { const resolved=path.resolve(path.dirname(file),name); return compile(fs.existsSync(resolved+".tsx") ? resolved+".tsx" : resolved+".ts"); }
     return webRequire(name);
   }, compiled, compiled.exports);
   return compiled.exports;
+}
+// The script policy (docs/ADMIN.md): a fresh nonce per request, enforced on staff pages, reported elsewhere.
+async function checkScriptPolicy() {
+  const { NextRequest } = webRequire("next/server");
+  const { proxy } = compile("apps/web/proxy.ts");
+  const headers = async route => (await proxy(new NextRequest(`http://localhost${route}`))).headers;
+  const [admin, again, about, embed] = await Promise.all(["/admin", "/admin/money", "/about", "/embed/x"].map(headers));
+  const nonce = policy => policy.match(/script-src 'nonce-([\w-]{36})' 'strict-dynamic'/)[1];
+  assert.notEqual(nonce(admin.get("content-security-policy")), nonce(again.get("content-security-policy")));
+  assert.match(admin.get("content-security-policy"), /^object-src 'none'; base-uri 'self'; frame-ancestors 'none'; /, "it replaces the site policy, so it repeats it");
+  for (const page of [about, embed]) {
+    assert.ok(nonce(page.get("content-security-policy-report-only")));
+    assert.equal(page.get("content-security-policy"), null);
+  }
 }
 const icons = compile("apps/web/components/shell/Icons.tsx");
 const chrome = compile("apps/web/components/shell/Chrome.tsx", { "./Icons": icons });
@@ -68,7 +83,7 @@ async function render(route, signedIn = false) {
     // top-bar player menu (docs/DESIGN.md "Layout"). Only destinations that exist are listed.
     await render("/settings/profile", true);
     const navLabels = [...document.querySelectorAll('aside .nav-item')].map(item => item.querySelector(':scope > span:last-child')?.textContent);
-    assert.deepEqual(navLabels, ['Home', 'Browse', 'MAGNet', 'War map', 'Factions']);
+    assert.deepEqual(navLabels, ['Home', 'Browse', 'MAGNet', 'Beacons', 'War map', 'Factions']);
     assert.equal(document.querySelectorAll('aside [aria-disabled="true"]').length, 0);
     const menuLinks = [...document.querySelectorAll('details.player-menu nav a')].map(a => a.textContent);
     assert.deepEqual(menuLinks, ['My channel', 'Following', 'Creator Studio', 'Valor', 'Settings', 'Account security']);
@@ -86,7 +101,8 @@ async function render(route, signedIn = false) {
     await act(async () => toggle().click());
     await render("/following", true);
     assert.equal(toggle().getAttribute("aria-expanded"), "false");
-    console.log("Shell checks passed: public/auth/application layouts, shared footer, active links, drawer focus/Escape and navigation closure.");
+    await checkScriptPolicy();
+    console.log("Shell checks passed: script policy, public/auth/application layouts, shared footer, active links, drawer focus/Escape and navigation closure.");
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

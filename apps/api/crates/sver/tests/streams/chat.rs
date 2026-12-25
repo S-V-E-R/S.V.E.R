@@ -41,10 +41,14 @@ pub async fn call(
     if let Some(token) = token {
         request = request.header("cookie", format!("sver_dev={token}"));
     }
-    let response = sver::router(e.app.clone())
-        .oneshot(request.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
+    // Its own task, as a server would run it: the handler's stack doesn't stack on the test's, which
+    // is already deep in `exercise` (the lifecycle test overflowed a worker's stack without this).
+    let response = tokio::spawn(
+        sver::router(e.app.clone()).oneshot(request.body(Body::from(body.to_string())).unwrap()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     (
@@ -78,11 +82,18 @@ pub(super) async fn next_json(
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
 ) -> Value {
-    let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+    let next = async {
+        loop {
+            // The server's keep-alive pings arrive between events.
+            let frame = ws.next().await.unwrap().unwrap();
+            if !frame.is_ping() {
+                return frame;
+            }
+        }
+    };
+    let frame = tokio::time::timeout(Duration::from_secs(20), next)
         .await
-        .expect("socket event")
-        .unwrap()
-        .unwrap();
+        .expect("socket event");
     serde_json::from_str(frame.to_text().unwrap()).unwrap()
 }
 
@@ -501,16 +512,41 @@ pub async fn exercise(e: &Env) {
         (
             line["protected"].clone(),
             line["moderator"].clone(),
+            line["editor"].clone(),
             line["role"].clone(),
         )
     };
-    assert_eq!(line().await, (json!(true), json!(true), json!("moderator")));
+    assert_eq!(
+        line().await,
+        (json!(true), json!(true), json!(false), json!("moderator"))
+    );
     e.sql("DELETE FROM channel_moderators WHERE user_id='chat-mod'")
         .await;
     assert_eq!(
         line().await,
-        (json!(false), json!(false), json!("moderator"))
+        (json!(false), json!(false), json!(false), json!("moderator"))
     );
+    // An editor's lines carry the Editor badge, live, without making them protected.
+    e.sql("INSERT INTO channel_editors(channel_id,user_id) VALUES('stream-owner','chat-mod')")
+        .await;
+    assert_eq!(
+        line().await,
+        (json!(false), json!(false), json!(true), json!("moderator"))
+    );
+    // A player card opened from this channel's chat shows the person's role here; only the
+    // owner is the Broadcaster.
+    let card = |path: &'static str| async move { call(e, "GET", path, None, Value::Null).await.1 };
+    let editor_card = card("/api/users/ChatMod/card?channel=streamer").await;
+    assert_eq!(
+        editor_card["in_channel"],
+        json!({"channel": "Streamer", "role": null, "editor": true, "vip": false, "sub": null}),
+        "{editor_card}"
+    );
+    let owner_card = card("/api/users/streamer/card?channel=streamer").await;
+    assert_eq!(owner_card["in_channel"]["role"], "owner", "{owner_card}");
+    assert!(card("/api/users/ChatMod/card").await["in_channel"].is_null());
+    e.sql("DELETE FROM channel_editors WHERE user_id='chat-mod'")
+        .await;
 
     // A slow-mode refusal says when to send again.
     e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%'")
@@ -520,7 +556,116 @@ pub async fn exercise(e: &Env) {
     let (status, slowed) = say(e, &plain, "slow two").await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
     assert!(slowed["retry"].as_u64().is_some_and(|s| s > 0), "{slowed}");
-    e.sql("UPDATE chat_settings SET slow_mode_seconds=0 WHERE channel_id='stream-owner'")
+
+    // VIPs (docs/LIVE_STREAMS.md "VIPs"): a moderator makes the slowed chatter a VIP, who then
+    // skips slow mode, the link block and subscribers-only chat, but not banned words. Ordinary
+    // chatters can't hand it out, and it needs a verified account.
+    // The general send cap still applies to VIPs, so it's cleared between bursts here; the
+    // slow-mode turn from above is kept.
+    let vip_path = "/api/channels/streamer/vips";
+    assert_eq!(
+        call(
+            e,
+            "POST",
+            vip_path,
+            Some(&plain),
+            json!({"username":"ChatTroll"})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    e.sql("INSERT INTO channel_moderators(channel_id,user_id) VALUES('stream-owner','chat-mod')")
+        .await;
+    assert_eq!(
+        call(
+            e,
+            "POST",
+            vip_path,
+            Some(&moderator),
+            json!({"username":"Unverified"})
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (status, added) = call(
+        e,
+        "POST",
+        vip_path,
+        Some(&moderator),
+        json!({"username":"ChatPlain"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    let (status, view) = call(
+        e,
+        "GET",
+        "/api/channels/streamer/chat/moderation",
+        Some(&moderator),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["vips"][0]["username"], "ChatPlain", "{view}");
+    assert!(
+        view["log"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["action"] == "add_vip")
+    );
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-second:%' OR key LIKE 'chat-ten:%'")
+        .await;
+    let (status, sent) = say(e, &plain, "vip skips slow mode").await;
+    assert_eq!(status, StatusCode::OK, "{sent}");
+    e.sql("UPDATE chat_settings SET block_links=true, subs_only=true, banned_words='{zorp}' WHERE channel_id='stream-owner'").await;
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-second:%' OR key LIKE 'chat-ten:%'")
+        .await;
+    assert_eq!(
+        say(e, &plain, "vip link example.com").await.0,
+        StatusCode::OK
+    );
+    assert_eq!(say(e, &plain, "zorp").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        say(e, &troll, "troll in subs-only").await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, history) = call(e, "GET", "/api/channels/streamer/chat", None, Value::Null).await;
+    let vip_line = history["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["body"] == "vip link example.com")
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (vip_line["vip"].clone(), vip_line["protected"].clone()),
+        (json!(true), json!(false)),
+        "a VIP badge protects nobody"
+    );
+    let vip_card = card("/api/users/ChatPlain/card?channel=streamer").await;
+    assert_eq!(vip_card["in_channel"]["vip"], true, "{vip_card}");
+    // Removed, they're back under the rules.
+    let removed = call(
+        e,
+        "DELETE",
+        &format!("{vip_path}/ChatPlain"),
+        Some(&moderator),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(removed.0, StatusCode::OK, "{}", removed.1);
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-second:%' OR key LIKE 'chat-ten:%'")
+        .await;
+    assert_eq!(
+        say(e, &plain, "no longer a vip").await.0,
+        StatusCode::FORBIDDEN
+    );
+    e.sql("UPDATE chat_settings SET slow_mode_seconds=0, block_links=false, subs_only=false, banned_words='{}' WHERE channel_id='stream-owner'").await;
+    e.sql("DELETE FROM channel_moderators WHERE user_id='chat-mod'")
+        .await;
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%'")
         .await;
 
     // MAGNet merged with this channel: its linked-platform lines stay in the channel's own chat.
@@ -556,4 +701,176 @@ pub async fn exercise(e: &Env) {
     e.sql("DELETE FROM chat_messages").await;
     // Later lifecycle checks update every user row, so leave only the stream owner behind.
     e.sql("DELETE FROM users WHERE id LIKE 'chat-%'").await;
+}
+
+/// Each stream starts with a fresh chat, for pages already open too, unless the channel keeps its
+/// past chat (docs/LIVE_STREAMS.md, "Fresh chat each stream").
+pub async fn fresh_each_stream(e: &Env, key: &str) {
+    e.sql("DELETE FROM chat_messages WHERE channel_id='stream-owner'")
+        .await;
+    e.sql("DELETE FROM outside_chat_messages WHERE channel_id='stream-owner'")
+        .await;
+    // A new viewer for each line: one person may only send two a second.
+    let line = |n: u8, body: &'static str| async move {
+        let viewer = person(e, &format!("fresh-{n}"), &format!("FreshViewer{n}"), true).await;
+        let (status, sent) = say(e, &viewer, body).await;
+        assert_eq!(status, StatusCode::OK, "{sent}");
+        sent["message"]["id"].clone()
+    };
+    let goes_live = |client: &'static str| async move {
+        assert_eq!(e.hook(key, client, "publish").await, StatusCode::OK);
+        for bytes in [1000, 2000] {
+            e.publishing(key, client, bytes);
+            sver::streams::tick(&e.app).await.unwrap();
+        }
+        assert_eq!(e.mine().await["broadcast"]["state"], "LIVE");
+    };
+    // The media server goes quiet, and the minute to reconnect (or to start) runs out.
+    let ends = || async {
+        e.fake.lock().unwrap().streams.clear();
+        sver::streams::tick(&e.app).await.unwrap();
+        e.sql(
+            "UPDATE broadcasts SET reconnect_deadline=clock_timestamp() WHERE state='RECONNECTING'",
+        )
+        .await;
+        e.sql("UPDATE broadcasts SET startup_deadline=clock_timestamp() WHERE state='STARTING'")
+            .await;
+        sver::streams::tick(&e.app).await.unwrap();
+        assert_eq!(e.mine().await["broadcast"]["state"], "ENDED");
+    };
+    let shown = || async {
+        bodies(
+            &call(e, "GET", "/api/channels/streamer/chat", None, Value::Null)
+                .await
+                .1,
+        )
+    };
+    let settings = |extra: Value| async move {
+        let mut body = json!({"slow_mode_seconds":0,"block_links":false,"banned_words":[]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (status, saved) = e
+            .request(
+                "PUT",
+                "/api/channels/streamer/chat/settings",
+                body,
+                true,
+                true,
+                false,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        e.call("GET", "/api/channels/streamer/chat/moderation", Value::Null)
+            .await["settings"]["keep_history"]
+            .clone()
+    };
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = sver::router(e.app.clone());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap()
+    });
+    let mut request = format!("ws://{address}/api/chat/ws?channel=streamer")
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("origin", e.app.config.origin.parse().unwrap());
+
+    // Chat from before the stream, with a pin and a line from a linked platform.
+    let pinned = line(1, "from last time").await;
+    e.sql("INSERT INTO outside_chat_messages(id,channel_id,platform,sender_id,sender_name,sender_login,body) VALUES('twitch:fresh','stream-owner','twitch','f1','Fresh','fresh','from Twitch last time')").await;
+    let (status, _) = e
+        .request(
+            "PUT",
+            "/api/channels/streamer/chat/pin",
+            json!({"message_id":pinned}),
+            true,
+            true,
+            false,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (mut open, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let before = next_json(&mut open).await;
+    assert_eq!(bodies(&before), ["from last time", "from Twitch last time"]);
+    let earlier = before["starts_after"].as_i64().unwrap();
+
+    // A new stream clears it, on pages already open too. The pin stays.
+    goes_live("fresh-1").await;
+    let fresh = next_of(&mut open, "snapshot").await;
+    // Every later load says the same start, so a page that missed this frame clears too.
+    let start = fresh["starts_after"].as_i64().unwrap();
+    assert!(start > earlier, "a new stream starts later");
+    let (_, read) = call(e, "GET", "/api/channels/streamer/chat", None, Value::Null).await;
+    assert_eq!(read["starts_after"], start);
+    assert_eq!(fresh["messages"], json!([]));
+    assert_eq!(fresh["pinned"]["id"], pinned);
+    assert!(fresh["emotes"].is_array());
+    assert!(shown().await.is_empty());
+    line(2, "hello stream").await;
+    assert_eq!(
+        next_of(&mut open, "message").await["message"]["body"],
+        "hello stream"
+    );
+    assert_eq!(shown().await, ["hello stream"]);
+
+    // A dropped connection that comes back is the same stream: its chat goes on.
+    assert_eq!(e.hook(key, "fresh-1", "unpublish").await, StatusCode::OK);
+    goes_live("fresh-2").await;
+    line(3, "still here").await;
+    loop {
+        let frame = next_json(&mut open).await;
+        assert_ne!(frame["type"], "snapshot", "a reconnect clears nothing");
+        if frame["type"] == "message" {
+            break;
+        }
+    }
+    // Offline, and after a start that never went live, the last stream's chat is still there.
+    ends().await;
+    assert_eq!(shown().await, ["hello stream", "still here"]);
+    assert_eq!(e.hook(key, "fresh-failed", "publish").await, StatusCode::OK);
+    ends().await;
+    assert_eq!(shown().await, ["hello stream", "still here"]);
+
+    // Kept: everything from before shows again, and the next stream leaves open pages alone.
+    assert_eq!(settings(json!({})).await, false, "fresh is the default");
+    assert_eq!(settings(json!({"keep_history":true})).await, true);
+    assert_eq!(settings(json!({})).await, true, "left out, it stays");
+    let all = [
+        "from last time",
+        "from Twitch last time",
+        "hello stream",
+        "still here",
+    ];
+    assert_eq!(shown().await, all);
+    let (_, read) = call(e, "GET", "/api/channels/streamer/chat", None, Value::Null).await;
+    assert_eq!(read["starts_after"], 0, "nothing is left out");
+    goes_live("fresh-3").await;
+    assert_eq!(shown().await, all);
+    line(4, "third stream").await;
+    loop {
+        let frame = next_json(&mut open).await;
+        assert_ne!(frame["type"], "snapshot", "a kept chat isn't cleared");
+        if frame["type"] == "message" {
+            break;
+        }
+    }
+    // Turned off again: only this stream's.
+    assert_eq!(settings(json!({"keep_history":false})).await, false);
+    assert_eq!(shown().await, ["third stream"]);
+
+    ends().await;
+    server.abort();
+    e.sql("DELETE FROM chat_messages WHERE channel_id='stream-owner'")
+        .await;
+    e.sql("DELETE FROM outside_chat_messages WHERE id='twitch:fresh'")
+        .await;
 }

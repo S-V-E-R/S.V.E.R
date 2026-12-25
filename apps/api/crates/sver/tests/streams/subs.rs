@@ -15,7 +15,7 @@ use tower::ServiceExt;
 
 const CHANNEL: &str = "/api/channels/streamer";
 
-async fn event(e: &Env, event: Value) -> StatusCode {
+pub async fn event(e: &Env, event: Value) -> StatusCode {
     let body = event.to_string();
     let signature = sver::stripe::sign(
         "whsec_synthetic",
@@ -89,6 +89,135 @@ async fn say(e: &Env, token: &str, body: &str) -> (StatusCode, Value) {
 async fn months(e: &Env, user: &str) -> i32 {
     sqlx::query_scalar("SELECT coalesce((SELECT months FROM channel_subs WHERE channel_id='stream-owner' AND user_id=$1),0)")
         .bind(user).fetch_one(&e.app.db).await.unwrap()
+}
+/// Support influence so far: (rows, points).
+async fn supporters(e: &Env) -> (i64, i64) {
+    sqlx::query_as(
+        "SELECT count(*),coalesce(sum(points),0)::bigint FROM faction_influence WHERE source='support'",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap()
+}
+
+/// Paid support counts toward the streamer's faction influence (docs/FACTIONS.md "Influence"):
+/// each supporter once a day, never by amount, while watching live as a Trusted viewer. A card
+/// gift or subscription counts if they were watching as Checkout opened; a refund adds nothing.
+/// Runs in its own database (`support_influence`), so its war season and append-only influence
+/// never reach the other tests.
+pub async fn influence(e: &Env) {
+    for statement in [
+        // The streamer can earn and is live in Art for Aetheron while a war week runs.
+        "INSERT INTO payout_accounts(user_id,stripe_account,details_submitted,payouts_enabled) VALUES('stream-owner','acct_test_owner',true,true)",
+        "INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES('stream-owner','aetheron',now(),now())",
+        "INSERT INTO stream_settings(owner_id,title,category_id) VALUES('stream-owner','Painting','art')",
+        "INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,alert_state,observed_at) VALUES('sb-live','stream-owner','sb-live',1,'LIVE','s','v','c',now(),now(),now(),'skipped',now()+interval '1 hour')",
+        "INSERT INTO faction_seasons(number,starts_at,ends_at,next_starts_at) VALUES(1,now()-interval '1 hour',now()+interval '30 days',now()+interval '37 days')",
+        "INSERT INTO faction_weeks(season_id,starts_at,ends_at) SELECT id,now()-interval '1 hour',now()+interval '6 days' FROM faction_seasons",
+        "INSERT INTO faction_territories(season_id,genre,holder) SELECT s.id,g.id,g.home FROM faction_seasons s,faction_genres g",
+        // The day's Territory Spotlight doubles its genre; keep it off Art.
+        "INSERT INTO faction_spotlights(day,genre) SELECT d::date,'music' FROM generate_series((now() AT TIME ZONE 'utc')::date,(now() AT TIME ZONE 'utc')::date+1,interval '1 day') d",
+    ] {
+        e.sql(statement).await;
+    }
+    let ally = person(e, "sb-ally", "SbAlly", true).await;
+    let away = person(e, "sb-away", "SbAway", true).await;
+    let card = person(e, "sb-card", "SbCard", true).await;
+    let subber = person(e, "sb-subber", "SbSubber", true).await;
+    fund(e, "sb-ally", 1_000).await;
+    fund(e, "sb-away", 1_000).await;
+    e.sql("INSERT INTO playback_leases(broadcast_id,viewer_key,expires_at,level,signed_in,verified) SELECT 'sb-live','u:'||id,now()+interval '10 minutes','trusted',true,true FROM users WHERE id IN ('sb-ally','sb-card','sb-subber')").await;
+
+    // A Valor month while watching counts the subscriber once (the demo tuning's 2 points).
+    let month = || json!({"tier": 1, "pay": "valor", "id": id()});
+    let (status, body) = post(e, &ally, "/subscription", month()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(supporters(e).await, (1, 2));
+    // Their tribute the same day adds nothing; nor does paying without watching.
+    let (status, body) = post(
+        e,
+        &ally,
+        "/chat",
+        json!({"id": id(), "body": "For the stream!", "tribute": 50}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(e, &away, "/subscription", month()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(supporters(e).await, (1, 2), "once a day, and only watching");
+
+    // A card gift counts a gifter watching as Checkout opened, though their playback has lapsed by
+    // the time Stripe confirms. A replayed or refunded payment adds nothing.
+    let (status, body) = post(
+        e,
+        &card,
+        "/gifts",
+        json!({"tier": 1, "count": 1, "recipient": "SbAway", "pay": "card"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let session = format!("cs_test_{}", e.fake.lock().unwrap().stripe.len());
+    e.sql("UPDATE playback_leases SET expires_at=now()-interval '1 second' WHERE broadcast_id='sb-live'").await;
+    let paid = json!({"id": "evt_sb_watch_gift", "type": "checkout.session.completed", "data": {"object": {
+        "id": session, "payment_status": "paid", "amount_total": 499, "payment_intent": "pi_sb_watch_gift"}}});
+    assert_eq!(event(e, paid.clone()).await, StatusCode::OK);
+    let again = json!({"id": "evt_sb_watch_gift_again", "type": "checkout.session.completed", "data": paid["data"]});
+    assert_eq!(event(e, again).await, StatusCode::OK);
+    assert_eq!(supporters(e).await, (2, 4));
+    let refund = json!({"id": "evt_sb_watch_refund", "type": "charge.refunded", "data": {"object": {
+        "payment_intent": "pi_sb_watch_gift", "amount": 499, "amount_refunded": 499}}});
+    assert_eq!(event(e, refund).await, StatusCode::OK);
+    assert_eq!(
+        supporters(e).await,
+        (2, 4),
+        "a refund neither adds nor takes back"
+    );
+
+    // A card subscription's first invoice carries what Checkout saw; a renewal counts only a
+    // subscriber watching when Stripe charges.
+    e.sql("UPDATE playback_leases SET expires_at=now()+interval '10 minutes' WHERE viewer_key='u:sb-subber'").await;
+    let (status, body) = post(
+        e,
+        &subber,
+        "/subscription",
+        json!({"tier": 1, "pay": "card"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let form = e.fake.lock().unwrap().stripe.last().unwrap().1.clone();
+    assert!(form.contains("sver_watched%5D=sb-live"), "{form}");
+    e.sql("UPDATE playback_leases SET expires_at=now()-interval '1 second' WHERE broadcast_id='sb-live'").await;
+    let mut first = invoice(
+        "in_sb_watch",
+        "sb-subber",
+        1,
+        499,
+        "subscription_create",
+        30,
+    );
+    let details = &mut first["data"]["object"]["parent"]["subscription_details"];
+    details["subscription"] = json!("sub_sb_watch");
+    details["metadata"]["sver_watched"] = json!("sb-live");
+    assert_eq!(event(e, first).await, StatusCode::OK);
+    assert_eq!(supporters(e).await, (3, 6));
+    let mut renewal = invoice("in_sb_away", "sb-away", 1, 499, "subscription_cycle", 30);
+    renewal["data"]["object"]["parent"]["subscription_details"]["subscription"] =
+        json!("sub_sb_away");
+    assert_eq!(event(e, renewal).await, StatusCode::OK);
+    assert_eq!(supporters(e).await, (3, 6), "nobody watched the renewal");
+    let elsewhere: i64 = sqlx::query_scalar("SELECT count(*) FROM faction_influence WHERE source='support' AND (user_id<>'stream-owner' OR faction<>'aetheron' OR genre<>'art')")
+        .fetch_one(&e.app.db).await.unwrap();
+    assert_eq!(
+        elsewhere, 0,
+        "the streamer's side, in the genre they stream"
+    );
+    let unbalanced: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM (SELECT unit FROM ledger_entries GROUP BY unit HAVING sum(amount)<>0) u",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(unbalanced, 0);
 }
 
 pub async fn exercise(e: &Env) {
@@ -271,6 +400,16 @@ pub async fn exercise(e: &Env) {
     assert_eq!(
         kept["mine"]["tier"], 1,
         "a $0 trial for a higher tier doesn't raise the gifted month's tier"
+    );
+    let posts = || e.fake.lock().unwrap().keys.len();
+    let before = posts();
+    let (status, refused) = post(e, &keeper, "/subscription/upgrade", json!({"tier": 3})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(posts(), before, "Stripe isn't asked to change the plan");
+    assert_eq!(
+        mine(e, &keeper).await["mine"]["tier"],
+        1,
+        "no upgrade before the first card charge"
     );
     let mails = || async {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mail_jobs WHERE user_id='sb-gifter'")
@@ -518,6 +657,35 @@ pub async fn exercise(e: &Env) {
     );
     assert_eq!(mine(e, &outsider).await["mine"]["tier"], 2);
 
+    // While the channel is restricted, a renewal and a gift already at checkout still count for the
+    // viewer, but the streamer earns nothing, and a refund takes nothing from them.
+    let (status, started) = post(
+        e,
+        &gifter,
+        "/gifts",
+        json!({"tier": 2, "count": 1, "recipient": "@SbOutsider", "pay": "card"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let session = format!("cs_test_{}", e.fake.lock().unwrap().stripe.len());
+    e.sql("INSERT INTO profiles(user_id,display_name,restricted_until) VALUES('stream-owner','Streamer',now()+interval '1 day') ON CONFLICT(user_id) DO UPDATE SET restricted_until=EXCLUDED.restricted_until").await;
+    let before = balance(e, "usd:earnings:stream-owner").await;
+    let renewal = invoice("in_sb_held", "sb-keeper", 1, 499, "subscription_cycle", 30);
+    assert_eq!(event(e, renewal).await, StatusCode::OK);
+    let gift = json!({"id": "evt_sb_held", "type": "checkout.session.completed", "data": {"object": {
+        "id": session, "payment_status": "paid", "amount_total": 999, "payment_intent": "pi_sb_held"}}});
+    assert_eq!(event(e, gift).await, StatusCode::OK);
+    assert_eq!(months(e, "sb-keeper").await, 2);
+    assert_eq!(months(e, "sb-out").await, 2);
+    e.sql("UPDATE profiles SET restricted_until=NULL WHERE user_id='stream-owner'")
+        .await;
+    for (intent, amount) in [("pi_in_sb_held", 499), ("pi_sb_held", 999)] {
+        let refund = json!({"id": format!("evt_{intent}"), "type": "charge.refunded", "data": {"object": {
+            "payment_intent": intent, "amount": amount, "amount_refunded": 200}}});
+        assert_eq!(event(e, refund).await, StatusCode::OK);
+    }
+    assert_eq!(balance(e, "usd:earnings:stream-owner").await, before);
+
     // A full refund of a subscription payment reverses the streamer's share. Refunding an older
     // month leaves the later paid month; refunding the latest payment ends benefits and renewal.
     let before = balance(e, "usd:earnings:stream-owner").await;
@@ -537,6 +705,62 @@ pub async fn exercise(e: &Env) {
         "payment_intent": "pi_in_sb_3", "amount": 1_500, "amount_refunded": 1_500}}});
     assert_eq!(event(e, latest).await, StatusCode::OK);
     assert_eq!(mine(e, &gifter).await["mine"], Value::Null);
+
+    // Under 18, an upgrade counts toward the $50 a month: the price difference now, and a renewal
+    // still due this month at its new price.
+    let teen = person(e, "sb-teen", "SbTeen", true).await;
+    for statement in [
+        "UPDATE users SET date_of_birth=current_date - interval '15 years' WHERE id='sb-teen'",
+        "INSERT INTO guardian_consents(user_id) VALUES('sb-teen')",
+        "INSERT INTO channel_subs(channel_id,user_id,tier,paid_through,months,stripe_subscription) VALUES('stream-owner','sb-teen',1,(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC'-interval '1 millisecond',1,'sub_sb_teen')",
+        "INSERT INTO checkout_sessions(id,user_id,kind,amount_cents,status) VALUES('cs_sb_teen','sb-teen','valor',3502,'paid')",
+    ] {
+        e.sql(statement).await;
+    }
+    let upgrade = || post(e, &teen, "/subscription/upgrade", json!({"tier": 2}));
+    let upgrades = || async {
+        sqlx::query_as::<_, (i16, i64)>(
+            "SELECT tier,(SELECT count(*) FROM checkout_sessions WHERE user_id='sb-teen' AND kind='sub') FROM channel_subs WHERE user_id='sb-teen'",
+        )
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+    };
+    let calls = || e.fake.lock().unwrap().stripe.len();
+    let before = calls();
+    let (status, refused) = upgrade().await;
+    assert_eq!(
+        (status, refused["field"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("cents")),
+        "one cent over: {refused}"
+    );
+    assert_eq!((calls(), upgrades().await), (before, (1, 0)), "not charged");
+    e.sql("UPDATE checkout_sessions SET amount_cents=3501 WHERE id='cs_sb_teen'")
+        .await;
+    // A declined charge changes nothing, and trying again gets a fresh idempotency key.
+    let key = || e.fake.lock().unwrap().keys.last().unwrap().clone();
+    e.fake.lock().unwrap().decline = Some("/v1/subscriptions/sub_sb_teen".into());
+    assert_ne!(upgrade().await.0, StatusCode::OK);
+    assert_eq!(upgrades().await, (1, 0));
+    let declined = key();
+    e.fake.lock().unwrap().decline = None;
+    let (status, upgraded) = upgrade().await;
+    assert_eq!(status, StatusCode::OK, "{upgraded}");
+    assert_ne!(key(), declined, "a new key for the retry");
+    assert_eq!(upgrades().await, (2, 1));
+    // Its invoice counts nothing twice, and counts it alone if Stripe's answer never arrived.
+    let paid = |id: &str| {
+        let mut paid = invoice(id, "sb-teen", 2, 300, "subscription_update", 60);
+        paid["data"]["object"]["parent"]["subscription_details"]["subscription"] =
+            json!("sub_sb_teen");
+        paid
+    };
+    assert_eq!(event(e, paid("in_sb_teen_1")).await, StatusCode::OK);
+    assert_eq!(upgrades().await, (2, 1));
+    e.sql("DELETE FROM checkout_sessions WHERE user_id='sb-teen' AND kind='sub'")
+        .await;
+    assert_eq!(event(e, paid("in_sb_teen_2")).await, StatusCode::OK);
+    assert_eq!(upgrades().await, (2, 1));
 
     let unbalanced: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM (SELECT unit FROM ledger_entries GROUP BY unit HAVING sum(amount)<>0) u",

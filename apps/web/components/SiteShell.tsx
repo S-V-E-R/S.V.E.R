@@ -65,7 +65,7 @@ export default function SiteShell({ account, alerts, actions, sidebar, banner, c
 // Every footer destination, grouped; Take It Down stays clearly visible (docs/DESIGN.md "Footer").
 const footerColumns = [
   ["S.V.E.R", [["/about", "About"], ["/factions", "Factions"], ["/roadmap", "Roadmap"], ["/guilds", "Guilds"], ["/wall", "The Wall"], ["/supporters", "Support S.V.E.R"]]],
-  ["Help & data", [["/help", "Help & FAQ"], ["/contact", "Contact"], ["/open-data", "Open data"], ["/developers", "Developers"], ["/crowdsync", "CrowdSync catalog"], ["/credits", "Credits"]]],
+  ["Help & data", [["/help", "Help & FAQ"], ["/contact", "Contact"], ["/open-data", "Open data"], ["/developers", "Developers"], ["/crowdsync", "CrowdSync"], ["/credits", "Credits"]]],
   ["Rules", [["/terms", "Terms"], ["/privacy", "Privacy"], ["/guidelines", "Guidelines"], ["/dmca", "Copyright & DMCA"], ["/take-it-down", "Take It Down requests"]]],
 ] as const;
 function SiteFooter() {

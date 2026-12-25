@@ -8,7 +8,7 @@ Live streams are recorded so people can catch up. Streamers keep their best mome
 
 ## Principles
 
-- **Transmux only.** Recordings, Highlights and clips reuse the stream's own video segments, the same ones SRS already produces for HLS. Nothing is re-encoded; Beacons (Module 9) are the platform's only re-encode. This keeps CPU near zero and quality identical to the live stream.
+- **Transmux only.** Recordings, Highlights and clips reuse the stream's own video segments, the same ones SRS already produces for HLS. Nothing is re-encoded; the platform's only re-encodes are Beacons (Module 9) and advertiser videos ([ADVERTISERS.md](ADVERTISERS.md)). This keeps CPU near zero and quality identical to the live stream.
 - **Private storage.** All media sits in private storage and plays through short-lived signed URLs. A file key is never guessable, and a URL is never public by itself. This fixes legacy's public bucket, where hidden and deleted media stayed reachable.
 - **Every setting is enforced.** Visibility, chat replay and clip permissions are checked on the server for every request. Legacy saved several of these settings but never enforced them.
 - **Deleting removes everything.** Deleting a recording or clip removes every file it owns (segments, thumbnail, playlist) and purges the CDN cache.
@@ -45,8 +45,8 @@ Live streams are recorded so people can catch up. Streamers keep their best mome
 - **Rate limits:** per viewer per hour and per channel. Exact numbers live in the private tuning config.
 - **Processing:** a background job joins the clip's segments into one MP4 with no re-encode (the 1-second keyframe interval keeps cuts clean) and takes a thumbnail. A single file is what link previews and embeds need.
 - **Titles** are up to 100 characters and go through the same automod as chat.
-- **Optional approval:** streamers can require approval before clips go public. Clips by the streamer and their mods skip the queue. Every approval and rejection is logged.
-- **Clips never expire.** They're short, and they're how channels get found. The streamer can delete any clip of their channel, and the clipper can delete their own.
+- **Optional approval:** streamers can require approval before clips go public. Clips by the streamer and their mods skip the queue. Every approval and rejection is logged. Rejecting deletes the clip, so it works only while the clip is waiting for approval.
+- **Clips never expire.** They're short, and they're how channels get found. The streamer can delete any clip of their channel, and the clipper can delete their own. Moderators can't delete clips. The clip saved as evidence for a timeout or ban ([LIVE_STREAMS.md](LIVE_STREAMS.md)) can't be deleted by anyone on the channel for its 90 days; a removal request, a copyright notice, staff action and account deletion still remove it.
 - **Each clip keeps** its channel, broadcast, category, faction, clipper, and the chat messages from its time window (copied at creation, since chat bodies expire after 7 days).
 - **Sharing:** every clip has its own page, an embed player, oEmbed, and preview tags so a link posted to Discord, X or Reddit shows the video, image and title. The player shows the channel name and a link to the live channel. Clips aren't watermarked, because that would need a re-encode.
 - **Beacons:** a clip can be turned into a Beacon in Module 9, which makes the 9:16 version. Only clips the streamer approves can become Beacons. The streamer picks the clip in Creator Studio, or with "Make a Beacon" on the clip's page. Choosing it is the approval, and it's logged. The Beacon carries the moving watermark. The clip itself stays a watermark-free transmux, and removing the clip removes its Beacons.
@@ -126,7 +126,7 @@ The Videos tab placeholder from [PROFILES.md](PROFILES.md) becomes a real tab wi
 
 ## Implementation and activation
 
-Module 8 is in development. The implementation uses a separate private object store, Postgres jobs, short-lived playback tickets and FFmpeg codec copy. Highlight limits are the approved 10/25/50/100 hours. Production activation and the complete acceptance run remain open.
+Module 8 runs in production and closed October 15, 2026 (see the top of this spec). The implementation uses a separate private object store, Postgres jobs, short-lived playback tickets and FFmpeg codec copy. Highlight limits are the approved 10/25/50/100 hours.
 
 `VOD_STORAGE` defaults to `disabled`. For production, configure `VOD_STORAGE=s3`, `VOD_SEGMENT_BASE` (the trusted private SRS HTTP origin), `VOD_S3_ENDPOINT`, `VOD_S3_BUCKET`, `VOD_S3_REGION`, `VOD_S3_ACCESS_KEY_ID`, `VOD_S3_SECRET_ACCESS_KEY`, and `VOD_TUNING_FILE` outside the repository. The bucket must have public access disabled and must differ from public profile storage. Its credentials need object read, write, delete and multipart permissions. Configure automatic abortion of incomplete multipart uploads after one day; that covers a process dying between S3 initiation and saving the upload ID.
 

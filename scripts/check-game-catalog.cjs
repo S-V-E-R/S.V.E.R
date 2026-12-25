@@ -105,7 +105,7 @@ const server=http.createServer(async(req,res)=>{
   assert.equal(await names.inputValue(),'Vale');assert.equal(invited,undefined,'Choosing a username must not send an invitation');
   await page.getByRole('button',{name:'Send invitation',exact:true}).click();
   await page.getByText('Saved.',{exact:true}).waitFor();assert.equal(invited.username,'Vale');
-  await names.fill('zz');await page.getByText('No other matching channels.',{exact:true}).waitFor();
+  await names.fill('zz');await page.getByText('No matching accounts.',{exact:true}).waitFor();
   assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   assert.deepEqual(errors,[]);await context.close();console.log(`${width}px: game/username suggestions, keyboard/touch selection, stale responses, save/invite, recovery, no overflow/errors.`);
  }

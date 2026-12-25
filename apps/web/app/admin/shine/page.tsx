@@ -13,6 +13,7 @@ const dollars = (cents: number) => `$${(cents / 100).toLocaleString(undefined, {
 export default function AdminShine() {
   const [items, setItems] = useState<Item[] | null>(null);
   const [links, setLinks] = useState<CharityLink[]>([]);
+  const [names, setNames] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const load = useCallback(async () => {
     const r = await send<{ items: Item[]; links: CharityLink[] }>("GET", "/api/admin/shine");
@@ -29,7 +30,7 @@ export default function AdminShine() {
   async function reviewLink(link: CharityLink, action: "approve" | "reject") {
     const note = action === "approve" ? "" : window.prompt("Why isn't this link approved? The streamer sees this.")?.trim();
     if (note === undefined || (action === "reject" && !note)) return;
-    const r = await send("POST", "/api/admin/shine/links", { url: link.url, action, note });
+    const r = await send("POST", "/api/admin/shine/links", { url: link.url, action, note, charity_name: action === "approve" ? names[link.url] ?? link.charity : undefined });
     setMessage(r.ok ? `${action === "approve" ? "Approved" : "Rejected"}: ${link.charity}.` : r.error);
     await load();
   }
@@ -47,11 +48,12 @@ export default function AdminShine() {
   const linkRow = (link: CharityLink) => <li key={link.url}>
     <p><strong>{link.charity}</strong> · <a href={link.url} target="_blank" rel="noopener noreferrer nofollow">{link.url}</a></p>
     <p className="small muted">{link.requested_by ? <>Asked for by <Link href={`/${link.requested_by.username}`}>{link.requested_by.display_name}</Link> · </> : null}{new Date(link.requested_at).toLocaleDateString()} · used by {link.used_by} {link.used_by === 1 ? "channel" : "channels"}{link.note && <> · Note: {link.note}</>}</p>
+    {link.status !== "approved" && <label className="field narrow"><span>Charity name viewers will see</span><input value={names[link.url] ?? link.charity} maxLength={80} onChange={e => setNames({ ...names, [link.url]: e.target.value })} /></label>}
     <div className="row">{link.status === "pending" ? <><button type="button" className="small" onClick={() => reviewLink(link, "approve")}>Approve link</button><button type="button" className="small quiet" onClick={() => reviewLink(link, "reject")}>Reject</button></>
       : link.status === "approved" ? <><span className="muted">approved</span><button type="button" className="small quiet danger-text" onClick={() => reviewLink(link, "reject")}>Withdraw approval</button></> : <><span className="muted">rejected</span><button type="button" className="small quiet" onClick={() => reviewLink(link, "approve")}>Approve after all</button></>}</div>
   </li>;
   return <><h1>Good Works</h1>
-    <Section title={`Charity links waiting · ${pendingLinks.length}`} intro="A new charity link shows its Donate button only after you approve it here, once. Check that it's the charity's own donation page or a recognized fundraiser for a registered charity.">{pendingLinks.length === 0 ? <p className="muted">No links to check.</p> : <ul className="list">{pendingLinks.map(linkRow)}</ul>}</Section>
+    <Section title={`Charity links waiting · ${pendingLinks.length}`} intro="A new charity link shows its Donate button only after you approve it here, once. Viewers see the name you approve, whoever uses the link. Check that it's the charity's own donation page or a recognized fundraiser for a registered charity.">{pendingLinks.length === 0 ? <p className="muted">No links to check.</p> : <ul className="list">{pendingLinks.map(linkRow)}</ul>}</Section>
     {links.length > pendingLinks.length && <Section title="Recent link decisions"><ul className="list">{links.filter(l => l.status !== "pending").map(linkRow)}</ul></Section>}
     <p>Check that the charity is real and registered, that the link is the charity&apos;s own page or a recognized fundraiser for it, and that the proof shows the amount. Every decision is audited.</p>
     <Section title={`Waiting · ${waiting.length}`}>{waiting.length === 0 ? <p className="muted">Nothing to review.</p> : <ul className="list">{waiting.map(row)}</ul>}</Section>

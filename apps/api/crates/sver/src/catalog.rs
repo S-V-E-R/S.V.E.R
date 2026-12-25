@@ -388,7 +388,9 @@ async fn browse(State(app): State<App>, Query(input): Query<Browse>) -> Res<Json
         let shown = present(&app, &approved, false).await?;
         items.push(json!({"slug": slug, "name": shown["name"], "summary": shown["summary"], "icon": shown["icon"], "sets_own_board": shown["board"].is_null(), "developer": developer, "installs": installs}));
     }
-    Ok(Json(json!({"items": items, "next_cursor": next})))
+    Ok(Json(json!({
+        "items": items, "next_cursor": next, "starter": crate::boards::starter(),
+    })))
 }
 /// A public listing by its page address: (app ID, approved content, developer, installs, first
 /// approved).
