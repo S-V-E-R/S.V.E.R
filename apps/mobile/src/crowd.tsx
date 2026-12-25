@@ -101,7 +101,7 @@ export function Board({ username, onHas }: { username: string; onHas: (has: bool
       const label = held.current.get(e.id);
       if (label === undefined) return;
       held.current.delete(e.id);
-      setNote(e.outcome === "captured" ? `${label}: the game took it.` : `${label}: the game didn't take it, so your Engagement Valor was refunded.`);
+      setNote(e.outcome === "captured" ? `${label}: the game took it.` : `${label}: the game didn't take it, so it cost you nothing.`);
       if (e.outcome === "released") void load();
     } else if (e.type === "board_effect" && e.goal && e.control) {
       const id = e.control, progress = e.goal.progress;

@@ -112,7 +112,7 @@ export function Board({ username, published }: { username: string; published: bo
         const label = held.current.get(result.id);
         if (label === undefined) return;
         held.current.delete(result.id);
-        setNote(result.outcome === "captured" ? `${label}: the game took it.` : `${label}: the game didn't take it, so your Engagement Valor was refunded.`);
+        setNote(result.outcome === "captured" ? `${label}: the game took it.` : `${label}: the game didn't take it, so it cost you nothing.`);
         if (result.outcome === "released") void load();
       }
       else if (e.type === "board_effect" && e.goal && e.control) {
@@ -154,7 +154,7 @@ ${String(extra.text ?? "")}`;
       setNote(`${control.label}: waiting for the game…`);
       setTimeout(() => {
         if (!held.current.delete(id)) return;
-        setNote(`${control.label}: the game didn't answer, so your Engagement Valor was refunded.`);
+        setNote(`${control.label}: the game didn't answer, so it cost you nothing.`);
         void load();
       }, 65000);
     }
