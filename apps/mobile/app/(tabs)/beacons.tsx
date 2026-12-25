@@ -84,25 +84,27 @@ export default function BeaconsScreen() {
     setIndex(0);
     navigation.setParams({ id: undefined });
   }, [navigation]);
-  const signedIn = !!account;
   useEffect(() => {
     if (!linked) return;
     let stale = false;
     void send<Item>("GET", `/api/beacons/${encodeURIComponent(linked)}?age_ack=false`).then(result => {
       if (stale) return;
-      const found = linkProblem(linked, result, signedIn);
+      const found = linkProblem(linked, result);
       if (found) { setProblem({ ...found, id: linked }); return; }
       if (result.ok) setItems(current => [result.data, ...current.filter(i => i.beacon.id !== linked)]);
       showFeed();
     });
     return () => { stale = true; };
-  }, [linked, attempt, signedIn, showFeed]);
+  }, [linked, attempt, showFeed]);
 
   const onViewable = useCallback(({ viewableItems }: { viewableItems: { index?: number | null }[] }) => {
     const first = viewableItems[0];
     if (first?.index != null) setIndex(first.index);
   }, []);
 
+  // When more Beacons don't load, the feed ends in a row (null) that says so. A row, not a list footer:
+  // swiping to it makes it the current one, so the Beacon before it stops playing and counting.
+  const rows: (Item | null)[] = error && items.length > 0 ? [...items, null] : items;
   const failed = <EmptyState title="Beacons didn't load" body={error} action={{ label: "Try again", onPress: () => { void loadMore(); } }} />;
 
   return (
@@ -118,8 +120,8 @@ export default function BeaconsScreen() {
         </View>
       ) : height > 0 ? (
         <FlatList
-          data={items}
-          keyExtractor={item => item.beacon.id}
+          data={rows}
+          keyExtractor={item => item?.beacon.id ?? "failed"}
           pagingEnabled
           showsVerticalScrollIndicator={false}
           onViewableItemsChanged={onViewable}
@@ -128,7 +130,7 @@ export default function BeaconsScreen() {
           windowSize={3}
           onEndReached={() => { void loadMore(); }}
           onEndReachedThreshold={3}
-          renderItem={({ item, index: i }) => (
+          renderItem={({ item, index: i }) => item === null ? <View style={[styles.empty, { height }]}>{failed}</View> : (
             <BeaconCard item={item} height={height} active={focused && i === index && cookie !== null} cookie={cookie ?? ""}
               sound={sound} onSound={() => setSound(true)} signedIn={!!account}
               onReport={() => setReporting({ type: "beacon", id: item.beacon.id, label: "Beacon", username: item.channel.username, displayName: item.channel.display_name })} />
@@ -140,8 +142,6 @@ export default function BeaconsScreen() {
                 : <EmptyState title="No Beacons yet" body="Creators post short videos here that lead to their streams." />}
             </View>
           }
-          // Without this, a linked Beacon whose feed didn't load would be a dead end.
-          ListFooterComponent={error && items.length > 0 ? <View style={[styles.empty, { height }]}>{failed}</View> : undefined}
         />
       ) : null}
       {/* A blocked creator's Beacons leave the feed now; the server leaves them out of later pages. */}
