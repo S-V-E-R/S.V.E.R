@@ -627,10 +627,24 @@ async fn apply(
         return Err(Error::bad("Choose a language from the list."));
     }
     let tags = input.tags.as_deref().map(clean_tags).transpose()?;
-    // Locks the open broadcast before the settings and its category history, the order ending it takes
-    // them in, so the two wait for each other instead of one failing.
-    let locked: bool = sqlx::query_scalar("SELECT mature_locked FROM broadcasts WHERE owner_id=$1 AND state<>'ENDED' FOR NO KEY UPDATE")
-        .bind(owner).fetch_optional(&mut *tx).await?.unwrap_or(false);
+    let recategorized = previous.as_deref() != Some(category_id.as_str());
+    // A save that changes the open broadcast or its category history locks it before the settings, the
+    // order ending it takes them in, so the two wait for each other instead of one failing. Any other
+    // save must not lock it: the go-live alerts hold it while they wait for accounts, and this save
+    // holds its own.
+    if recategorized
+        || input.mature == Some(true) && !mature_on
+        || input.paid_promotion == Some(true) && !promotion_on
+    {
+        sqlx::query(
+            "SELECT 1 FROM broadcasts WHERE owner_id=$1 AND state<>'ENDED' FOR NO KEY UPDATE",
+        )
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let locked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND mature_locked AND state<>'ENDED')")
+        .bind(owner).fetch_one(&mut *tx).await?;
     if locked && mature_on && input.mature == Some(false) {
         return Err(Error::bad(
             "Staff labeled this broadcast mature; the label stays on until it ends.",
@@ -643,7 +657,6 @@ async fn apply(
         .bind(owner).bind(title).bind(&category_id).bind(input.revision).bind(input.mature).bind(&input.language).bind(editor).bind(&tags).bind(input.paid_promotion).fetch_optional(&mut *tx).await?;
     let revision = revision
         .ok_or_else(|| conflict("This changed in another tab. Reload to see the latest."))?;
-    let recategorized = previous.as_deref() != Some(category_id.as_str());
     // A broadcast labeled at any point stays labeled (its VOD, clips and Beacons inherit it). A new
     // category clears a pending game suggestion.
     sqlx::query("UPDATE broadcasts b SET mature=b.mature OR s.mature,paid_promotion=b.paid_promotion OR s.paid_promotion,detect_guess=CASE WHEN $2 THEN NULL ELSE b.detect_guess END,detect_streak=CASE WHEN $2 THEN 0 ELSE b.detect_streak END FROM stream_settings s WHERE b.owner_id=$1 AND s.owner_id=$1 AND (s.mature AND NOT b.mature OR s.paid_promotion AND NOT b.paid_promotion OR $2 AND b.detect_guess IS NOT NULL) AND b.state<>'ENDED'")

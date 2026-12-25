@@ -1147,6 +1147,39 @@ async fn changes_as_a_stream_ends(e: &Env) {
         "saved, and the ended stream's history stays closed"
     );
 }
+/// A save that leaves the stream itself alone (a new title, labels sent as they are) never waits for
+/// it: the go-live alerts hold the stream while they wait for accounts, and a save holds its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn title_saves_never_wait_for_the_stream() {
+    with_stripe(|e| async move { title_saves(&e).await }).await;
+}
+async fn title_saves(e: &Env) {
+    let editor = live_with_an_editor(e).await;
+    e.sql("UPDATE stream_settings SET category_id='coding',mature=true,paid_promotion=true,revision=1 WHERE owner_id='stream-owner'").await;
+    e.sql("UPDATE broadcasts SET mature=true,paid_promotion=true WHERE id='both'")
+        .await;
+    let mut alerts = e.app.db.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM broadcasts WHERE id='both' FOR UPDATE")
+        .execute(&mut *alerts)
+        .await
+        .unwrap();
+    for (revision, token) in [(1, &e.cookie), (2, &editor)] {
+        let (status, saved) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            chat::call(
+                e,
+                "PATCH",
+                "/api/channels/streamer/stream",
+                Some(token),
+                json!({"title":"A new title","category_id":"coding","mature":true,"paid_promotion":true,"revision":revision}),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("title save {revision} waited for the stream"));
+        assert_eq!(status, StatusCode::OK, "{saved}");
+    }
+    alerts.rollback().await.unwrap();
+}
 /// On a live, recorded stream too, a save never waits for the owner's account (a reconnect holds it
 /// while it waits for this broadcast), whatever the save changes together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
