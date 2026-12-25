@@ -93,7 +93,7 @@ const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote
   assert.match(await show(h(WarMap, { initial: { ...base, genres: [], history: [{ ends_at: END, genres: [] }] } })), /Checkpoint historyJan 4, 2027, 10:13 PM/);
   // The rules say what support does (docs/FACTIONS.md "Influence"); payments do count, by supporter, never by amount.
   t = await show(h(WarMap, { initial: { ...base, genres: [], history: [] } }));
-  assert.match(t, /Supporting a creator while you watch live counts once a day for their faction, whatever the amount\./);
+  assert.match(t, /Supporting a creator while you watch them live counts for their faction once a day per creator, whatever the amount\./);
   assert.doesNotMatch(t, /Payments do not/);
 
   // The switching page says when switching closes before the member chooses, not only once they are locked out.
