@@ -182,7 +182,24 @@ async fn recordings_retry_privacy_cuts_and_retention() {
         StatusCode::OK
     );
     let public = key.split('?').next().unwrap();
+    let mut link = (String::new(), StatusCode::OK);
     for n in 0..8 {
+        // Mid-stream the broadcast is labeled Paid promotion while this recording misses it.
+        if n == 4 {
+            let id: String = sqlx::query_scalar("SELECT id FROM videos")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            let page = e
+                .call("GET", &format!("/api/videos/{id}"), Value::Null)
+                .await;
+            link.0 = page["playback"].as_str().unwrap().to_string();
+            link.1 = bytes(&e.app, &link.0, Some(&e.cookie)).await.0;
+            assert_ne!(link.1, StatusCode::FORBIDDEN);
+            e.sql("UPDATE broadcasts SET paid_promotion=true").await;
+            assert_eq!(bytes(&e.app, &link.0, Some(&e.cookie)).await.0, link.1);
+            e.sql("UPDATE videos SET paid_promotion=false").await;
+        }
         let payload = json!({"action":"on_hls","server_id":"test-server","client_id":"record-client","vhost":"__defaultVhost__","app":"rebuild","stream":public,"url":format!("rebuild/{public}-123456-{n}.ts"),"duration":1.0,"seq_no":n});
         if n == 0 {
             assert_eq!(
@@ -236,6 +253,15 @@ async fn recordings_retry_privacy_cuts_and_retention() {
         .await
         .unwrap();
     assert_eq!(count, 8);
+    // The next segment caught the label up, and nobody watching was cut off: the label changes
+    // nothing about who may watch, so links handed out before it still work.
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT paid_promotion FROM videos")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    );
+    assert_eq!(bytes(&e.app, &link.0, Some(&e.cookie)).await.0, link.1);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT duration_ms FROM videos")
             .fetch_one(&db)

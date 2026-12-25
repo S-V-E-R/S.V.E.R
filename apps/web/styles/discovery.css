@@ -3,7 +3,7 @@
 .stream-card{min-width:0}.stream-thumbnail{position:relative;display:flex;align-items:center;justify-content:center;aspect-ratio:16/9;background:var(--tint);border:1px solid var(--line);overflow:hidden;color:var(--ink-muted)}
 .stream-thumbnail:hover{border-color:var(--accent);text-decoration:none}.stream-thumbnail>img{width:100%;height:100%;object-fit:cover}
 .stream-category-art{font:800 20px/1.3 var(--font-display);text-align:center;padding:32px 16px;color:var(--ink-muted);overflow-wrap:anywhere}
-.stream-thumbnail>.badge{position:absolute;top:8px;left:8px}.stream-viewers{position:absolute;right:8px;bottom:8px;padding:2px 8px;background:var(--bg);font:600 12px/1.5 var(--font-label)}
+.stream-viewers{position:absolute;right:8px;bottom:8px;padding:2px 8px;background:var(--bg);font:600 12px/1.5 var(--font-label)}
 .stream-card-info{display:flex;gap:12px;padding:12px 0 0}.stream-card-info>div{min-width:0}
 .stream-card h3{font:600 15px/1.35 var(--font-body);margin:0 0 4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .stream-card h3 a{color:var(--ink)}.stream-creator{display:block;color:var(--ink-muted);font-size:13px}

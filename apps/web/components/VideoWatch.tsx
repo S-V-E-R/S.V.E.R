@@ -62,10 +62,10 @@ export function VideoWatch({ id, initial = null, embed = false, credit = null }:
   const v = data.video;
   const target: ReportTarget = { target_type: v.kind === "CLIP" ? "clip" : v.kind === "HIGHLIGHT" ? "highlight" : "vod", target_id: id };
   const player = v.status === "PROCESSING" ? <p className="panel" role="status">Your video is processing. This page will update when it is ready.</p> : !v.recording ? <p className="panel">Recording is off for this broadcast. You can create a clip from the last two minutes.</p> : <RecordedPlayer id={id} ageAck={ageAck} chapters={embed ? [] : data.chapters} onTime={setTime} />;
-  if (embed) return <section className="video-embed">{player}<footer><a href={`/${data.channel.username}/live`} target="_blank" rel="noopener noreferrer">{data.channel.display_name} on S.V.E.R</a></footer></section>;
+  if (embed) return <section className="video-embed">{player}<footer><a href={`/${data.channel.username}/live`} target="_blank" rel="noopener noreferrer">{data.channel.display_name} on S.V.E.R</a>{v.paid_promotion && " · Paid promotion"}</footer></section>;
   return <div className="video-watch"><section>
     {player}<h1>{v.title}</h1>
-    {v.paid_promotion && <p><span className="chip">Paid promotion</span></p>}
+    {v.paid_promotion && <p><span className="badge">Paid promotion</span></p>}
     <p><Link href={`/${data.channel.username}`}>{data.channel.display_name}</Link> · {v.category} {v.faction && <>· <Link href={`/factions/${v.faction}`}>{v.faction}</Link></>}</p>
     <p className="muted">{duration(v.duration_ms)} · {v.views.toLocaleString("en-US")} views · <LocalTime iso={v.started_at} options={{ dateStyle: "medium" }} /> {v.expires_at && <>· Available until <LocalTime iso={v.expires_at} /></>}</p>
     {v.approval === "PENDING" && <p className="notice">This clip is waiting for approval.</p>}

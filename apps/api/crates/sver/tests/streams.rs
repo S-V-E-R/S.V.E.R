@@ -329,6 +329,28 @@ struct Env {
     cookie: String,
     proof: AtomicUsize,
 }
+/// Commits `tx` once another session waits on it, to test two changes that overlap. If nothing
+/// ever waits, it commits after 20 seconds and the caller's own check fails.
+async fn commit_once_waited_on(e: &Env, mut tx: sqlx::Transaction<'_, sqlx::Postgres>) {
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    for _ in 0..400 {
+        let waited_on: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+        if waited_on {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tx.commit().await.unwrap();
+}
 impl Env {
     async fn request(
         &self,
@@ -1296,6 +1318,15 @@ async fn exercise(e: &Env) {
     .await;
     assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(e.mine().await["settings"]["paid_promotion"], true);
+    // A form opened before the label went on is told to reload, not that it turned the label off.
+    assert_eq!(
+        edit(
+            json!({"title":"Old form","category_id":"coding","revision":2,"paid_promotion":false})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
     assert_eq!(
         edit(json!({"title":"Off","category_id":"coding","revision":3,"paid_promotion":false}))
             .await
@@ -1397,12 +1428,17 @@ async fn exercise(e: &Env) {
         e.hook(&key, "out-of-order", "publish").await,
         StatusCode::FORBIDDEN
     );
-    // Paid promotion is copied onto the broadcast when it starts.
-    e.sql("UPDATE stream_settings SET paid_promotion=true WHERE owner_id='stream-owner'")
-        .await;
-    let (a, b) = tokio::join!(
+    // Paid promotion is copied onto the broadcast when it starts, even from a save (an editor's or
+    // an app's) that is still finishing.
+    let mut saving = e.app.db.begin().await.unwrap();
+    sqlx::query("UPDATE stream_settings SET paid_promotion=true WHERE owner_id='stream-owner'")
+        .execute(&mut *saving)
+        .await
+        .unwrap();
+    let (a, b, ()) = tokio::join!(
         e.hook(&key, "publisher-a", "publish"),
-        e.hook(&key, "publisher-b", "publish")
+        e.hook(&key, "publisher-b", "publish"),
+        commit_once_waited_on(e, saving)
     );
     assert!(
         (a == StatusCode::OK && b == StatusCode::CONFLICT)

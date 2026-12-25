@@ -582,13 +582,22 @@ async fn apply(
             "Use a stream title with 1–140 characters and no control characters.",
         ));
     }
-    // Turning a label off is what's restricted; sending it unchanged (off) is just a save.
-    let (mature_on, promotion_on): (bool, bool) = sqlx::query_as(
-        "SELECT coalesce(bool_or(mature),false),coalesce(bool_or(paid_promotion),false) FROM stream_settings WHERE owner_id=$1",
+    let saved: Option<(bool, bool, i64, Option<String>)> = sqlx::query_as(
+        "SELECT mature,paid_promotion,revision,category_id FROM stream_settings WHERE owner_id=$1",
     )
     .bind(owner)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+    let (mature_on, promotion_on, revision, previous) =
+        saved.ok_or_else(|| conflict("This channel hasn't set up streaming yet."))?;
+    // An old form hears that it's old, not that it tried to turn off a label it never saw go on.
+    // The update below checks again, for a save that lands in between.
+    if revision != input.revision {
+        return Err(conflict(
+            "This changed in another tab. Reload to see the latest.",
+        ));
+    }
+    // Turning a label off is what's restricted; sending it unchanged (off) is just a save.
     if editor.is_some() && mature_on && input.mature == Some(false) {
         return Err(Error::bad(
             "Only the channel owner can turn the Mature label off.",
@@ -610,12 +619,6 @@ async fn apply(
     if !active {
         return Err(Error::bad("Choose an available stream category."));
     }
-    let previous: Option<Option<String>> =
-        sqlx::query_scalar("SELECT category_id FROM stream_settings WHERE owner_id=$1")
-            .bind(owner)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let previous = previous.ok_or_else(|| conflict("This channel hasn't set up streaming yet."))?;
     if input
         .language
         .as_deref()
@@ -654,7 +657,7 @@ async fn apply(
         .map_err(|_| Error::internal())?;
         detect::category_changed(&mut *tx, owner).await?;
     }
-    let info: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',s.title,'category',k.name,'language',s.language,'tags',s.tags,'mature',s.mature) FROM stream_settings s LEFT JOIN stream_categories k ON k.id=s.category_id WHERE s.owner_id=$1")
+    let info: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',s.title,'category',k.name,'language',s.language,'tags',s.tags,'mature',s.mature,'paid_promotion',s.paid_promotion) FROM stream_settings s LEFT JOIN stream_categories k ON k.id=s.category_id WHERE s.owner_id=$1")
         .bind(owner).fetch_one(&mut *tx).await?;
     crate::events::emit(&mut *tx, owner, "update", info).await?;
     Ok(json!({"saved":true,"revision":revision,"category_id":category_id}))
@@ -1111,6 +1114,12 @@ pub async fn hook(
             tx.commit().await?;
             return Ok(Json(json!({"code":0})));
         }
+        // An editor's or an app's save doesn't hold the owner's account, so wait for one here: the
+        // broadcast then copies the labels it saved, or the save finds the broadcast and labels it.
+        sqlx::query("SELECT 1 FROM stream_settings WHERE owner_id=$1 FOR SHARE")
+            .bind(&owner)
+            .execute(&mut *tx)
+            .await?;
         let ready: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stream_settings s JOIN stream_categories c ON c.id=s.category_id WHERE s.owner_id=$1 AND c.active)")
             .bind(&owner).fetch_one(&mut *tx).await?;
         if !ready {

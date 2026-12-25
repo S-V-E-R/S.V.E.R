@@ -1,6 +1,8 @@
 -- Paid promotion (docs/CHANNEL_ADDITIONS.md "Paid promotion"): the channel's switch, and each
 -- broadcast labeled at any point (copied from stream_settings at start, raised when switched on
--- live or by staff). Its VOD, highlights, clips and Beacons inherit it, as 0178 does for Mature.
+-- live or by staff). Its VOD, highlights, clips and Beacons inherit it, as 0178 does for Mature,
+-- but without raising a video's revision: that ends playback links, and this label doesn't change
+-- who may watch.
 ALTER TABLE stream_settings ADD COLUMN paid_promotion boolean NOT NULL DEFAULT false;
 ALTER TABLE broadcasts ADD COLUMN paid_promotion boolean NOT NULL DEFAULT false;
 ALTER TABLE videos ADD COLUMN paid_promotion boolean NOT NULL DEFAULT false;
@@ -21,7 +23,10 @@ CREATE TRIGGER beacons_inherit_paid_promotion BEFORE INSERT ON beacons
 
 CREATE FUNCTION broadcast_labels_paid_promotion() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    UPDATE videos SET paid_promotion=true,revision=revision+1 WHERE broadcast_id=NEW.id AND NOT paid_promotion;
+    -- Whoever is cutting a clip or Beacon holds its source video; wait for them here, so the
+    -- updates below (each sees what was committed before it began) include what they made.
+    PERFORM 1 FROM videos WHERE broadcast_id=NEW.id ORDER BY id FOR UPDATE;
+    UPDATE videos SET paid_promotion=true WHERE broadcast_id=NEW.id AND NOT paid_promotion;
     UPDATE beacons SET paid_promotion=true WHERE broadcast_id=NEW.id AND NOT paid_promotion;
     RETURN NULL;
 END $$;

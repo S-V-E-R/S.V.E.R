@@ -15,7 +15,7 @@ const scopes = [
   ["chat:read", "Read chat as them"],
   ["chat:write", "Send chat messages as them"],
   ["channel:moderate", "Moderate their channel's chat"],
-  ["channel:edit", "Change their stream's title and category"],
+  ["channel:edit", "Change their stream's title, category, language, tags and labels"],
   ["channel:run", "Run raids, polls, predictions, highlight markers and the board's pause"],
   ["events:private", "Receive their channel's private events, such as subscriptions and tributes"],
   ["board:control", "Control their CrowdSync board like a connected game (setting the whole board also needs their “May set my board”)"],
@@ -48,7 +48,7 @@ const privateTopics = [
 const calls = [
   ["GET /api/v1/me", "The signed-in person: username, display name and faction (user:read)"],
   ["GET /api/v1/channels/{name}", "A channel: live, title, category, faction and followers (client ID only)"],
-  ["PATCH /api/me/stream", "Change the title and category (channel:edit)"],
+  ["PATCH /api/me/stream", "Change the title, category, language, tags and labels (channel:edit)"],
   ["POST /api/me/raids", "Start a raid (channel:run)"],
   ["POST /api/channels/{name}/polls", "Start a poll or prediction (channel:run)"],
   ["POST /api/channels/{name}/polls/{id}/close", "Close one (channel:run)"],

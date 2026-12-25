@@ -27,6 +27,8 @@ export function strikeFrom(form: FormData) {
   return reason ? { reason, severity: form.get("strike_severity"), message_to_user: form.get("strike_message") || "" } : undefined;
 }
 
+/** What the Paid promotion label covers: a broadcast and everything recorded from it. */
+const LABELED = ["live_stream", "vod", "highlight", "clip", "beacon"];
 function Action({ group, onDone }: { group: Group; onDone: () => void }) {
   const [state, setState] = useState<SaveState>({});
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -39,7 +41,7 @@ function Action({ group, onDone }: { group: Group; onDone: () => void }) {
     if (result.ok) onDone();
   }
   return <form onSubmit={submit} className="admin-action">
-    <div className="row wrap"><label className="field narrow"><span>Action</span><select name="action" defaultValue="dismiss"><option value="dismiss">Dismiss</option><option value="remove_content">Remove content</option>{group.target_type === "profile" && <option value="reset_field">Reset field</option>}<option value="restrict">Interim restriction / strike only</option></select></label>
+    <div className="row wrap"><label className="field narrow"><span>Action</span><select name="action" defaultValue="dismiss"><option value="dismiss">Dismiss</option><option value="remove_content">Remove content</option>{group.target_type === "profile" && <option value="reset_field">Reset field</option>}{LABELED.includes(group.target_type) && <option value="label_paid_promotion">Label the broadcast paid promotion</option>}<option value="restrict">Interim restriction / strike only</option></select></label>
       {group.target_type === "profile" && <label className="field narrow"><span>Field to reset</span><input name="field" defaultValue={group.reports[0]?.field || ""} /></label>}
       <label className="field narrow"><span>Interim hours (1-24)</span><input name="interim_hours" type="number" min={1} max={24} defaultValue={24} /></label></div>
     <StrikeFields />

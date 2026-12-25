@@ -183,6 +183,13 @@ pub async fn exercise(e: &Env) {
         .await;
     let (_, promoted) = guest(e, "GET", "/api/channels/streamer/live", Value::Null).await;
     assert_eq!(promoted["paid_promotion"], true, "{promoted}");
+    // So do the cards on the streamer's faction page.
+    e.sql("INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES('stream-owner','myria',now(),now())")
+        .await;
+    let (_, hub) = guest(e, "GET", "/api/factions/myria", Value::Null).await;
+    assert_eq!(hub["live"][0]["paid_promotion"], true, "{}", hub["live"]);
+    e.sql("DELETE FROM faction_members WHERE user_id='stream-owner'")
+        .await;
     e.sql("UPDATE broadcasts SET paid_promotion=false WHERE public_id='pub-play'")
         .await;
     // Mature label: guests and adults get playback behind a warning; an under-18 account gets

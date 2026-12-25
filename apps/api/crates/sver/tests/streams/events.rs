@@ -354,7 +354,7 @@ pub async fn exercise(e: &Env) {
     )
     .await;
     super::chat::next_of(&mut chat, "stream_info").await;
-    let updated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM events WHERE topic='channel:streamer:update' AND data->>'title'='Events title')")
+    let updated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM events WHERE topic='channel:streamer:update' AND data->>'title'='Events title' AND data->'paid_promotion'='false')")
         .fetch_one(&e.app.db).await.unwrap();
     assert!(updated);
     // Apps act with the person's token and the right scope (Stream Deck, bots), with no Origin.
