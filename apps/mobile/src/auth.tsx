@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as Crypto from "expo-crypto";
 import * as WebBrowser from "expo-web-browser";
 import { send, type Result } from "./api";
@@ -46,8 +46,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [ready, setReady] = useState(false);
   const [account, setAccount] = useState<Account | null>(null);
 
+  // Counts logins and logouts. A check sent before the latest one is about the old session, so its late
+  // answer must not end the new session or bring the old account back.
+  const changes = useRef(0);
+
   const refresh = useCallback(async () => {
+    const sent = changes.current;
     const result = await send<Parameters<typeof accountFrom>[0]>("GET", "/api/auth/me");
+    if (sent !== changes.current) return;
     if (result.ok) setAccount(accountFrom(result.data));
     else {
       setAccount(null);
@@ -69,6 +75,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [pushId]);
 
   const finish = useCallback(async (result: Result<LoginBody>) => {
+    // Also when a two-factor code is still to come: a late refusal would clear the cookie the code needs.
+    if (result.ok) changes.current += 1;
     if (result.ok && result.data.signed_in) await refresh();
     return result;
   }, [refresh]);
@@ -99,6 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     await forgetDevice();
     await send("POST", "/api/auth/logout");
+    changes.current += 1;
     await clearJar();
     setAccount(null);
   }, []);
