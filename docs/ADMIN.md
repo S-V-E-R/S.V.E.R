@@ -16,7 +16,9 @@ These carry over from [PROFILES.md](PROFILES.md), "Staff roles and the review qu
   - Raw IP addresses aren't stored anywhere, so they never show.
   - DMs are readable only through a report naming that conversation ([COMMUNITY.md](COMMUNITY.md)).
 - **Tuning values stay out of the web.** Thresholds, weights and caps live in the private tuning config on the server and change through a deploy, not from a page, so a stolen staff session can't quietly change how the platform works.
+- **Script policy** (December 21, 2026; `apps/web/proxy.ts`): `/admin` pages run only scripts that carry the response's one-time nonce and what those load, so an injected script or inline handler is blocked. Every other page sends the same policy as `Content-Security-Policy-Report-Only`: browsers log what it would block in their console and block nothing. The policy belongs to the page that was loaded, so opening `/admin` from a link on another page keeps that page's report-only policy until a reload. Before enforcing it everywhere: check that nothing Cloudflare adds to pages is blocked, and run live playback, Turnstile and sign-up under it.
 - **Nobody acts on their own account**, and moderators and support staff can't act on another staff account. Only an admin can act on staff, and only an admin can act on another admin.
+- **Decisions in your own favor:** dismissing a Take It Down request about your own content, rejecting a copyright notice about it, accepting your own counter-notice or restoring your content after one, releasing a username to yourself, approving a charity link you use, verifying your own Good Works amount and returning your own hidden Beacon each need another admin with 2FA. When no other admin can act, you may decide it yourself and the audit row is flagged `self_review`, so a legal deadline is never missed. Removing or hiding your own content is always allowed.
 - **The last admin can't be removed:** the role command refuses to revoke the last remaining admin.
 - **Self-review:** when the only staff member available made the original decision, they may decide its appeal with a required note, flagged `self_review` (already in Profiles).
 
@@ -55,7 +57,7 @@ One page answering "what needs me right now?":
   - email bounces in the last day
   - storage used by VODs, Highlights, clips and Beacons
   - the deployed version
-- **Reminders:** the DMCA agent renewal ([VODS_CLIPS.md](VODS_CLIPS.md)) and any other dated legal task, 60 days ahead.
+- **Reminders:** the DMCA agent renewal ([VODS_CLIPS.md](VODS_CLIPS.md)) and any other dated legal task, 60 days ahead. *Not built.*
 
 The page only reads. Every action happens on its own page.
 
@@ -68,7 +70,10 @@ The page only reads. Every action happens on its own page.
   - VODs, Highlights and clips
   - Beacons
   - guilds
-  - DMs
+  - DMs. A report shows "Read the reported messages" instead of the message: it opens the saved excerpt (who, when and the text), and each opening is logged (December 23, 2026; [COMMUNITY.md](COMMUNITY.md))
+  - every other kind people can report; the queue's type filter lists them all
+
+  Staff hear at once about a reported live stream or private message, and once a day about everything else waiting ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Staff alerts").
 - **Users page additions** (legacy had these without notes or notice):
   - End all sessions: support and admin only, needs a reason, and the user is told.
   - Resend a verification email.
@@ -85,7 +90,7 @@ The page only reads. Every action happens on its own page.
 
 **Integrity**
 
-- **Viewbot cases** (`/admin/integrity`): flagged broadcasts with their count history and signals, and actions that can be appealed ([LIVE_STREAMS.md](LIVE_STREAMS.md)). A streamer with an open case isn't promoted to a higher tier ([SUPPORT.md](SUPPORT.md)). Staff can hold a streamer's payouts on an open or actioned case and lift the hold later, each with a note and audited; while held, payday and Early Pay skip them.
+- **Viewbot cases** (`/admin/integrity`): flagged broadcasts with their count history and signals, and actions that can be appealed ([LIVE_STREAMS.md](LIVE_STREAMS.md)). Staff can pause a streamer's tier promotion on an open or actioned case and lift the pause later, each with a note and audited; an open case alone doesn't hold promotion ([SUPPORT.md](SUPPORT.md)). Staff can hold a streamer's payouts on an open or actioned case and lift the hold later, each with a note and audited; while held, payday and Early Pay skip them, and MAGNet doesn't feature them ([MAGNET.md](MAGNET.md)).
 
 **Content**
 
@@ -96,8 +101,8 @@ The page only reads. Every action happens on its own page.
   - guild emblems ([GUILDS.md](GUILDS.md))
   - CrowdSync effect uploads ([CROWDSYNC.md](CROWDSYNC.md))
 - **CrowdSync catalog** (`/admin/catalog`): new catalog listings and changes waiting for review, then everything public ([CROWDSYNC.md](CROWDSYNC.md), "Catalog"). Approve, reject with a reason the developer sees, or remove a listing; an approved listing stays public as it was while a change waits. Each action is in the audit log, and the number waiting is on the home page.
-- **Guilds** (`/admin/guilds`): requests to verify a guild as a real organization, plus rename, reset or disband for guilds that break the rules ([GUILDS.md](GUILDS.md)).
-- **Plays** (`/admin/plays`): start, stop and pause, the game library and rotation, and the health alerts ([PLAYS.md](PLAYS.md)). Legacy's Plays admin routes always failed their sign-in check, so this is rebuilt rather than ported.
+- **Guilds** (`/admin/guilds`): requests to verify a guild as a real organization, plus rename, reset or disband for guilds that break the rules, and reassign a guild's leader to a member who can lead (also brings back any archived guild; audited with the previous leader; another admin with 2FA must do it if you name yourself; with none, it's audited as a self-review) ([GUILDS.md](GUILDS.md)).
+- **Plays** (`/admin/plays`; not built): start, stop and pause, the game library and rotation, and the health alerts ([PLAYS.md](PLAYS.md)). Legacy's Plays admin routes always failed their sign-in check, so this is rebuilt rather than ported.
 - **MAGNet** (`/admin/magnet`): Hype channels on and off, force a stream on and release it, emergency stop, staff spotlights, and the 7-day decision log ([MAGNET.md](MAGNET.md)).
 - **Factions** (`/admin/factions`):
   - The checkpoint and season timeline, read-only.
@@ -109,20 +114,20 @@ The page only reads. Every action happens on its own page.
 
 - **Read-only views** of payments, subscriptions, tributes, payouts and Early Pay, refunds and chargebacks, negative balances, and accounts waiting for guardian approval ([SUPPORT.md](SUPPORT.md)). Stripe stays the source of truth for card and bank details, which never show here.
 - **Good Works badges:** review the amount a streamer reports raising for charity, with its proof, and award or decline the badge ([SUPPORT.md](SUPPORT.md)).
-- **Tax forms:** Stripe collects streamers' tax information and issues their tax forms. This page shows only whether each streamer's tax information is complete. S.V.E.R doesn't collect W-9s itself.
+- **Tax forms:** Stripe holds streamers' tax information. Stripe doesn't file 1099s for S.V.E.R's Express accounts; filing any that are required is S.V.E.R's responsibility (SUPPORT.md, "Taxes"). This page shows only whether each streamer has finished Stripe setup, which doesn't prove a full tax ID is on file; the Stripe dashboard shows that. S.V.E.R doesn't collect W-9s itself.
 - **Refunds** go through Stripe from this page and post reversing ledger entries.
 - **Valor adjustments** are double-entry ledger rows with a reason. Any adjustment above a cap (in the private tuning config) needs a second staff member's approval once there's more than one person who can approve. Legacy allowed one admin to grant any amount. They are never edits to a balance.
 
-*Money as built (October 10, 2026; `money.rs`):* `/admin/money` shows the latest 50 payments, subscription invoices, tributes, payouts and Early Pay, refunds and chargebacks; active subscription counts; negative Valor and earnings balances by username; payout accounts with tax-information and guardian status. "Refund" sends a full refund to Stripe for a payment S.V.E.R took (the `charge.refunded` webhook posts the reversal). "Adjust Valor" posts a balanced `valor_adjustment` against `valor:adjustments` (up to 100,000 either way, never on the staff member's own account). Every action has a note and an audit row. The second approval above a private cap waits until someone besides Joe can approve.
+*Money as built (October 10, 2026; `money.rs`):* `/admin/money` shows the latest 50 payments, subscription invoices, tributes, payouts and Early Pay, refunds and chargebacks; active subscription counts; negative Valor and earnings balances by username; payout accounts with Stripe-setup and guardian status. "Refund" sends a full refund to Stripe for a payment S.V.E.R took (the `charge.refunded` webhook posts the reversal). "Adjust Valor" posts a balanced `valor_adjustment` against `valor:adjustments` (up to 100,000 either way, never on the staff member's own account). Every action has a note and an audit row. The second approval above a private cap waits until someone besides Joe can approve.
 
 **Operations**
 
 - **Emergency switches** (`/admin/switches`): instant on and off for the risky features, to use during an incident.
-  - The switches: sign-ups, going live, restreaming, Linked chat (per platform), clipping, Beacon uploads, DMs, purchases and payouts.
+  - The switches: sign-ups, going live, the 480p option, restreaming, Linked chat (per platform), clipping, Beacon uploads, DMs, purchases and payouts.
   - Turning one off shows a short message where the feature would be. It doesn't break pages.
   - Every flip is audited, and it can't reach any setting other than on and off.
   - *As built (October 10, 2026; `switches.rs`, migration 0077):* `/admin/switches` holds the switches and the banner. Sign-ups (every new account, email or OAuth), going live (the publish hook; running broadcasts continue), restreaming (relays stop within a pass), Linked chat per platform (outside messages dropped, replies refused), clipping (viewer clips), Beacon uploads, DMs (sending), purchases (Valor packs, subscriptions, upgrades, gifts) and payouts (Early Pay refused; payday waits until they're back on). A refusal reads "Paused right now: {feature}. Please try again soon." `GET /api/site` lists paused features and the banner for every page.
-- **Site banner** (`/admin/banner`): one dismissible message across the top of every page for maintenance or incidents, with an optional end time.
+- **Site banner** (on `/admin/switches`): one dismissible message across the top of every page for maintenance or incidents, with an optional end time.
 - **Jobs** (`/admin/jobs`): failed and stuck jobs from the Postgres queue (media, notifications, payouts, checkpoints), with their error and a retry button. A job retried by hand still runs exactly once.
   - *Jobs as built (October 10, 2026; `staff_console.rs`):* video, Beacon, push, email, staff push, board webhook and event webhook queues show waiting, stuck (tried, failed and overdue by 10 minutes) and gave-up counts, with up to 50 stuck jobs each and "Retry now" (a note; the job becomes due and its worker runs it once). Faction checkpoints and failed payouts are counted but retried elsewhere (`/admin/factions`) or not by hand.
   - *Stalled recordings (October 11, 2026):* a read-only row counting live broadcasts whose recording or clipping window got no new segment for two minutes (storage outage, stuck spool). It adds to the home dashboard's stuck total; live clips and MAGNet spotlights already refuse a recording stalled for a minute.
@@ -148,10 +153,22 @@ Viewer analytics for the whole platform (November 3, 2026; [ANALYTICS.md](ANALYT
 | Read-only feature-flag page driven by environment variables | Emergency switches that act instantly. |
 | Force-verify email, and disable 2FA with no reason | Resend verification only. 2FA recovery goes through the audited recovery process. |
 | Analytics and top-creator dashboards | Raven's Eye in Phase 2. The home page shows only what's needed to run things. |
-| Ads admin | Phase 4, with ads. |
 | Creator applications, partnerships, mentorship | Dropped: anyone verified with 2FA can stream, and mentorship isn't returning. |
 | OAuth key rotation page | Done from the server command line, never the web. |
 | Plays admin routes that always failed their sign-in check | Rebuilt on the new rules. |
+
+## Pages specified elsewhere
+
+| Page | What it is | Spec |
+| --- | --- | --- |
+| `/admin/streams` | Live streams and staff stop | [LIVE_STREAMS.md](LIVE_STREAMS.md), "Staff operations" |
+| `/admin/shine` | Good Works and charity links | [SUPPORT.md](SUPPORT.md), "Shine" |
+| `/admin/usernames` | Username claims | [PROFILES.md](PROFILES.md), "Claiming an inactive username" |
+| `/admin/discord` | Discord bot setup | [DISCORD_BOT.md](DISCORD_BOT.md) |
+| `/admin/wall` | The Wall's tiles, refunds and prices | [WALL.md](WALL.md) |
+| `/admin/supporters` | Supporters and Founders | [SUPPORTERS.md](SUPPORTERS.md) |
+| `/admin/ads/network` | Ad review, rate card and inventory | [ADVERTISERS.md](ADVERTISERS.md) |
+| `/admin/ads` | Test ad breaks | [ADS.md](ADS.md) |
 
 ## When each piece is built
 

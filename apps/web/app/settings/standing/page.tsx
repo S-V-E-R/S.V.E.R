@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { FormEvent, useCallback, useState } from "react";
 import { Section, Status, type SaveState } from "../../../components/Form";
 import { MyBans } from "../../../components/Bans";
@@ -51,7 +52,7 @@ export default function StandingPage() {
   return <><h1>Account standing</h1>
     {unacknowledged.map(s => <div key={s.id} className="panel notice" role="alert"><p>You received a strike on {date(s.issued_at)} for {reasons.find(r => r[0] === s.reason)?.[1].toLowerCase() || s.reason}.</p><button type="button" className="small" onClick={() => acknowledge(s.id)}>I understand</button></div>)}
     <Section title="Standing">
-      {data.restriction ? <p>Your channel is restricted {data.restriction.indefinite ? "until further review" : `until ${date(data.restriction.until!)}`}. While restricted, your channel is hidden and you can&apos;t edit it, post or report. You can still appeal.</p> : <p>{data.level === 0 ? "Your account is in good standing." : `Active strikes: ${data.level}.`}</p>}
+      {data.restriction ? <p>Your channel is restricted {data.restriction.indefinite ? "until further review" : `until ${date(data.restriction.until!)}`}. While restricted, your channel is hidden and you can&apos;t edit it, post or report. You can still appeal.{data.restriction.indefinite && <> Your card subscriptions stop renewing, and you keep each month already paid for: see <Link href="/wallet">your wallet</Link>.</>}</p> : <p>{data.level === 0 ? "Your account is in good standing." : `Active strikes: ${data.level}.`}</p>}
       <p className="muted small-print">Strikes stop counting after 90 days (365 days for severe violations). A first strike is a warning, a second is a 72-hour restriction and a third is a restriction until further review.</p>
     </Section>
     <MyBans />

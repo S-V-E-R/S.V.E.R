@@ -2,7 +2,7 @@
 //! push, phone push through Expo, and opt-in email. The jobs pass fans out each broadcast once,
 //! when it first reaches LIVE. Phone push uses the same switches as browser push.
 use crate::{
-    App,
+    App, auth,
     profiles::{self, Fail, Res, signed_in},
     security as sec,
     staff_push::{self, Sent, Subscription},
@@ -29,50 +29,110 @@ pub const COMMUNITY_TYPES: &[&str] = &[
 ];
 /// A durable community event. Its stable key also deduplicates push work on retries. A direct
 /// message's key is its conversation: a notice the recipient already read comes back as new (and
-/// pushes again); an unread one stays a single notice.
+/// pushes again); an unread one stays a single notice. No actor means a system notice (nobody
+/// did it just now): it's filed under the recipient, so the read-time check that hides notices
+/// from banned, deleted or internal accounts can't hide it.
 #[allow(clippy::too_many_arguments)]
 pub async fn community(
     db: &mut sqlx::PgConnection,
     recipient: &str,
-    actor: &str,
+    actor: Option<&str>,
     kind: &str,
     key: &str,
     guild: Option<&str>,
     payload: &Value,
 ) -> Res<()> {
+    file(db, recipient, actor, kind, key, guild, payload, true)
+        .await
+        .map(drop)
+}
+/// A notice the recipient's per-type preferences can't turn off, filed with no guild so a guild
+/// mute can't hide it either: guild leadership changes, where silence would help a hijacker. Its
+/// key is marked (`{kind}:unmutable:…`) so the push workers skip the preference too
+/// ([`PUSH_OFF`]). True when it was filed (not dropped for a block or an ineligible
+/// recipient), so the caller can email it too.
+pub async fn unmutable(
+    db: &mut sqlx::PgConnection,
+    recipient: &str,
+    actor: Option<&str>,
+    kind: &str,
+    key: &str,
+    payload: &Value,
+) -> Res<bool> {
+    file(db, recipient, actor, kind, key, None, payload, false).await
+}
+#[allow(clippy::too_many_arguments)]
+async fn file(
+    db: &mut sqlx::PgConnection,
+    recipient: &str,
+    actor: Option<&str>,
+    kind: &str,
+    key: &str,
+    guild: Option<&str>,
+    payload: &Value,
+    preferences: bool,
+) -> Res<bool> {
     if !COMMUNITY_TYPES.contains(&kind) {
         return Err(Fail::internal());
     }
-    if recipient == actor || profiles::blocked_between(db, recipient, actor).await? {
-        return Ok(());
+    if let Some(actor) = actor
+        && (recipient == actor || profiles::blocked_between(db, recipient, actor).await?)
+    {
+        return Ok(false);
     }
+    let actor = actor.unwrap_or(recipient);
     if profiles::channel_user_by_id(db, recipient)
         .await?
         .is_none_or(|u| !u.eligible)
     {
-        return Ok(());
+        return Ok(false);
     }
-    let (site,push):(bool,bool)=sqlx::query_as("SELECT coalesce(t.site,true),coalesce(t.push,true) FROM (SELECT 1) one LEFT JOIN notification_type_settings t ON t.user_id=$1 AND t.kind=$2")
-        .bind(recipient).bind(kind).fetch_one(&mut *db).await?;
+    let (site, push): (bool, bool) = if preferences {
+        sqlx::query_as("SELECT coalesce(t.site,true),coalesce(t.push,true) FROM (SELECT 1) one LEFT JOIN notification_type_settings t ON t.user_id=$1 AND t.kind=$2")
+            .bind(recipient).bind(kind).fetch_one(&mut *db).await?
+    } else {
+        (true, true)
+    };
+    let key = if preferences {
+        format!("{kind}:{key}")
+    } else {
+        format!("{kind}:unmutable:{key}")
+    };
     if !site && !push {
-        return Ok(());
+        return Ok(false);
     }
     let id: Option<String> = sqlx::query_scalar("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload,guild_id,site_visible) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
         ON CONFLICT(user_id,event_key) DO UPDATE SET created_at=now(),read_at=NULL,payload=EXCLUDED.payload,site_visible=EXCLUDED.site_visible
         WHERE notifications.kind='dm' AND notifications.read_at IS NOT NULL RETURNING id")
-        .bind(profiles::new_id()).bind(recipient).bind(kind).bind(actor).bind(format!("{kind}:{key}")).bind(payload).bind(guild).bind(site).fetch_optional(&mut *db).await?;
-    if let Some(id) = id.filter(|_| push) {
+        .bind(profiles::new_id()).bind(recipient).bind(kind).bind(actor).bind(key).bind(payload).bind(guild).bind(site).fetch_optional(&mut *db).await?;
+    if let Some(id) = id.as_ref().filter(|_| push) {
         sqlx::query("INSERT INTO push_jobs(id,subscription_id,notification_id) SELECT gen_random_uuid()::text,id,$2 FROM push_subscriptions WHERE user_id=$1 ON CONFLICT DO NOTHING")
-            .bind(recipient).bind(&id).execute(&mut *db).await?;
+            .bind(recipient).bind(id).execute(&mut *db).await?;
         sqlx::query("INSERT INTO expo_push_jobs(id,device_id,notification_id) SELECT gen_random_uuid()::text,id,$2 FROM expo_devices WHERE user_id=$1 ON CONFLICT DO NOTHING")
-            .bind(recipient).bind(&id).execute(&mut *db).await?;
+            .bind(recipient).bind(id).execute(&mut *db).await?;
     }
-    Ok(())
+    Ok(id.is_some())
 }
 
 /// A direct-message notice the recipient has since read, or whose conversation they've read or
 /// cleared past the message (`payload.seq`): its push is dropped, not sent.
 const STALE_DM: &str = "coalesce(n.kind='dm' AND (n.read_at IS NOT NULL OR EXISTS(SELECT 1 FROM dm_state s WHERE s.conversation_id=split_part(n.event_key,':',2) AND s.user_id=n.user_id AND greatest(s.read_seq,s.cleared_seq)>=(n.payload->>'seq')::bigint)),false)";
+/// The recipient has since turned push off for this kind (unless the notice is unmutable): its
+/// push is dropped. False when there's no notification (a live alert).
+const PUSH_OFF: &str = "coalesce(split_part(n.event_key,':',2)<>'unmutable' AND EXISTS(SELECT 1 FROM notification_type_settings t WHERE t.user_id=n.user_id AND t.kind=n.kind AND NOT t.push),false)";
+
+/// The guild a go-live push came through, for the push on broadcast `j.broadcast_id` to user `{user}`:
+/// null when they follow the channel itself.
+fn via_guild(user: &str) -> String {
+    format!(
+        "(SELECT g.name FROM notifications v JOIN guilds g ON g.id=v.guild_id WHERE v.broadcast_id=j.broadcast_id AND v.user_id={user} AND v.kind='guild_live')"
+    )
+}
+fn live_body(guild: Option<&str>) -> String {
+    guild.map_or("Watch now on S.V.E.R.".into(), |name| {
+        format!("From {name}, a guild you follow.")
+    })
+}
 
 async fn deliver_community(app: &App) -> Res<()> {
     type PushRow = (
@@ -92,7 +152,7 @@ async fn deliver_community(app: &App) -> Res<()> {
     };
     for _ in 0..50 {
         let mut tx = app.db.begin().await?;
-        let row:Option<PushRow>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,n.user_id,n.channel_id,n.kind,n.guild_id,n.payload,{STALE_DM} FROM push_jobs j JOIN notifications n ON n.id=j.notification_id JOIN push_subscriptions s ON s.id=j.subscription_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")))
+        let row:Option<PushRow>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,n.user_id,n.channel_id,n.kind,n.guild_id,n.payload,({STALE_DM} OR {PUSH_OFF}) FROM push_jobs j JOIN notifications n ON n.id=j.notification_id JOIN push_subscriptions s ON s.id=j.subscription_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")))
             .fetch_optional(&mut *tx).await?;
         let Some((
             job,
@@ -109,9 +169,7 @@ async fn deliver_community(app: &App) -> Res<()> {
         else {
             break;
         };
-        let enabled:bool=sqlx::query_scalar("SELECT coalesce((SELECT push FROM notification_type_settings WHERE user_id=$1 AND kind=$2),true)").bind(&user).bind(&kind).fetch_one(&mut *tx).await?;
-        let allowed = enabled
-            && !stale
+        let allowed = !stale
             && !profiles::blocked_between(&mut tx, &user, &actor).await?
             && profiles::channel_user_by_id(&mut tx, &user)
                 .await?
@@ -177,6 +235,8 @@ pub async fn fan_out(app: &App) -> Res<()> {
         };
         // Live events: handled once per broadcast here, whether or not alerts are throttled.
         crate::events::emit(&mut tx, &owner, "live", json!({"live": true})).await?;
+        // Throttled or not, staff hear about lone, first and returning go-lives.
+        staff_push::went_live(app, &mut tx, &broadcast, &owner).await?;
         // At most one alert per channel every 6 hours; restricted channels send nothing.
         let channel: Option<(String, String)> = sqlx::query_as("SELECT c.username,c.display_name FROM channel_users c, broadcasts b WHERE c.id=$2 AND c.eligible AND b.id=$1 AND NOT EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=b.owner_id AND p.alert_state='sent' AND p.started_at>b.started_at-interval '6 hours')")
             .bind(&broadcast)
@@ -193,7 +253,7 @@ pub async fn fan_out(app: &App) -> Res<()> {
         };
         // Followers with alerts on for this channel; never the owner, people the owner blocked or
         // banned from the channel, unverified, restricted or deleted accounts.
-        let recipients: Vec<(String, bool, bool, bool, String)> = sqlx::query_as("SELECT c.id,coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,false),u.email FROM follows f JOIN channel_users c ON c.id=f.follower_id JOIN users u ON u.id=f.follower_id LEFT JOIN notification_settings s ON s.user_id=f.follower_id WHERE f.following_id=$1 AND f.alerts AND c.eligible AND c.email_verified AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE k.blocker_id=$1 AND k.blocked_id=f.follower_id) AND NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id=$1 AND r.user_id=f.follower_id AND r.kind='ban') AND NOT (coalesce((SELECT mature FROM stream_settings WHERE owner_id=$1),false) AND coalesce(u.date_of_birth>current_date-interval '18 years',true))")
+        let recipients: Vec<(String, bool, bool, bool, String)> = sqlx::query_as("SELECT c.id,coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,true),u.email FROM follows f JOIN channel_users c ON c.id=f.follower_id JOIN users u ON u.id=f.follower_id LEFT JOIN notification_settings s ON s.user_id=f.follower_id WHERE f.following_id=$1 AND f.alerts AND c.eligible AND c.email_verified AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE k.blocker_id=$1 AND k.blocked_id=f.follower_id) AND NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id=$1 AND r.user_id=f.follower_id AND r.kind='ban') AND NOT (coalesce((SELECT mature FROM stream_settings WHERE owner_id=$1),false) AND coalesce(u.date_of_birth>current_date-interval '18 years',true))")
             .bind(&owner)
             .fetch_all(&mut *tx)
             .await?;
@@ -214,13 +274,15 @@ pub async fn fan_out(app: &App) -> Res<()> {
             .bind(&owner)
             .fetch_all(&mut *tx)
             .await?;
-        let (users, guilds): (Vec<String>, Vec<String>) = guild
-            .iter()
-            .filter(|r| r.2)
-            .map(|r| (r.0.clone(), r.1.clone()))
-            .unzip();
-        sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,broadcast_id,guild_id) SELECT gen_random_uuid()::text,x.u,'guild_live',$3,$4,x.g FROM unnest($1::text[],$2::text[]) x(u,g) ON CONFLICT DO NOTHING")
-            .bind(users).bind(guilds).bind(&owner).bind(&broadcast).execute(&mut *tx).await?;
+        // Push-only recipients get a hidden row, so their push can name the guild.
+        let mut rows: (Vec<&str>, Vec<&str>, Vec<bool>) = Default::default();
+        for (user, guild, site, _) in guild.iter().filter(|r| r.2 || r.3) {
+            rows.0.push(user);
+            rows.1.push(guild);
+            rows.2.push(*site);
+        }
+        sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,broadcast_id,guild_id,site_visible) SELECT gen_random_uuid()::text,x.u,'guild_live',$4,$5,x.g,x.s FROM unnest($1::text[],$2::text[],$3::bool[]) x(u,g,s) ON CONFLICT DO NOTHING")
+            .bind(rows.0).bind(rows.1).bind(rows.2).bind(&owner).bind(&broadcast).execute(&mut *tx).await?;
         let mut push = pick(1);
         push.extend(guild.iter().filter(|r| r.3).map(|r| r.0.clone()));
         sqlx::query("INSERT INTO push_jobs(id,subscription_id,broadcast_id) SELECT gen_random_uuid()::text,s.id,$2 FROM push_subscriptions s WHERE s.user_id=ANY($1) ON CONFLICT DO NOTHING")
@@ -248,6 +310,9 @@ pub async fn fan_out(app: &App) -> Res<()> {
         }
         // The channel's own Discord server, under the same throttle (docs/COMMUNITY.md "Discord bot").
         sqlx::query("INSERT INTO discord_posts(broadcast_id,channel_id) SELECT $1,channel_id FROM discord_servers WHERE channel_id=$2 AND post_channel IS NOT NULL ON CONFLICT DO NOTHING")
+            .bind(&broadcast).bind(&owner).execute(&mut *tx).await?;
+        // The channel's own Bluesky account, if they turned go-live posts on (docs/COMMUNITY.md).
+        sqlx::query("INSERT INTO bluesky_posts(broadcast_id,channel_id) SELECT $1,channel_id FROM bluesky_accounts WHERE channel_id=$2 AND post_live AND problem IS NULL ON CONFLICT DO NOTHING")
             .bind(&broadcast).bind(&owner).execute(&mut *tx).await?;
         sqlx::query("UPDATE broadcasts SET alert_state='sent' WHERE id=$1")
             .bind(&broadcast)
@@ -278,17 +343,17 @@ pub async fn deliver(app: &App) -> Res<()> {
     };
     for _ in 0..50 {
         let mut tx = app.db.begin().await?;
-        let row: Option<(String, String, String, i32, String, String)> = sqlx::query_as("SELECT j.id,s.id,s.subscription,j.attempts,c.username,c.display_name FROM push_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL JOIN broadcasts b ON b.id=j.broadcast_id JOIN channel_users c ON c.id=b.owner_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")
+        let row: Option<(String, String, String, i32, String, String, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,c.username,c.display_name,{} FROM push_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL JOIN broadcasts b ON b.id=j.broadcast_id JOIN channel_users c ON c.id=b.owner_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1", via_guild("s.user_id"))))
             .fetch_optional(&mut *tx)
             .await?;
-        let Some((job, subscription, sealed, attempts, username, display_name)) = row else {
+        let Some((job, subscription, sealed, attempts, username, display_name, guild)) = row else {
             break;
         };
         let input: Option<Subscription> = sec::unseal(app, "push", &sealed)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok());
         let payload = json!({"id":job,"tag":format!("sver-live-{}",username.to_lowercase()),
-            "title":format!("{display_name} is live"),"body":"Watch now on S.V.E.R.","url":format!("/{username}?src=alert")});
+            "title":format!("{display_name} is live"),"body":live_body(guild.as_deref()),"url":format!("/{username}?src=alert")});
         let sent = match &input {
             // A failed send (timeout, push service down) retries; only the service saying the
             // subscription is gone removes it.
@@ -341,7 +406,7 @@ type Row = (
 async fn list(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = signed_in(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
-    let rows: Vec<Row> = sqlx::query_as("SELECT n.id,n.kind,n.created_at,n.read_at IS NOT NULL,b.state<>'ENDED',c.username,c.display_name,c.avatar_key,n.guild_id,g.slug,g.name FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible JOIN broadcasts b ON b.id=n.broadcast_id LEFT JOIN guilds g ON g.id=n.guild_id WHERE n.user_id=$1 AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")
+    let rows: Vec<Row> = sqlx::query_as("SELECT n.id,n.kind,n.created_at,n.read_at IS NOT NULL,b.state<>'ENDED',c.username,c.display_name,c.avatar_key,n.guild_id,g.slug,g.name FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible JOIN broadcasts b ON b.id=n.broadcast_id LEFT JOIN guilds g ON g.id=n.guild_id WHERE n.user_id=$1 AND n.site_visible AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=n.channel_id) OR (k.blocker_id=n.channel_id AND k.blocked_id=$1)) ORDER BY n.created_at DESC LIMIT 50")
         .bind(&user.id)
         .fetch_all(&mut *db)
         .await?;
@@ -413,7 +478,7 @@ struct TypeSettings {
     push: bool,
 }
 async fn settings_json(app: &App, user: &str) -> Res<Json<Value>> {
-    let (site, push, email, devices, phones): (bool, bool, bool, i64, i64) = sqlx::query_as("SELECT coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,false),(SELECT count(*) FROM push_subscriptions WHERE user_id=$1),(SELECT count(*) FROM expo_devices WHERE user_id=$1) FROM (SELECT 1) one LEFT JOIN notification_settings s ON s.user_id=$1")
+    let (site, push, email, devices, phones): (bool, bool, bool, i64, i64) = sqlx::query_as("SELECT coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,true) AND u.email_verified,(SELECT count(*) FROM push_subscriptions WHERE user_id=$1),(SELECT count(*) FROM expo_devices WHERE user_id=$1) FROM users u LEFT JOIN notification_settings s ON s.user_id=u.id WHERE u.id=$1")
         .bind(user)
         .fetch_one(&app.db)
         .await?;
@@ -450,8 +515,15 @@ async fn put_settings(
         return Err(Fail::bad("Invalid or repeated notification type."));
     }
     let mut tx = app.db.begin().await?;
-    sqlx::query("INSERT INTO notification_settings(user_id,site,push,email) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET site=$2,push=$3,email=$4")
-        .bind(&user.id).bind(input.site).bind(input.push).bind(input.email).execute(&mut *tx).await?;
+    if user.email_verified {
+        sqlx::query("INSERT INTO notification_settings(user_id,site,push,email) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET site=$2,push=$3,email=$4")
+            .bind(&user.id).bind(input.site).bind(input.push).bind(input.email).execute(&mut *tx).await?;
+    } else {
+        // Email shows as off until the address is verified; saving other switches keeps the
+        // stored email choice (on by default), so it starts once the address is confirmed.
+        sqlx::query("INSERT INTO notification_settings(user_id,site,push) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET site=$2,push=$3")
+            .bind(&user.id).bind(input.site).bind(input.push).execute(&mut *tx).await?;
+    }
     for t in input.community {
         sqlx::query("INSERT INTO notification_type_settings(user_id,kind,site,push) VALUES($1,$2,$3,$4) ON CONFLICT(user_id,kind) DO UPDATE SET site=$3,push=$4")
             .bind(&user.id).bind(t.kind).bind(t.site).bind(t.push).execute(&mut *tx).await?;
@@ -466,13 +538,12 @@ async fn subscribe(
     jar: CookieJar,
     Json(input): Json<Subscription>,
 ) -> Res<Json<Value>> {
-    let user = signed_in(&app, &jar).await?;
+    let (mut tx, user, session) = auth::session(&app, &jar, false).await?;
     staff_push::validate(&input)?;
     if app.config.staff_push.private_key.is_empty() {
         return Err(Fail::unavailable("Push alerts are not available yet."));
     }
     let id = sec::digest(&input.endpoint);
-    let mut tx = app.db.begin().await?;
     let count: i64 =
         sqlx::query_scalar("SELECT count(*) FROM push_subscriptions WHERE user_id=$1 AND id<>$2")
             .bind(&user.id)
@@ -489,8 +560,8 @@ async fn subscribe(
         "push",
         &serde_json::to_string(&input).map_err(|_| Fail::internal())?,
     )?;
-    sqlx::query("INSERT INTO push_subscriptions(id,user_id,subscription) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,subscription=EXCLUDED.subscription")
-        .bind(&id).bind(&user.id).bind(sealed).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO push_subscriptions(id,user_id,subscription,session_id) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,subscription=EXCLUDED.subscription,session_id=EXCLUDED.session_id")
+        .bind(&id).bind(&user.id).bind(sealed).bind(&session.id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"saved":true})))
 }
@@ -498,19 +569,53 @@ async fn subscribe(
 struct Endpoint {
     endpoint: String,
 }
-/// DELETE /api/me/push: forgets this browser's subscription.
+/// PATCH /api/me/push: ties the alerts this browser already has to its current sign-in, so ending the
+/// sign-in ends them. It never turns alerts on; `saved` says whether go-live alerts are on here.
+async fn link_push(
+    State(app): State<App>,
+    jar: CookieJar,
+    Json(input): Json<Endpoint>,
+) -> Res<Json<Value>> {
+    let (mut tx, user, session) = auth::session(&app, &jar, false).await?;
+    let mut saved = false;
+    for (table, community) in [
+        ("push_subscriptions", true),
+        ("staff_push_subscriptions", false),
+    ] {
+        // Table names come from the list above.
+        let linked = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET session_id=$3 WHERE id=$1 AND user_id=$2"
+        )))
+        .bind(sec::digest(&input.endpoint))
+        .bind(&user.id)
+        .bind(&session.id)
+        .execute(&mut *tx)
+        .await?;
+        saved |= community && linked.rows_affected() > 0;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({"saved":saved})))
+}
+/// DELETE /api/me/push: forgets this browser's subscription. `staff_push` says staff push still
+/// uses the same endpoint, so the browser must keep its subscription.
 async fn unsubscribe_push(
     State(app): State<App>,
     jar: CookieJar,
     Json(input): Json<Endpoint>,
 ) -> Res<Json<Value>> {
     let user = signed_in(&app, &jar).await?;
+    let id = sec::digest(&input.endpoint);
     sqlx::query("DELETE FROM push_subscriptions WHERE id=$1 AND user_id=$2")
-        .bind(sec::digest(&input.endpoint))
+        .bind(&id)
         .bind(&user.id)
         .execute(&app.db)
         .await?;
-    Ok(Json(json!({"saved":false})))
+    let staff_push: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM staff_push_subscriptions WHERE id=$1)")
+            .bind(&id)
+            .fetch_one(&app.db)
+            .await?;
+    Ok(Json(json!({"saved":false,"staff_push":staff_push})))
 }
 
 #[derive(Deserialize)]
@@ -585,13 +690,12 @@ async fn register_expo(
     jar: CookieJar,
     Json(input): Json<ExpoToken>,
 ) -> Res<Json<Value>> {
-    let user = signed_in(&app, &jar).await?;
+    let (mut tx, user, session) = auth::session(&app, &jar, false).await?;
     if !valid_expo_token(&input.token) {
         return Err(Fail::bad("That push token is not valid."));
     }
     let id = sec::digest(&input.token);
     let sealed = sec::seal(&app, "expo-push", &input.token)?;
-    let mut tx = app.db.begin().await?;
     // A phone that signs into a different account must not deliver the previous queue.
     sqlx::query("DELETE FROM expo_push_jobs WHERE device_id=$1 AND EXISTS(SELECT 1 FROM expo_devices WHERE id=$1 AND user_id<>$2)")
         .bind(&id).bind(&user.id).execute(&mut *tx).await?;
@@ -606,8 +710,8 @@ async fn register_expo(
             "Push alerts are on for ten phones already. Turn one off first.",
         ));
     }
-    sqlx::query("INSERT INTO expo_devices(id,user_id,token) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,token=EXCLUDED.token")
-        .bind(&id).bind(&user.id).bind(sealed).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO expo_devices(id,user_id,token,session_id) VALUES($1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET user_id=EXCLUDED.user_id,token=EXCLUDED.token,session_id=EXCLUDED.session_id")
+        .bind(&id).bind(&user.id).bind(sealed).bind(&session.id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"saved": true})))
 }
@@ -678,7 +782,7 @@ async fn post_expo(app: &App, message: &Value) -> Sent {
     }
 }
 
-/// job, device, sealed token, attempts, channel username, display name, kind, payload, recipient, actor, guild, stale DM.
+/// job, device, sealed token, attempts, channel username, display name, kind, payload, recipient, actor, guild, dropped (a stale DM, or push turned off for the kind).
 type ExpoRow = (
     String,
     String,
@@ -692,6 +796,7 @@ type ExpoRow = (
     Option<String>,
     Option<String>,
     bool,
+    Option<String>,
 );
 
 /// Sends queued phone notifications. Kinds that are in-site only never get a job here.
@@ -706,7 +811,7 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
     }
     for _ in 0..50 {
         let mut tx = app.db.begin().await?;
-        let row: Option<ExpoRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,d.id,d.token,j.attempts,c.username,c.display_name,n.kind,n.payload,n.user_id,n.channel_id,n.guild_id,{STALE_DM} FROM expo_push_jobs j JOIN expo_devices d ON d.id=j.device_id JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL LEFT JOIN broadcasts b ON b.id=j.broadcast_id LEFT JOIN channel_users c ON c.id=b.owner_id LEFT JOIN notifications n ON n.id=j.notification_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")))
+        let row: Option<ExpoRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,d.id,d.token,j.attempts,c.username,c.display_name,n.kind,n.payload,n.user_id,n.channel_id,n.guild_id,({STALE_DM} OR {PUSH_OFF}),{} FROM expo_push_jobs j JOIN expo_devices d ON d.id=j.device_id JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL LEFT JOIN broadcasts b ON b.id=j.broadcast_id LEFT JOIN channel_users c ON c.id=b.owner_id LEFT JOIN notifications n ON n.id=j.notification_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1", via_guild("d.user_id"))))
             .fetch_optional(&mut *tx).await?;
         let Some((
             job,
@@ -721,6 +826,7 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
             actor,
             guild,
             stale,
+            via,
         )) = row
         else {
             break;
@@ -738,12 +844,10 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
         };
         let allowed = match &kind {
             None => username.is_some(),
-            Some(kind) => {
+            Some(_) => {
                 let user = recipient.as_deref().unwrap_or("");
                 let actor = actor.as_deref().unwrap_or("");
-                let enabled: bool = sqlx::query_scalar("SELECT coalesce((SELECT push FROM notification_type_settings WHERE user_id=$1 AND kind=$2),true)").bind(user).bind(kind).fetch_one(&mut *tx).await?;
-                enabled
-                    && !stale
+                !stale
                     && !user.is_empty()
                     && !actor.is_empty()
                     && !profiles::blocked_between(&mut tx, user, actor).await?
@@ -765,7 +869,7 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
             Some(expo_message(
                 &token,
                 &format!("{display_name} is live"),
-                "Watch now on S.V.E.R.",
+                &live_body(via.as_deref()),
                 &format!("/{username}"),
                 "live",
             ))
@@ -831,7 +935,10 @@ pub fn routes() -> Router<App> {
             "/api/me/notifications/settings",
             get(get_settings).put(put_settings),
         )
-        .route("/api/me/push", post(subscribe).delete(unsubscribe_push))
+        .route(
+            "/api/me/push",
+            post(subscribe).patch(link_push).delete(unsubscribe_push),
+        )
         .route("/api/me/push/expo", post(register_expo).delete(forget_expo))
         .route("/api/channels/{username}/follow", patch(follow_alerts))
         .route("/api/notifications/unsubscribe", post(unsubscribe_email))

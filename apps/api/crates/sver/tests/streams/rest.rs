@@ -105,12 +105,37 @@ pub async fn exercise(e: &Env) {
     assert_eq!(check(e).await, 0, "149 followers is one short");
     e.sql("INSERT INTO follows(follower_id,following_id) VALUES('rt-f150','rt-owner')")
         .await;
-    // An open integrity case holds promotion until it's closed.
-    e.sql("INSERT INTO integrity_cases(id,broadcast_id,owner_id,evidence) VALUES('rt-case','rt-b1','rt-owner','{}')").await;
-    assert_eq!(check(e).await, 0);
+    // Staff can pause promotion on an integrity case, and lift the pause after deciding it. The
+    // open case left afterwards holds nothing back: anyone can send bots at a channel.
+    let decider = staff(e, "rt-decider", "RtDecider").await;
+    let pause = |on: bool| {
+        call(
+            e,
+            "POST",
+            "/api/admin/integrity/rt-case/hold",
+            Some(&decider),
+            json!({"pause_tier": on, "note": "Reviewing paid traffic"}),
+        )
+    };
+    e.sql("INSERT INTO integrity_cases(id,broadcast_id,owner_id,evidence,hold_payouts) VALUES('rt-case','rt-b1','rt-owner','{}',true)").await;
+    // Another staff member's payout hold stays: only what was asked for changes.
+    let (status, paused) = pause(true).await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    assert_eq!(paused["payouts_held"], true, "the payout hold stays");
+    e.sql("UPDATE integrity_cases SET hold_payouts=false WHERE id='rt-case'")
+        .await;
+    assert_eq!(check(e).await, 0, "paused by staff");
+    e.sql("UPDATE integrity_cases SET status='ACTIONED',decided_at=now() WHERE id='rt-case'")
+        .await;
+    assert_eq!(check(e).await, 0, "still paused once actioned");
+    assert_eq!(pause(false).await.0, StatusCode::OK);
+    e.sql("UPDATE integrity_cases SET status='OPEN',decided_at=NULL WHERE id='rt-case'")
+        .await;
+    assert_eq!(check(e).await, 1, "an open case alone never counts");
     e.sql("UPDATE integrity_cases SET status='DISMISSED',decided_at=now() WHERE id='rt-case'")
         .await;
-    assert_eq!(check(e).await, 1);
+    e.sql("DELETE FROM staff_roles WHERE user_id='rt-decider'")
+        .await;
     let (_, tier) = call(e, "GET", "/api/me/tier", Some(&owner), Value::Null).await;
     assert_eq!(tier["name"], "Trailblazer");
     assert_eq!(tier["split"], 70);
@@ -510,16 +535,26 @@ pub async fn exercise(e: &Env) {
             "Good Works badge removed"
         ]
     );
-    // An approved link works at once for anyone; a rejected one shows the streamer why.
+    // An approved link works at once for anyone, under the name staff approved with it; a rejected
+    // one shows the streamer why.
+    e.sql("UPDATE broadcasts SET state='LIVE',ended_at=NULL,end_reason=NULL WHERE id='rt-l2'")
+        .await;
     let (_, mate_set) = call(
         e,
         "PUT",
         "/api/me/shine",
         Some(&mate),
-        json!({"charity_name": "Red Cross", "charity_url": "https://redcross.example/give"}),
+        json!({"charity_name": "Another Name", "charity_url": "https://redcross.example/give"}),
     )
     .await;
     assert_eq!(mate_set["link"]["status"], "approved", "{mate_set}");
+    {
+        let mut db = e.app.db.acquire().await.unwrap();
+        let channel = sver::shine::channel(&mut db, "rt-mate").await.unwrap();
+        assert_eq!(channel["live"]["name"], "Red Cross", "{channel}");
+    }
+    e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test' WHERE id='rt-l2'")
+        .await;
     call(
         e,
         "PUT",
@@ -587,16 +622,18 @@ pub async fn exercise(e: &Env) {
     )
     .await;
     assert_eq!(s["held"], true);
-    // Still held once the case is closed as actioned: payday skips them.
+    // Still held once the case is closed as actioned: payday skips them. A decision that doesn't
+    // mention the hold leaves it alone.
     let (status, decided) = call(
         e,
         "POST",
         "/api/admin/integrity/rt-held-case/decision",
         Some(&admin),
-        json!({"outcome": "action", "note": "Paid bot traffic", "hold_payouts": true}),
+        json!({"outcome": "action", "note": "Paid bot traffic"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{decided}");
+    assert_eq!(decided["payouts_held"], true, "{decided}");
     let second = Utc.with_ymd_and_hms(2026, 10, 23, 16, 0, 0).unwrap();
     sver::payouts::payday(&e.app, second).await.unwrap();
     assert_eq!(early().await.0, StatusCode::FORBIDDEN);

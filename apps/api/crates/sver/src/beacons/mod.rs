@@ -9,6 +9,7 @@ mod counters;
 mod create;
 pub(crate) use create::auto_from_clip;
 mod delivery;
+pub mod export;
 mod feed;
 pub use feed::search;
 pub mod review;
@@ -71,6 +72,10 @@ pub struct Beacon {
     pub clean_key: Option<String>,
     #[serde(skip_serializing)]
     pub thumbnail_key: Option<String>,
+    #[serde(skip_serializing)]
+    pub export_key: Option<String>,
+    pub export_caption: Option<String>,
+    pub export_failure: Option<String>,
     pub revision: i64,
     pub views: i64,
     pub likes: i64,
@@ -85,6 +90,7 @@ pub fn routes() -> Router<App> {
         .merge(comments::routes())
         .merge(create::routes())
         .merge(delivery::routes())
+        .merge(export::routes())
         .merge(feed::routes())
         .merge(counters::routes())
         .merge(review::routes())
@@ -257,8 +263,8 @@ pub async fn verify_ticket(
     }
     match ticket.scope.as_str() {
         "play" => accessible(app, &beacon, user.as_ref(), ticket.age_ack).await?,
-        // The clean copy is reachable only by its creator.
-        "clean" => {
+        // The clean copy and the vertical export are reachable only by their creator.
+        "clean" | "export" => {
             let user = user
                 .as_ref()
                 .ok_or_else(|| Fail::denied("Sign in to download."))?;
@@ -290,6 +296,39 @@ pub async fn enqueue(db: &mut PgConnection, beacon: &str, kind: &str, input: Val
     Ok(())
 }
 
+/// Whether an undecided Take It Down request names this Beacon. It's kept until staff decide: a
+/// valid request still needs its files, to find and block copies. Lock the Beacon first.
+pub(crate) async fn held(db: &mut PgConnection, id: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM take_down_targets t JOIN take_down_requests r ON r.id=t.request_id WHERE t.kind='beacon' AND t.target_id=$1 AND r.status IN ('received','under_review'))")
+        .bind(id)
+        .fetch_one(db)
+        .await?)
+}
+/// Its account or clip is being deleted: the Beacon goes too, or out of view until its request is
+/// decided (then `delete_left_over`).
+async fn delete_unless_held(db: &mut PgConnection, id: &str) -> Res<()> {
+    if !held(db, id).await? {
+        return request_delete(db, id, false).await;
+    }
+    sqlx::query("UPDATE beacons SET hidden=true,revision=revision+1 WHERE id=$1 AND NOT hidden")
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+/// Deletes a Beacon that outlived its account or clip because a request named it. Called once
+/// that request is dismissed.
+pub(crate) async fn delete_left_over(db: &mut PgConnection, id: &str) -> Res<()> {
+    let left: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM beacons b LEFT JOIN videos v ON v.id=b.clip_id WHERE b.id=$1 AND b.status NOT IN ('DELETING','DELETED') AND (b.owner_id IS NULL OR v.status IN ('DELETING','DELETED','EXPIRED')))")
+        .bind(id)
+        .fetch_one(&mut *db)
+        .await?;
+    if left {
+        request_delete(db, id, false).await?;
+    }
+    Ok(())
+}
+
 /// Deleting removes every rendition, the thumbnail, the clean copy and any upload, then purges the CDN.
 pub async fn request_delete(db: &mut PgConnection, id: &str, legal: bool) -> Res<()> {
     sqlx::query("UPDATE beacons SET status='DELETING',revision=revision+1 WHERE id=$1 AND status NOT IN ('DELETING','DELETED')")
@@ -303,16 +342,16 @@ pub async fn request_delete(db: &mut PgConnection, id: &str, legal: bool) -> Res
     enqueue(db, id, "DELETE", json!({"legal":legal})).await
 }
 
-/// Account deletion: every Beacon the account owns is deleted.
+/// Account deletion: every Beacon the account owns is deleted, one held for a request once it's decided.
 pub async fn erase(db: &mut PgConnection, owner: &str) -> Res<()> {
     let ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM beacons WHERE owner_id=$1 AND status NOT IN ('DELETING','DELETED')",
+        "SELECT id FROM beacons WHERE owner_id=$1 AND status NOT IN ('DELETING','DELETED') FOR UPDATE",
     )
     .bind(owner)
     .fetch_all(&mut *db)
     .await?;
     for id in ids {
-        request_delete(db, &id, false).await?;
+        delete_unless_held(db, &id).await?;
     }
     // Their likes elsewhere leave with them, and the counters follow.
     sqlx::query("UPDATE beacons SET likes=greatest(likes-1,0) WHERE id IN (SELECT beacon_id FROM beacon_likes WHERE user_id=$1)")
@@ -331,14 +370,18 @@ pub async fn erase(db: &mut PgConnection, owner: &str) -> Res<()> {
 }
 
 /// When a recording or clip is removed, every Beacon made from it goes too (Take It Down and
-/// copyright removals reach every copy).
+/// copyright removals reach every copy). An ordinary deletion leaves one held for a request.
 pub async fn remove_made_from(db: &mut PgConnection, videos: &[String], legal: bool) -> Res<()> {
     let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM beacons WHERE clip_id=ANY($1) AND status NOT IN ('DELETING','DELETED') FOR UPDATE")
         .bind(videos)
         .fetch_all(&mut *db)
         .await?;
     for id in ids {
-        request_delete(db, &id, legal).await?;
+        if legal {
+            request_delete(db, &id, true).await?;
+        } else {
+            delete_unless_held(db, &id).await?;
+        }
     }
     Ok(())
 }
@@ -378,8 +421,26 @@ pub async fn present(
         }
         None => vec![],
     };
+    // A charity link shows only while staff approve it, under the name they approved.
+    let links: Vec<String> = beacons
+        .iter()
+        .filter_map(|b| b.charity_url.clone())
+        .collect();
+    let charities: std::collections::HashMap<String, String> = sqlx::query_as(
+        "SELECT url,charity_name FROM charity_links WHERE url=ANY($1) AND status='approved'",
+    )
+    .bind(&links)
+    .fetch_all(&mut *db)
+    .await?
+    .into_iter()
+    .collect();
     let mut out = Vec::new();
-    for beacon in beacons {
+    for mut beacon in beacons {
+        beacon.charity_url = beacon.charity_url.filter(|url| charities.contains_key(url));
+        beacon.charity_name = beacon
+            .charity_url
+            .as_ref()
+            .and_then(|url| charities.get(url).cloned());
         let Some(channel) = channels
             .iter()
             .find(|c| Some(&c.id) == beacon.owner_id.as_ref())

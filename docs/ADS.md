@@ -38,8 +38,9 @@ Every ad segment's revenue, as the provider reports it, is split by the streamer
 ## What's built now (test data only)
 
 - `ads.rs`, migration 0090: `ad_segments` and `ad_segment_viewers`. The only book allowed is `test`; its ledger accounts start with `adtest:` (`adtest:usd:ads`, `adtest:usd:earnings:<user>`, `adtest:usd:adv:<user>`, `adtest:usd:platform`), so payouts, the Money page, open data and Raven's Eye never count them.
-- Staff → Ads (`/admin/ads`): start a test break on a live channel (captures who would be counted), then settle it once with synthetic revenue up to $1,000. Both are step-up and audited (`ad_test_break`, `ad_test_settle`). The page lists segments, their splits and the test balances.
-- No viewer- or streamer-facing UI yet: test balances must never look like real money.
+- Staff → Ads (`/admin/ads`): start a test break on a live channel, then settle it once with synthetic revenue up to $1,000. Both are step-up and audited (`ad_test_break`, `ad_test_settle`). The page lists segments, their splits and the test balances.
+- A test break captures who would be counted and shows a labelled sample ad in that channel's player for one minute, **only to the staff member who started it** (Joe, December 23, 2026), even on their own channel, a channel they subscribe to or with ads turned off. It uses the real break layout; players find it at their next `/live` poll (up to 15 seconds). It has no ticket, so it's never reported, counted or paid, and its "Turn off ads" button changes nothing. On the web only, like real breaks.
+- Viewers and streamers see nothing of a test break: test balances must never look like real money.
 
 ## Before ads go live
 

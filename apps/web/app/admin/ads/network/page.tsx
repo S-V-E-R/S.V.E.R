@@ -3,6 +3,7 @@ import Link from "next/link";
 import { FormEvent, useCallback, useState } from "react";
 import { Section, Status, type SaveState } from "../../../../components/Form";
 import { send, useLoad } from "../../../../lib/client-api";
+import { dollars } from "../../../../lib/format";
 
 type Rate = { placement: string; cpm_cents: number | null; min_spend_cents: number; daily_estimate: number };
 type Day = { day: string; forecast: number; promised: number; sellable: number };
@@ -12,7 +13,6 @@ type Revenue = { placements: { placement: string; impressions: number; gross: nu
 type View = { revenue: Revenue; rate_card: Rate[]; inventory: { placement: string; days: Day[] }[]; review: Creative[]; campaigns: Campaign[]; sales_open: boolean };
 
 const tenths = (t: number) => `$${(t / 1000).toFixed(3)}`;
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const placements: Record<string, string> = { break: "Ad breaks", feed: "Beacons feed", site: "Site placement" };
 
 /** Staff → Ad network (docs/ADVERTISERS.md): rate card, inventory, ad review and campaigns. */
@@ -38,7 +38,7 @@ export default function AdNetwork() {
   async function review(c: Creative, action: "approve" | "approve_teen" | "reject") {
     const note = action === "reject" ? window.prompt("Why isn't this ad approved? The advertiser sees this.") : "";
     if (action === "reject" && !note) return;
-    const r = await send("POST", `/api/admin/adnet/creatives/${c.id}/review`, { action, note });
+    const r = await send("POST", `/api/admin/adnet/creatives/${c.id}/review`, { action, note, advertiser: c.advertiser?.name });
     setState(r.ok ? { saved: "Reviewed." } : r);
     load();
   }

@@ -134,10 +134,18 @@ pub(super) async fn page(
     } else {
         (false, false, None, false, false)
     };
+    // A pending leadership transfer, shown to the leader and the member it was offered to.
+    let transfer: Option<Value> = match &viewer {
+        Some(u) => sqlx::query_scalar("SELECT jsonb_build_object('to',c.username,'mine',t.to_user_id=$2,'proposed_at',t.proposed_at,'expires_at',t.proposed_at+interval '7 days','accepted_at',t.accepted_at,'completes_at',t.completes_at) FROM guild_transfers t JOIN channel_users c ON c.id=t.to_user_id WHERE t.guild_id=$1 AND (t.to_user_id=$2 OR t.proposed_by=$2)")
+            .bind(&g.id).bind(&u.id).fetch_optional(&mut *db).await?,
+        None => None,
+    };
     let management = if manage {
         let applications:Vec<Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('id',a.id,'user',{},'message',a.message,'created_at',a.created_at) FROM guild_applications a JOIN channel_users c ON c.id=a.user_id WHERE a.guild_id=$1 AND a.status='OPEN' ORDER BY a.created_at,a.id",profiles::chip_sql("c"))))
             .bind(&g.id).fetch_all(&mut *db).await?;
-        let events:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'action',e.action,'actor',(SELECT username FROM channel_users WHERE id=e.actor_id AND deleted_at IS NULL),'subject',(SELECT username FROM channel_users WHERE id=e.subject_id AND deleted_at IS NULL),'created_at',e.created_at) FROM guild_events e WHERE e.guild_id=$1 ORDER BY e.id DESC LIMIT 100").bind(&g.id).fetch_all(&mut *db).await?;
+        // Staff actions (from /admin/guilds, and an offer cancelled by a staff reassignment in the
+        // same transaction) show "Staff", not who acted.
+        let events:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'action',e.action,'actor',CASE WHEN e.actor_id IS NOT NULL AND (e.action IN ('verify','decline_verification','unverify','approve_emblem','remove_emblem','disband','reset','rename','reassign_owner') OR e.action='transfer_cancelled' AND EXISTS(SELECT 1 FROM guild_events r WHERE r.guild_id=e.guild_id AND r.actor_id=e.actor_id AND r.action='reassign_owner' AND r.created_at=e.created_at)) THEN 'Staff' ELSE (SELECT username FROM channel_users WHERE id=e.actor_id AND deleted_at IS NULL) END,'subject',(SELECT username FROM channel_users WHERE id=e.subject_id AND deleted_at IS NULL),'created_at',e.created_at) FROM guild_events e WHERE e.guild_id=$1 ORDER BY e.id DESC LIMIT 100").bind(&g.id).fetch_all(&mut *db).await?;
         let blocks:Vec<String>=sqlx::query_scalar("SELECT c.username FROM guild_blocks b JOIN channel_users c ON c.id=b.user_id WHERE b.guild_id=$1 AND c.deleted_at IS NULL ORDER BY lower(c.username)").bind(&g.id).fetch_all(&mut *db).await?;
         let verification:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('status',status,'note',note) FROM guild_verification WHERE guild_id=$1").bind(&g.id).fetch_optional(&mut *db).await?;
         let mut value = json!({"applications":applications,"events":events,"blocks":blocks,"verification":verification});
@@ -147,7 +155,7 @@ pub(super) async fn page(
         Value::Null
     };
     Ok(Json(
-        json!({"guild":card(&app,&mut db,&g).await?,"members":members,"schedule":schedule,"viewer":{"signed_in":viewer.is_some(),"role":me,"can_manage":manage,"following":follow,"muted":muted,"application":application,"badge":badge,"invited":invite},"management":management}),
+        json!({"guild":card(&app,&mut db,&g).await?,"members":members,"schedule":schedule,"viewer":{"signed_in":viewer.is_some(),"role":me,"can_manage":manage,"following":follow,"muted":muted,"application":application,"badge":badge,"invited":invite,"transfer":transfer},"management":management}),
     ))
 }
 pub(super) async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {

@@ -153,6 +153,20 @@ pub async fn exercise(e: &Env, dir: &std::path::Path) {
         dir.join(key).exists(),
         "A repeat request for an image staff already cleared doesn't hide it again"
     );
+    // Opening the requester's details is logged by request number only.
+    let opened: &'static str = "SELECT count(*) FROM moderation_actions WHERE action='take_down_opened' AND target_type='take_down_request' AND detail='{}'";
+    let before = e.count(opened).await;
+    let detail = format!("/api/admin/take-it-down/{number}");
+    let shown = staff.ok("GET", &detail, Value::Null).await;
+    assert_eq!(shown["details"]["email"], "requester@example.invalid");
+    assert_eq!(e.count(opened).await, before + 1);
+    assert_eq!(
+        staff
+            .status("GET", "/api/admin/take-it-down/TID-NONE", Value::Null)
+            .await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(e.count(opened).await, before + 1);
     staff
         .ok(
             "POST",
@@ -248,6 +262,7 @@ pub async fn exercise(e: &Env, dir: &std::path::Path) {
     failure_and_preservation(e, &staff, dir).await;
     text_restoration(e, &staff).await;
     notification_delivery(e, &staff).await;
+    animation_frames(e, &staff, dir).await;
     e.sql("DELETE FROM take_down_requests").await;
     e.sql("DELETE FROM blocked_media_hashes").await;
     e.sql("DELETE FROM media_removal_holds").await;
@@ -256,6 +271,116 @@ pub async fn exercise(e: &Env, dir: &std::path::Path) {
     e.reset_limits().await;
 }
 
+/// Someone's picture copied into a frame of an animated emote never ties the two together: a request
+/// for the emote leaves the picture and its owner alone.
+async fn animation_frames(e: &Env, staff: &Client, dir: &std::path::Path) {
+    e.reset_limits().await;
+    let picture = |shade: u8| {
+        image::RgbaImage::from_fn(160, 160, |x, _| {
+            image::Rgba([shade, if x < 80 { 0 } else { 200 }, 0, 255])
+        })
+    };
+    let still = |shade: u8| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        picture(shade)
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    };
+    let (_, owner) = e.user("TidPictured", true).await;
+    let (_, copier) = e.user("TidCopier", true).await;
+    let (s, _) = owner.upload("/api/me/avatar", &[], Some(&still(10))).await;
+    assert_eq!(s, StatusCode::OK);
+    let avatar = |shade: u8| {
+        let avatar = media::process(&still(shade), media::Kind::Avatar, None).unwrap();
+        dir.join(format!("{}/160.webp", avatar.stored))
+    };
+    let animate = async |client: &Client, shades: [u8; 2]| {
+        let mut gif = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut gif)
+            .encode_frames(shades.map(|s| image::Frame::new(picture(s))))
+            .unwrap();
+        let (s, emote) = client
+            .upload("/api/me/emotes", &[("code", "Copied")], Some(&gif))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{emote}");
+        let gif = media::process(&gif, media::Kind::Emote, None).unwrap();
+        (emote, dir.join(&gif.variants[0].key))
+    };
+    let (emote, animation) = animate(&copier, [10, 90]).await;
+    let mut request = submission(e, "TidCopier");
+    request["locations"] = json!([format!(
+        "{}/take-it-down?report=emote&id={}",
+        e.app.config.origin,
+        emote["id"].as_str().unwrap()
+    )]);
+    let receipt = e.anon.ok("POST", "/api/take-it-down", request).await;
+    assert!(avatar(10).exists() && !animation.exists());
+    let path = format!(
+        "/api/admin/take-it-down/{}",
+        receipt["number"].as_str().unwrap()
+    );
+    // Staff are shown the picture as a possible copy, before and after they decide.
+    let shown = async || {
+        let detail = staff.ok("GET", &path, Value::Null).await;
+        let matches = detail["matches"].as_array().unwrap().clone();
+        assert_eq!(matches.len(), 1, "{matches:?}");
+        assert_eq!(matches[0]["owner"], "TidPictured");
+        assert_eq!(matches[0]["kind"], "avatar");
+        matches[0]["url"].as_str().unwrap().to_string()
+    };
+    shown().await;
+    let body = json!({"action":"remove","reason":"Synthetic valid request"});
+    staff.ok("POST", &path, body).await;
+    assert!(avatar(10).exists());
+    shown().await;
+    assert_eq!(
+        e.count("SELECT count(*) FROM strikes s JOIN users u ON u.id=s.user_id WHERE u.username='TidPictured'")
+            .await,
+        0
+    );
+    // The animation's other frame can't come back as a still; the picture stays its owner's.
+    let (_, another) = e.user("TidAnother", true).await;
+    let (s, _) = another
+        .upload("/api/me/avatar", &[], Some(&still(90)))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = owner.upload("/api/me/avatar", &[], Some(&still(10))).await;
+    assert_eq!(s, StatusCode::OK);
+    // A request for the picture does hide the animations that show it.
+    let (s, _) = owner.upload("/api/me/avatar", &[], Some(&still(200))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, animation) = animate(&another, [200, 130]).await;
+    assert!(avatar(200).exists() && animation.exists());
+    let request = submission(e, "TidPictured");
+    e.anon.ok("POST", "/api/take-it-down", request).await;
+    assert!(!avatar(200).exists() && !animation.exists());
+    // Another animation with the same frame is a possible copy too. Its link can be located, which
+    // hides it and takes it off the list.
+    let (_, first) = e.user("TidFirst", true).await;
+    let (_, second) = e.user("TidSecond", true).await;
+    let (emote, _) = animate(&first, [30, 50]).await;
+    let (_, animation) = animate(&second, [30, 70]).await;
+    let mut request = submission(e, "TidFirst");
+    request["locations"] = json!([format!(
+        "{}/take-it-down?report=emote&id={}",
+        e.app.config.origin,
+        emote["id"].as_str().unwrap()
+    )]);
+    let receipt = e.anon.ok("POST", "/api/take-it-down", request).await;
+    let path = format!(
+        "/api/admin/take-it-down/{}",
+        receipt["number"].as_str().unwrap()
+    );
+    let detail = staff.ok("GET", &path, Value::Null).await;
+    assert_eq!(detail["matches"][0]["owner"], "TidSecond", "{detail}");
+    assert!(animation.exists());
+    let body = json!({"location":detail["matches"][0]["url"]});
+    staff.ok("POST", &format!("{path}/locations"), body).await;
+    assert!(!animation.exists());
+    let detail = staff.ok("GET", &path, Value::Null).await;
+    assert_eq!(detail["matches"], json!([]));
+}
 async fn failure_and_preservation(e: &Env, staff: &Client, dir: &std::path::Path) {
     let (_, owner) = e.user("TidPreserve", true).await;
     let bytes = png(1600, 700);
@@ -600,7 +725,39 @@ async fn notification_delivery(e: &Env, staff: &Client) {
         StatusCode::BAD_REQUEST
     );
     subscription["endpoint"] = json!("https://fcm.googleapis.com/synthetic-tid-subscription");
-    push_staff.ok("POST", "/api/admin/push", subscription).await;
+    // The console shows this admin's own browsers, so push that stopped reads as 0, not as on.
+    sqlx::query("INSERT INTO staff_push_subscriptions(id,user_id,subscription) VALUES('tid-other-sub',$1,'sealed')")
+        .bind(&reset_id).execute(&e.app.db).await.unwrap();
+    let config_now = push_staff.ok("GET", "/api/admin/push", Value::Null).await;
+    assert_eq!(config_now["push_devices"], 0);
+    push_staff
+        .ok("POST", "/api/admin/push", subscription.clone())
+        .await;
+    let config_now = push_staff.ok("GET", "/api/admin/push", Value::Null).await;
+    assert_eq!(config_now["push_devices"], 1);
+    e.sql("DELETE FROM staff_push_subscriptions WHERE id='tid-other-sub'")
+        .await;
+    // Viewer push shares the browser's endpoint. Turning it off reports that staff push still
+    // uses it, and leaves the staff row alone.
+    let endpoint = subscription["endpoint"].as_str().unwrap();
+    let settings = "/api/me/notifications/settings";
+    let link = json!({"endpoint":endpoint});
+    let before = push_staff.ok("PATCH", "/api/me/push", link.clone()).await;
+    assert_eq!(before["saved"], false, "a staff row is not a viewer row");
+    push_staff
+        .ok("POST", "/api/me/push", subscription.clone())
+        .await;
+    let on = push_staff.ok("GET", settings, Value::Null).await;
+    assert_eq!(on["push_devices"], 1);
+    let off = push_staff.ok("DELETE", "/api/me/push", link.clone()).await;
+    assert_eq!(off, json!({"saved":false,"staff_push":true}));
+    let after = push_staff.ok("PATCH", "/api/me/push", link).await;
+    assert_eq!(after["saved"], false);
+    let config_now = push_staff.ok("GET", "/api/admin/push", Value::Null).await;
+    assert_eq!(config_now["push_devices"], 1);
+    let other = json!({"endpoint":"https://fcm.googleapis.com/synthetic-viewer-only"});
+    let off = push_staff.ok("DELETE", "/api/me/push", other).await;
+    assert_eq!(off["staff_push"], false);
     let receipt = e
         .anon
         .ok("POST", "/api/take-it-down", submission(e, "TidUnknown"))

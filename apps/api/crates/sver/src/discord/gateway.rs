@@ -152,6 +152,7 @@ pub async fn minute(app: &App) {
     logged("holidays", factions::holidays(app).await);
     if factions::due("territories", 5) {
         logged("territories", factions::territory_posts(app).await);
+        logged("season_result", factions::season_result(app).await);
     }
     if factions::due("sync", 15) {
         logged("sync", sync::all(app).await);

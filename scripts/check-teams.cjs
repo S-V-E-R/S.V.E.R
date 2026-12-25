@@ -10,7 +10,7 @@ const {WebSocketServer}=webRequire('next/dist/compiled/ws');
 const at='2026-10-05T12:00:00Z';
 const people=['Wren','Oak','Nova','Flint'].map((username,i)=>({username,display_name:username,avatar:null,linked:true,deleted:false,faction:['aetheron','myria','glint','aetheron'][i],live:true,host:i===0}));
 const guild={id:'guild-fixture',slug:'workshop',name:'The Workshop',tag:'WORK',tagline:'Different banners. Shared ambition.',about:'We build games, shape wood, paint worlds and learn together. Bring a project, find your people, and make something worth sharing.',status:'ACTIVE',recruiting:true,verified:true,avatar:'/api/fixture-media/emblem.png',banner:null,revision:0};
-const community=['guild_application','guild_decision','guild_invite','squad_invite'].map(kind=>({kind,site:true,push:true}));
+const community=['guild_application','guild_decision','guild_invite','squad_invite','guild_live'].map(kind=>({kind,site:true,push:true}));
 const state={role:'leader',following:false,badge:true,muted:false,requests:[{id:'application',user:{...people[2],live:false},message:'I stream landscape painting on weekends. I would love to join your monthly maker sessions.',created_at:at}]};
 const messages=people.map((author,i)=>({id:`message-${i}`,seq:i+1,author:{...author,guild:{slug:guild.slug,name:guild.name,tag:guild.tag,image:guild.avatar}},body:['Welcome to the workshop. What are you making today?','Finishing the last joints on this bookshelf.','Working on a small mountain landscape.','Testing the controller in my game.'][i],created_at:at,role:i===0?'owner':null,mentions:[],reply:null}));
 const snap={messages,pinned:null,emotes:[]};
@@ -38,7 +38,7 @@ const server=http.createServer(async(req,res)=>{
  else if(p==='/api/admin/appeals')data={items:[]};
  else if(p==='/api/admin/guilds')data={items:[{...guild,emblem_pending:true,verification_status:'OPEN',evidence:'A registered creator collective. Organization website: example.test',note:'',content:{image:guild.avatar,banner:null,tagline:guild.tagline,about:guild.about}}]};
  else if(p==='/api/me/notifications/settings')data={site:true,push:true,email:false,push_devices:0,push_key:'',community};
- else if(p==='/api/me/notifications')data={items:[{id:'n1',kind:'guild_application',created_at:at,read:false,payload:{title:'New guild application',body:guild.name,url:'/g/workshop/settings'}},{id:'n2',kind:'squad_invite',created_at:at,read:false,payload:{title:'Co-stream invitation',body:'Oak invited you to a co-stream.',url:'/squads/merged'}}]};
+ else if(p==='/api/me/notifications')data={items:[{id:'n1',kind:'guild_application',created_at:at,read:false,payload:{title:'New guild application',body:guild.name,url:'/g/workshop/settings'}},{id:'n2',kind:'squad_invite',created_at:at,read:false,payload:{title:'Co-stream invitation',body:'Oak invited you to a co-stream.',url:'/squads/merged'}},{id:'n3',kind:'guild_live',created_at:at,read:false,live:true,channel:{username:'Oak',display_name:'Oak',avatar:null},guild:{slug:guild.slug,name:guild.name}}]};
  else if(p==='/api/me/reports')data={items:[],next_cursor:null};
  else if(p==='/api/me/standing')data={strikes:[],unread:0};
  else if(req.method!=='GET')data={saved:true};
@@ -64,7 +64,9 @@ const sockets=new WebSocketServer({server});sockets.on('connection',ws=>{ws.send
    await page.goto(`http://127.0.0.1:13001${route}`);await page.waitForTimeout(1200);
    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`${width} ${route} overflow`);
    assert.equal(await page.locator('main h1').count(),1,`${route}: title`);
-   if(route==='/g/workshop'){await page.getByRole('button',{name:'Follow guild',exact:true}).click();await page.getByRole('button',{name:'Unfollow guild',exact:true}).waitFor();await page.getByRole('button',{name:'Unfollow guild',exact:true}).click();}
+   if(route==='/settings/notifications')await page.getByRole('group',{name:'Guild members going live',exact:true}).waitFor();
+   if(route==='/notifications'){const row=page.locator('.notifications li').filter({hasText:'is live'});assert.equal(await row.getByRole('link',{name:'Oak is live',exact:true}).getAttribute('href'),'/Oak/live');assert.equal(await row.getByRole('link',{name:guild.name,exact:true}).getAttribute('href'),'/g/workshop');}
+   if(route==='/g/workshop'){await page.getByRole('button',{name:'Follow guild',exact:true}).click();await page.getByText("Following. You'll hear when a member goes live").waitFor();await page.getByRole('button',{name:'Unfollow guild',exact:true}).waitFor();await page.getByRole('button',{name:'Unfollow guild',exact:true}).click();}
    if(route.startsWith('/squads/')){
     await page.waitForFunction(()=>[...document.querySelectorAll('video')].length===4&&[...document.querySelectorAll('video')].every(v=>v.currentTime>0),null,{timeout:20000});
     assert.equal(await page.locator('video').evaluateAll(vs=>vs.every(v=>v.muted)),true);

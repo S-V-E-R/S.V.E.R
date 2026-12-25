@@ -20,11 +20,11 @@ use sqlx::PgConnection;
 
 /// A broadcast that is publicly live: LIVE, or RECONNECTING inside its grace window.
 const LIVE: &str = "(b.state='LIVE' OR (b.state='RECONNECTING' AND b.reconnect_deadline>now()))";
-/// A charity link staff approved (Joe, October 17, 2026). A new link shows nothing to viewers until
-/// staff approve it once; after that it works at once, for anyone who uses it. `url` is the
-/// column holding the link.
+/// Joins the link staff approved (Joe, October 17, 2026) for the column `url`. A new link shows
+/// nothing to viewers until staff approve it once; after that it works at once, for anyone who uses
+/// it. Viewers see the charity name staff approved with it (`k.charity_name`), never a typed one.
 fn approved(url: &str) -> String {
-    format!("EXISTS(SELECT 1 FROM charity_links k WHERE k.url={url} AND k.status='approved')")
+    format!("JOIN charity_links k ON k.url={url} AND k.status='approved'")
 }
 
 /// An https link to a charity's page (no credentials), at most 500 characters.
@@ -46,11 +46,11 @@ fn link(value: &str, field: &'static str) -> Res<String> {
 /// Live broadcasts whose owner set a charity with an approved link get their charity stream row
 /// (once per broadcast). A link approved mid-stream turns the stream into a charity stream here.
 pub async fn sync(db: &mut PgConnection, owner: Option<&str>) -> Res<()> {
-    // LIVE and the approval check are fixed SQL; the owner is bound.
+    // LIVE and the approval join are fixed SQL; the owner is bound.
     sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO charity_streams(id,owner_id,broadcast_id,charity_name,donate_url,started_at)
-        SELECT gen_random_uuid()::text,b.owner_id,b.id,s.charity_name,s.charity_url,coalesce(b.started_at,now())
-        FROM broadcasts b JOIN stream_settings s ON s.owner_id=b.owner_id
-        WHERE {LIVE} AND s.charity_name IS NOT NULL AND s.charity_url IS NOT NULL AND {} AND ($1::text IS NULL OR b.owner_id=$1)
+        SELECT gen_random_uuid()::text,b.owner_id,b.id,k.charity_name,s.charity_url,coalesce(b.started_at,now())
+        FROM broadcasts b JOIN stream_settings s ON s.owner_id=b.owner_id {}
+        WHERE {LIVE} AND s.charity_name IS NOT NULL AND ($1::text IS NULL OR b.owner_id=$1)
         ON CONFLICT (broadcast_id) DO NOTHING", approved("s.charity_url"))))
         .bind(owner).execute(db).await?;
     Ok(())
@@ -58,14 +58,14 @@ pub async fn sync(db: &mut PgConnection, owner: Option<&str>) -> Res<()> {
 
 /// The channel's Shine: the live charity banner, Good Works badges and past charity streams.
 pub async fn channel(db: &mut PgConnection, owner: &str) -> Res<Value> {
-    // LIVE is fixed SQL; the owner is bound.
-    let live: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('name',cs.charity_name,'url',cs.donate_url) FROM charity_streams cs JOIN broadcasts b ON b.id=cs.broadcast_id WHERE cs.owner_id=$1 AND {LIVE} AND {} LIMIT 1", approved("cs.donate_url"))))
+    // LIVE and the approval join are fixed SQL; the owner is bound.
+    let live: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('name',k.charity_name,'url',cs.donate_url) FROM charity_streams cs JOIN broadcasts b ON b.id=cs.broadcast_id {} WHERE cs.owner_id=$1 AND {LIVE} LIMIT 1", approved("cs.donate_url"))))
         .bind(owner).fetch_optional(&mut *db).await?;
     let badges: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('charity',charity_name,'raised_cents',raised_cents,'verified_at',reviewed_at) FROM charity_streams WHERE owner_id=$1 AND status='verified' ORDER BY reviewed_at DESC")
         .bind(owner).fetch_all(&mut *db).await?;
-    // LIVE is fixed SQL; the owner is bound.
-    let history: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('charity',cs.charity_name,'url',cs.donate_url,'started_at',cs.started_at,'raised_cents',CASE WHEN cs.status='verified' THEN cs.raised_cents END)
-        FROM charity_streams cs LEFT JOIN broadcasts b ON b.id=cs.broadcast_id WHERE cs.owner_id=$1 AND NOT coalesce({LIVE},false) ORDER BY cs.started_at DESC LIMIT 10")))
+    // LIVE and the approval join are fixed SQL; the owner is bound.
+    let history: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('charity',k.charity_name,'url',cs.donate_url,'started_at',cs.started_at,'raised_cents',CASE WHEN cs.status='verified' THEN cs.raised_cents END)
+        FROM charity_streams cs LEFT JOIN broadcasts b ON b.id=cs.broadcast_id {} WHERE cs.owner_id=$1 AND NOT coalesce({LIVE},false) ORDER BY cs.started_at DESC LIMIT 10", approved("cs.donate_url"))))
         .bind(owner).fetch_all(&mut *db).await?;
     Ok(json!({"live": live, "badges": badges, "history": history}))
 }
@@ -93,9 +93,10 @@ async fn studio_json(app: &App, owner: &str) -> Res<Value> {
             'raised_cents',cs.raised_cents,'proof_url',cs.proof_url,'status',cs.status,'review_note',cs.review_note)
         FROM charity_streams cs LEFT JOIN broadcasts b ON b.id=cs.broadcast_id WHERE cs.owner_id=$1 ORDER BY cs.started_at DESC LIMIT 50")))
         .bind(owner).fetch_all(&mut *db).await?;
-    // Where the link stands with staff: approved, pending or rejected (with the staff note).
+    // Where the link stands with staff: approved (and the name viewers see), pending or rejected
+    // (with the staff note).
     let link: Option<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('status',status,'note',note) FROM charity_links WHERE url=$1",
+        "SELECT jsonb_build_object('status',status,'note',note,'charity',CASE WHEN status='approved' THEN charity_name END) FROM charity_links WHERE url=$1",
     )
     .bind(&url)
     .fetch_optional(&mut *db)
@@ -157,7 +158,7 @@ async fn save(
         ON CONFLICT(owner_id) DO UPDATE SET charity_name=EXCLUDED.charity_name,charity_url=EXCLUDED.charity_url,updated_at=now()")
         .bind(&user.id).bind(&name).bind(&url).execute(&mut *tx).await?;
     // A link staff haven't seen goes to them; until they approve it, viewers see nothing.
-    let mut usable = false;
+    let mut approved: Option<String> = None;
     if let (Some(name), Some(url)) = (&name, &url) {
         sqlx::query("INSERT INTO charity_links(url,charity_name,requested_by) VALUES($1,$2,$3) ON CONFLICT (url) DO NOTHING")
             .bind(url)
@@ -165,16 +166,16 @@ async fn save(
             .bind(&user.id)
             .execute(&mut *tx)
             .await?;
-        usable = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM charity_links WHERE url=$1 AND status='approved')",
+        approved = sqlx::query_scalar(
+            "SELECT charity_name FROM charity_links WHERE url=$1 AND status='approved'",
         )
         .bind(url)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await?;
     }
     if let Some(broadcast) = live_broadcast(&mut tx, &user.id).await? {
-        match (&name, &url) {
-            (Some(name), Some(url)) if usable => {
+        match (&approved, &url) {
+            (Some(name), Some(url)) => {
                 sqlx::query("UPDATE charity_streams SET charity_name=$2,donate_url=$3 WHERE broadcast_id=$1 AND status='none'")
                     .bind(&broadcast).bind(name).bind(url).execute(&mut *tx).await?;
                 sync(&mut tx, Some(&user.id)).await?;
@@ -260,10 +261,14 @@ pub struct Review {
 pub struct LinkReview {
     url: String,
     action: String,
+    /// The name viewers will see; on approval staff can correct what the first streamer typed.
+    #[serde(default)]
+    charity_name: Option<String>,
     #[serde(default)]
     note: String,
 }
-/// POST /api/admin/shine/links: approve or reject a charity link (a reason is needed to reject).
+/// POST /api/admin/shine/links: approve a charity link and the name shown with it, or reject the
+/// link (a reason is needed).
 /// Approval works at once: a stream that's live with it becomes a charity stream. Everyone using
 /// the link is told. Audited.
 async fn review_link(
@@ -282,12 +287,33 @@ async fn review_link(
         "reject" => "rejected",
         _ => return Err(Fail::field("action", "Approve or reject.")),
     };
+    let name = match input.charity_name.as_deref().map(str::trim) {
+        Some(name) if to == "approved" => {
+            if name.is_empty() || name.chars().count() > 80 {
+                return Err(Fail::field(
+                    "charity_name",
+                    "Charity names are 1 to 80 characters.",
+                ));
+            }
+            Some(name)
+        }
+        _ => None,
+    };
     let mut tx = app.db.begin().await?;
-    let charity: Option<String> = sqlx::query_scalar("UPDATE charity_links SET status=$2,reviewed_by=$3,reviewed_at=now(),note=$4 WHERE url=$1 RETURNING charity_name")
-        .bind(&input.url).bind(to).bind(&staff.id).bind(note)
+    let charity: Option<String> = sqlx::query_scalar("UPDATE charity_links SET status=$2,reviewed_by=$3,reviewed_at=now(),note=$4,charity_name=coalesce($5,charity_name) WHERE url=$1 RETURNING charity_name")
+        .bind(&input.url).bind(to).bind(&staff.id).bind(note).bind(name)
         .fetch_optional(&mut *tx).await?;
     let Some(charity) = charity else {
         return Err(Fail::missing());
+    };
+    let self_review = if to == "approved" {
+        let owners: Vec<String> = sqlx::query_scalar("SELECT requested_by FROM charity_links WHERE url=$1 AND requested_by IS NOT NULL UNION SELECT owner_id FROM stream_settings WHERE charity_url=$1")
+            .bind(&input.url)
+            .fetch_all(&mut *tx)
+            .await?;
+        safety::self_review(&mut tx, &owners, &staff).await?
+    } else {
+        false
     };
     if to == "rejected" {
         // A rejected link stops working, including on a stream that's live with it now.
@@ -303,7 +329,7 @@ async fn review_link(
         &[],
         note,
         json!({"charity": charity}),
-        false,
+        self_review,
     )
     .await?;
     let (title, body) = if to == "approved" {
@@ -358,6 +384,8 @@ async fn review(
     let Some((owner, charity, raised)) = row else {
         return Err(Fail::stale());
     };
+    let self_review = to == "verified"
+        && safety::self_review(&mut tx, std::slice::from_ref(&owner), &staff).await?;
     safety::audit(
         &mut tx,
         Some(&staff.id),
@@ -367,7 +395,7 @@ async fn review(
         &[],
         note,
         json!({"owner": owner, "charity": charity, "raised_cents": raised}),
-        false,
+        self_review,
     )
     .await?;
     // The streamer hears the decision; the staff note is in Creator Studio → Shine.

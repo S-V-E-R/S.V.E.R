@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
-    net::{IpAddr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, SocketAddr},
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -37,7 +37,7 @@ const MAX_SOCKETS: usize = 10_000;
 /// because a campus or carrier shares one address among many viewers.
 const MAX_PER_ADDRESS: usize = 100;
 /// A socket that hasn't answered a ping (browsers do so on their own) for this long is closed.
-const SILENT: Duration = Duration::from_secs(75);
+pub(crate) const SILENT: Duration = Duration::from_secs(75);
 /// Events a room holds for a reader that hasn't caught up; one further behind resyncs. Only the
 /// room's own traffic counts.
 const ROOM: usize = 512;
@@ -157,13 +157,6 @@ impl Default for Hub {
             pin_reads: Arc::default(),
             deleted: Arc::new(Mutex::new((Instant::now(), HashMap::new()))),
         }
-    }
-}
-/// The address limits count by: an IPv6 /64 is one subscriber, so it counts as one address.
-pub(crate) fn network(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (!0u128 << 64))),
-        v4 => v4,
     }
 }
 pub struct Event {
@@ -395,7 +388,7 @@ impl Hub {
     }
 }
 /// A ping every 30 seconds, the first one 30 seconds after connect.
-fn pings() -> tokio::time::Interval {
+pub(crate) fn pings() -> tokio::time::Interval {
     let every = Duration::from_secs(30);
     tokio::time::interval_at(tokio::time::Instant::now() + every, every)
 }
@@ -499,6 +492,12 @@ pub(crate) struct Row {
     protected: bool,
     /// Live: the author moderates this channel now (in shared chat: any member channel).
     moderator: bool,
+    /// Live: the author is one of this channel's editors now (docs/CHANNEL_ADDITIONS.md), for
+    /// the Editor badge. Gives no chat powers.
+    editor: bool,
+    /// Live: the author is one of this channel's VIPs now (in shared chat: any member channel's),
+    /// for the VIP badge.
+    vip: bool,
     /// Read only where a query asks for it (a MAGNet room, whose lines come from many channels).
     #[sqlx(default)]
     channel_id: Option<String>,
@@ -511,7 +510,7 @@ impl Row {
     }
     pub(crate) fn json(mut self, app: &App) -> Value {
         profiles::hydrate(app, &mut self.author);
-        json!({"id": self.id, "seq": self.seq, "author": self.author, "body": self.body, "created_at": self.created_at, "role": self.role, "mentions":self.mentions, "reply":self.reply, "origin":self.origin, "tribute":self.tribute, "sub":self.sub, "highlighted":self.highlighted, "creator_tier":self.creator_tier, "skill":self.skill, "gif":self.gif, "supporter":self.supporter, "protected":self.protected, "moderator":self.moderator, "loyalty":crate::progression::loyalty(self.earned.unwrap_or(0))})
+        json!({"id": self.id, "seq": self.seq, "author": self.author, "body": self.body, "created_at": self.created_at, "role": self.role, "mentions":self.mentions, "reply":self.reply, "origin":self.origin, "tribute":self.tribute, "sub":self.sub, "highlighted":self.highlighted, "creator_tier":self.creator_tier, "skill":self.skill, "gif":self.gif, "supporter":self.supporter, "protected":self.protected, "moderator":self.moderator, "editor":self.editor, "vip":self.vip, "loyalty":crate::progression::loyalty(self.earned.unwrap_or(0))})
     }
 }
 pub(crate) fn select() -> String {
@@ -524,6 +523,8 @@ pub(crate) fn select() -> String {
             ORDER BY s.channel_id=m.channel_id DESC,s.months DESC,su.username LIMIT 1) AS sub,
         {} AS supporter,
         EXISTS(SELECT 1 FROM channel_moderators d WHERE d.user_id=m.author_id AND (d.channel_id=m.channel_id OR d.channel_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id))) AS moderator,
+        EXISTS(SELECT 1 FROM channel_editors ed WHERE ed.user_id=m.author_id AND (ed.channel_id=m.channel_id OR ed.channel_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id))) AS editor,
+        EXISTS(SELECT 1 FROM channel_vips vp WHERE vp.user_id=m.author_id AND (vp.channel_id=m.channel_id OR vp.channel_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id))) AS vip,
         (coalesce(m.author_id=m.channel_id,false) OR m.author_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id)
             OR EXISTS(SELECT 1 FROM channel_moderators d WHERE d.user_id=m.author_id AND (d.channel_id=m.channel_id OR d.channel_id IN (SELECT q.user_id FROM squad_members q WHERE q.squad_id=m.squad_id)))
             OR EXISTS(SELECT 1 FROM staff_roles sr WHERE sr.user_id=m.author_id)) AS protected,
@@ -716,14 +717,6 @@ pub async fn notify_changed(app: &App, id: &str) -> Res<()> {
     Ok(())
 }
 
-/// The channel's owner id; unknown, deleted and restricted channels get the same 404 as profiles.
-async fn channel(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
-}
 /// People whose messages the viewer doesn't see: blocks in either direction.
 pub(crate) async fn hidden(app: &App, viewer: Option<&str>) -> Res<HashSet<String>> {
     Ok(hidden_for(app, viewer, &[]).await?.0)
@@ -752,20 +745,42 @@ pub(crate) async fn hidden_for(
         blocked_by,
     ))
 }
+/// Where a channel's own chat begins: its latest stream's mark, so each stream starts fresh, or 0
+/// when the channel keeps its past chat (docs/LIVE_STREAMS.md, "Fresh chat each stream").
+async fn starts_after(app: &App, channel: &str) -> Res<i64> {
+    Ok(sqlx::query_scalar("SELECT coalesce((SELECT b.chat_seq FROM broadcasts b WHERE b.owner_id=$1 AND b.chat_seq IS NOT NULL AND NOT EXISTS(SELECT 1 FROM chat_settings s WHERE s.channel_id=$1 AND s.keep_history) ORDER BY b.started_at DESC LIMIT 1),0)")
+        .bind(channel)
+        .fetch_one(&app.db)
+        .await?)
+}
+/// Call after a broadcast is first confirmed live: open chats start again from its mark.
+pub(crate) async fn stream_started(app: &App, channel: &str) -> Res<()> {
+    if starts_after(app, channel).await? > 0 {
+        app.chat.publish(channel, None, 0, json!({"type":"fresh"}));
+    }
+    Ok(())
+}
+/// The messages a chat opens with, and the sequence they start after (0: nothing is left out).
 pub(crate) async fn history(
     app: &App,
     channel: &str,
     hidden: &HashSet<String>,
     squad: Option<&str>,
-) -> Res<Vec<Value>> {
+) -> Res<(i64, Vec<Value>)> {
+    // A shared chat begins and ends with its co-stream.
+    let after = match squad {
+        None => starts_after(app, channel).await?,
+        Some(_) => 0,
+    };
     // select() contains only fixed SQL and a literal chip alias; message values are bound.
     let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "{} WHERE m.channel_id=$1 AND m.squad_id IS NOT DISTINCT FROM $3 AND {VISIBLE} ORDER BY m.seq DESC LIMIT $2",
+        "{} WHERE m.channel_id=$1 AND m.squad_id IS NOT DISTINCT FROM $3 AND m.seq>$4 AND {VISIBLE} ORDER BY m.seq DESC LIMIT $2",
         select()
     )))
     .bind(channel)
     .bind(HISTORY)
     .bind(squad)
+    .bind(after)
     .fetch_all(&app.db)
     .await?;
     let mut messages: Vec<Value> = rows
@@ -778,13 +793,13 @@ pub(crate) async fn history(
     // Linked chat (docs/LINKED_CHAT.md): outside messages share the chat sequence; keep the
     // newest HISTORY of both, in order. A shared chat shows every member's.
     messages.extend(match squad {
-        None => crate::linked_chat::recent(app, channel, HISTORY).await?,
+        None => crate::linked_chat::recent(app, channel, after, HISTORY).await?,
         Some(id) => crate::linked_chat::recent_shared(app, id, HISTORY).await?,
     });
     messages.sort_by_key(|m| m["seq"].as_i64().unwrap_or_default());
     let extra = messages.len().saturating_sub(HISTORY as usize);
     messages.drain(..extra);
-    Ok(messages)
+    Ok((after, messages))
 }
 
 #[derive(Deserialize)]
@@ -1231,6 +1246,13 @@ pub(crate) async fn send_from(
             if !posted {
                 return Err(Fail::conflict("Send that again as a new message."));
             }
+            // The sender counts toward each paid channel's faction they're watching, once a day;
+            // a Skill never does (docs/FACTIONS.md "Influence", docs/CROWDSYNC.md "Skills").
+            if skill.is_none() {
+                let watched = crate::factions::watching(&mut tx, &earners, &user.id).await?;
+                let settled = format!("tribute:{}", input.id);
+                crate::factions::support(app, &mut tx, &watched, &user.id, &settled).await?;
+            }
             crate::events::emit(
                 &mut tx,
                 channel,
@@ -1331,7 +1353,7 @@ pub async fn read(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let viewer = profiles::viewer(&app, &jar).await?;
     mature_gate(&app, &channel, viewer.as_ref().map(|v| v.id.as_str())).await?;
     let (hidden, _) = hidden_for(
@@ -1347,8 +1369,9 @@ pub async fn read(
     .fetch_one(&app.db)
     .await?;
     let rules = app.chat.rules(&app, &channel).await?;
+    let (starts_after, messages) = history(&app, &channel, &hidden, None).await?;
     Ok(Json(
-        json!({"now": Utc::now(), "overlay_fade_seconds": fade, "allow_signatures": rules.allow_signatures, "gifs": gifs(&app, &channel).await?, "messages": history(&app, &channel, &hidden, None).await?, "pinned":pinned(&app, &channel, &hidden).await?, "emotes":rules.emotes, "followers_only_until":rules.followers_only, "subs_only":rules.subs_only}),
+        json!({"now": Utc::now(), "overlay_fade_seconds": fade, "allow_signatures": rules.allow_signatures, "gifs": gifs(&app, &channel).await?, "starts_after": starts_after, "messages": messages, "pinned":pinned(&app, &channel, &hidden).await?, "emotes":rules.emotes, "followers_only_until":rules.followers_only, "subs_only":rules.subs_only}),
     ))
 }
 pub async fn post(
@@ -1357,7 +1380,7 @@ pub async fn post(
     Path(name): Path<String>,
     Json(input): Json<Send>,
 ) -> Res<Response> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let viewer = profiles::viewer(&app, &jar).await?;
     mature_gate(&app, &channel, viewer.as_ref().map(|v| v.id.as_str())).await?;
     match send(&app, &jar, &channel, input, None).await {
@@ -1406,7 +1429,7 @@ pub async fn squad_read(
         None => None,
     };
     Ok(Json(
-        json!({"now":Utc::now(),"messages":history(&app,channel,&hidden,Some(&id)).await?,"pinned":null,"emotes":rules.emotes,"allow_signatures":rules.allow_signatures,"followers_only_until":rules.followers_only,"subs_only":rules.subs_only,"credit":credit}),
+        json!({"now":Utc::now(),"messages":history(&app,channel,&hidden,Some(&id)).await?.1,"pinned":null,"emotes":rules.emotes,"allow_signatures":rules.allow_signatures,"followers_only_until":rules.followers_only,"subs_only":rules.subs_only,"credit":credit}),
     ))
 }
 /// The member channel a shared-chat viewer's lines credit, by username: whose rewards the dock
@@ -1598,7 +1621,7 @@ pub async fn pin(
     Path(name): Path<String>,
     Json(input): Json<Pin>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (user, role) = moderation::actor(&app, &jar, &channel).await?;
     if !matches!(role, moderation::Role::Owner | moderation::Role::Moderator) {
         return Err(Fail::denied(
@@ -1664,14 +1687,14 @@ pub async fn socket(
     if headers.get("origin").and_then(|v| v.to_str().ok()) != Some(app.config.origin.as_str()) {
         return Err(Fail::denied("Invalid request origin."));
     }
-    let ip = network(sec::client_ip(&app, peer, &headers));
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     sec::reserve(&app, vec![format!("chat-connect:{ip}")], 30, 60).await?;
     // A shared chat's members (host first), or the one channel.
     let members = if let Some(id) = &join.squad {
         let viewer = profiles::viewer(&app, &jar).await?;
         squad_members(&app, id, viewer.as_ref().map(|u| u.id.as_str())).await?
     } else {
-        let channel = channel(&app, &join.channel).await?;
+        let channel = profiles::channel_id(&app, &join.channel).await?;
         let viewer = profiles::viewer(&app, &jar).await?;
         mature_gate(&app, &channel, viewer.as_ref().map(|v| v.id.as_str())).await?;
         vec![channel]
@@ -1740,7 +1763,8 @@ async fn session(
     let Ok(hidden) = blocks.current(&app, viewer_id.as_deref()).await else {
         return;
     };
-    let Ok(snapshot) = history(&app, &channel, hidden, squad.as_deref()).await else {
+    let Ok((starts_after, snapshot)) = history(&app, &channel, hidden, squad.as_deref()).await
+    else {
         return;
     };
     let pin = match &squad {
@@ -1771,7 +1795,9 @@ async fn session(
         },
         _ => None,
     };
-    let first = json!({"type":"snapshot","now":Utc::now(),"messages":snapshot,"pinned":pin,"emotes":rules.emotes,"followers_only_until":rules.followers_only,"subs_only":rules.subs_only,"allow_signatures":rules.allow_signatures,"gifs":gifs,"credit":credit}).to_string();
+    // `starts_after` rises when a new stream begins: a reader who had scrolled up lets the old lines go.
+    let frame = |starts_after: i64, messages: Vec<Value>, pin: Value, rules: &Rules| json!({"type":"snapshot","now":Utc::now(),"starts_after":starts_after,"messages":messages,"pinned":pin,"emotes":rules.emotes,"followers_only_until":rules.followers_only,"subs_only":rules.subs_only,"allow_signatures":rules.allow_signatures,"gifs":gifs,"credit":credit});
+    let first = frame(starts_after, snapshot, pin, &rules).to_string();
     if ws.send(Message::Text(first.into())).await.is_err() {
         return;
     }
@@ -1897,6 +1923,14 @@ async fn session(
                     if e.seq != 0 && e.payload["message"]["id"].as_str().is_some_and(|id| seen.contains(id)) { continue; }
                     let Ok(hidden) = blocks.current(&app, viewer_id.as_deref()).await else { return; };
                     if e.author.as_ref().is_some_and(|a| hidden.contains(a)) { continue; }
+                    if kind == "fresh" {
+                        // A new stream: the chat again, from its start.
+                        let (Ok((starts_after, messages)), Ok(pin)) = (history(&app, &channel, hidden, None).await, pinned(&app, &channel, hidden).await) else { return; };
+                        seen.extend(messages.iter().filter_map(|m| m["id"].as_str().map(String::from)));
+                        let again = frame(starts_after, messages, pin, &rules);
+                        if ws.send(Message::Text(again.to_string().into())).await.is_err() { return; }
+                        continue;
+                    }
                     let mut payload = e.payload.clone();
                     if let Some(source) = source {
                         if !outside {
@@ -2310,7 +2344,7 @@ async fn hype_socket(
     if headers.get("origin").and_then(|v| v.to_str().ok()) != Some(app.config.origin.as_str()) {
         return Err(Fail::denied("Invalid request origin."));
     }
-    let ip = network(sec::client_ip(&app, peer, &headers));
+    let ip = sec::network(sec::client_ip(&app, peer, &headers));
     sec::reserve(&app, vec![format!("chat-connect:{ip}")], 30, 60).await?;
     hype_lane(&app, &lane).await?;
     let slot = app.chat.open(ip)?;
@@ -2446,11 +2480,13 @@ pub fn routes() -> Router<App> {
 
 #[cfg(test)]
 mod tests {
+    use crate::security as sec;
+
     #[test]
     fn one_network_cannot_take_every_chat_socket() {
         let hub = super::Hub::default();
-        let a = super::network("2001:db8:1:2::1".parse().unwrap());
-        let b = super::network("2001:db8:1:2:ffff::9".parse().unwrap());
+        let a = sec::network("2001:db8:1:2::1".parse().unwrap());
+        let b = sec::network("2001:db8:1:2:ffff::9".parse().unwrap());
         assert_eq!(a, b);
         let held: Vec<_> = (0..super::MAX_PER_ADDRESS)
             .map(|_| hub.open(a).ok().unwrap())

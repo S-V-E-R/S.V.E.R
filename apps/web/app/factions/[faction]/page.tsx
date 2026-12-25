@@ -4,7 +4,7 @@ import { publicMeta } from "../../../lib/seo";
 import { notFound } from "next/navigation";
 import { apiGet } from "../../../lib/server-api";
 import { isFaction, factionInfo, WORLD } from "../../../lib/factions";
-import type { War } from "../../../lib/war";
+import { lastBattle, type War } from "../../../lib/war";
 import type { Chip } from "../../../lib/types";
 import { Crest } from "../../../components/FactionIdentity";
 import { RecoveryNote, RivalryNote, WarStanding } from "../../../components/WarStanding";
@@ -31,17 +31,19 @@ export default async function Page({ params }: { params: Promise<{ faction: stri
   const f = factionInfo(faction);
   const [{ data }, clips] = await Promise.all([apiGet<Hub>(`/api/factions/${faction}`), apiGet<{ clips: VideoCard[] }>(`/api/clips/latest?faction=${faction}`)]);
   if (!data) return <section className="panel"><h1>{f.name}</h1><p>This hub could not be loaded. Please try again.</p></section>;
+  // Nothing is being fought in the break, so nothing there is about "this week".
+  const open = !!data.week && !data.week.completed;
   return <div className="faction-hub" data-theme={faction}>
     <RefreshFaction />
     <header className="hub-header frame"><Crest faction={faction} size={150} /><div><p className="eyebrow">{f.title}</p><h1>{f.name}</h1><p className="faction-creed">{f.creed}</p><p>{f.belief}</p>{data.is_member ? <p className="row"><a className="button" href="#council">Members&rsquo; quarters</a> <Link className="small-text" href="/choose-faction">Changing sides</Link></p> : <Link className="button" href="/choose-faction">Join {f.name}</Link>}</div></header>
     {/* The hub is long: these jump to its parts, in page order. */}
     <nav className="chips scroll hub-jump" aria-label="On this page">
-      <a className="chip" href="#objective">This week</a><a className="chip" href="#live">Live</a>{data.is_member && <a className="chip" href="#council">Members</a>}<a className="chip" href="#lore">Story</a><a className="chip" href="#clips">Clips</a><a className="chip" href="#contributions">Contributions</a><a className="chip" href="#standings">Genre standings</a><a className="chip" href="#directory">Directory</a>
+      <a className="chip" href="#objective">{open ? "This week" : "Objective"}</a><a className="chip" href="#live">Live</a>{data.is_member && <a className="chip" href="#council">Members</a>}<a className="chip" href="#lore">Story</a><a className="chip" href="#clips">Clips</a><a className="chip" href="#contributions">Contributions</a><a className="chip" href="#standings">Genre standings</a><a className="chip" href="#directory">Directory</a>
     </nav>
     <WarStanding war={data} />
-    {data.is_member ? <FactionObjective faction={faction} genres={data.genres} votingOpen={!!data.week && !data.week.completed} /> : <section className="panel" id="objective" aria-labelledby="objective-h"><h2 id="objective-h">This week&apos;s objective</h2><p>Members of {f.name} choose one genre together. The vote is not ranked by influence, and the tally stays inside the faction.</p></section>}
+    {data.is_member ? <FactionObjective faction={faction} genres={data.genres} votingOpen={open} lastBattle={lastBattle(data)} /> : <section className="panel" id="objective" aria-labelledby="objective-h"><h2 id="objective-h">{open ? "This week's objective" : "Faction objective"}</h2><p>Members of {f.name} choose one genre together. The vote is not ranked by influence, and the tally stays inside the faction.</p></section>}
     <section id="live"><h2>Live with {f.name}</h2><p className="muted">Every channel gets a turn. Picks rotate every 30 seconds; viewer count does not set the order. <Link href={`/magnet/${faction}`}>Watch the {f.name} MAGNet channel</Link>, which moves between {f.name} streams on its own.</p>{data.live.length ? <StreamShelf streams={data.live} /> : <div className="empty-state"><p>No {f.name} streams are live right now.</p><p><Link href="/browse">Browse everything that&apos;s live</Link></p></div>}</section>
-    {data.is_member ? <FactionCommunity faction={faction} genres={data.genres} votingOpen={!!data.week && !data.week.completed} /> : <p className="panel">The War Council, community board and moderator elections are private to {f.name} members.</p>}
+    {data.is_member ? <FactionCommunity faction={faction} genres={data.genres} votingOpen={open} lastBattle={lastBattle(data)} /> : <p className="panel">The War Council, community board and moderator elections are private to {f.name} members.</p>}
     <section className="hub-lore panel" id="lore" aria-labelledby="lore-h"><h2 id="lore-h">The story of {f.name}</h2>
       <p className="lore-line">{f.line}</p><p>{f.lore}</p>
       <blockquote className="lore-telling"><p>&ldquo;{f.telling}&rdquo;</p><footer>{f.name}&rsquo;s telling of the Ashfall</footer></blockquote>
@@ -50,8 +52,8 @@ export default async function Page({ params }: { params: Promise<{ faction: stri
       <p className="muted">{WORLD.line} <Link href="/factions#the-ashfall">Read about the Ashfall</Link></p>
     </section>
     <section id="clips"><h2>{f.name} clips and Beacons</h2><p className="muted">Made by {f.name} channels; each keeps the faction it was made under.</p>{clips.data?.clips.length ? <VideoGrid items={clips.data.clips} /> : <p className="panel">No clips from {f.name} channels yet.</p>}<Link href={`/beacons?faction=${faction}`}>Watch {f.name} Beacons</Link></section>
-    <section id="contributions"><h2>Contributions</h2><div className="contribution-columns">{([["This week", data.weekly_leaders], ["This season", data.season_leaders]] as const).map(([label, leaders]) => <div className="panel" key={label}><h3>{label}</h3>{leaders.length ? <ol className="faction-leaders">{leaders.map(l => <li key={l.user.username}><UserChip user={l.user} /><strong>{l.influence.toLocaleString()}<small> influence</small></strong></li>)}</ol> : <p>No contributions yet.</p>}</div>)}</div><p className="muted">Influence belongs to the faction you represented when you earned it.</p></section>
-    <details className="panel" id="standings"><summary>Genre standings · {data.genres.length} genres</summary><GenreBoard genres={data.genres} /><p><Link href="/war-map">View the full war map</Link></p></details>
+    <section id="contributions"><h2>Contributions</h2><div className="contribution-columns">{([[open ? "This week" : "Last battle", data.weekly_leaders], ["This season", data.season_leaders]] as const).map(([label, leaders]) => <div className="panel" key={label}><h3>{label}</h3>{leaders.length ? <ol className="faction-leaders">{leaders.map(l => <li key={l.user.username}><UserChip user={l.user} /><strong>{l.influence.toLocaleString()}<small> influence</small></strong></li>)}</ol> : <p>{open ? "No contributions yet." : "No contributions."}</p>}</div>)}</div><p className="muted">Influence belongs to the faction you represented when you earned it.</p></section>
+    <details className="panel" id="standings"><summary>Genre standings · {data.genres.length} genres</summary><GenreBoard genres={data.genres} onBreak={!!data.season?.finished} /><p><Link href="/war-map">View the full war map</Link></p></details>
     <div id="directory"><MemberDirectory faction={faction} /></div>
     <RecoveryNote war={data} />
     <RivalryNote faction={faction} />

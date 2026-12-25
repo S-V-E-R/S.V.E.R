@@ -3,6 +3,7 @@ import Link from "next/link";
 import { useCallback, useState } from "react";
 import { send, useLoad } from "../lib/client-api";
 import { collapseLive } from "../lib/notifications";
+import { linkPush } from "../lib/push";
 import type { Sizes } from "../lib/types";
 import { Avatar } from "./Avatar";
 import { Section } from "./Form";
@@ -11,7 +12,7 @@ import { Ago } from "./Text";
 
 type CommunityKind = "guild_application" | "guild_decision" | "guild_invite" | "squad_invite" | "dm" | "light" | "guild_live";
 /** In-site only (no settings row): "Your subscription ends in 3 days" (docs/CHANNEL_ADDITIONS.md), "A webhook was turned off". */
-type NoticeKind = CommunityKind | "sub_ending" | "hook_disabled" | "mod_review" | "good_works" | "achievement" | "tier";
+type NoticeKind = CommunityKind | "sub_ending" | "hook_disabled" | "mod_review" | "good_works" | "achievement" | "tier" | "season";
 const names: Record<CommunityKind, string> = { guild_application: "New guild applications", guild_decision: "Guild application decisions", guild_invite: "Invitations to apply to guilds", squad_invite: "Co-stream invitations", dm: "Direct messages", light: "Lights", guild_live: "Guild members going live" };
 /** A go-live from a channel you follow ("live") or from a member of a guild you follow ("guild_live", with that guild). */
 type GoLive = { live: boolean; channel: { username: string; display_name: string; avatar: Sizes }; guild: { slug: string; name: string } | null };
@@ -56,11 +57,6 @@ async function subscribe(publicKey: string) {
   const saved = await send("POST", "/api/me/push", subscription.toJSON());
   if (!saved.ok) throw new Error(saved.error);
 }
-async function currentEndpoint() {
-  if (!("serviceWorker" in navigator)) return null;
-  const registration = await navigator.serviceWorker.getRegistration("/");
-  return (await registration?.pushManager.getSubscription())?.endpoint ?? null;
-}
 
 /** Settings → Notifications: the three delivery methods and push on this browser. */
 export function NotificationSettings() {
@@ -71,7 +67,7 @@ export function NotificationSettings() {
   const load = useCallback(async () => {
     const result = await send<Settings>("GET", "/api/me/notifications/settings");
     if (result.ok) setSettings(result.data); else setMessage(result.error);
-    setHere(await currentEndpoint().catch(() => null));
+    setHere(await linkPush());
   }, []);
   useLoad(load);
   async function save(change: Partial<Settings>) {
@@ -88,11 +84,13 @@ export function NotificationSettings() {
     setBusy(true); setMessage("");
     try {
       if (here) {
-        const removed = await send("DELETE", "/api/me/push", { endpoint: here });
+        const removed = await send<{ staff_push: boolean }>("DELETE", "/api/me/push", { endpoint: here });
         if (!removed.ok) throw new Error(removed.error);
-        // The browser forgets it too, so this page and the browser agree it's off.
-        const registration = await navigator.serviceWorker.getRegistration("/");
-        await (await registration?.pushManager.getSubscription())?.unsubscribe();
+        // The browser forgets it too, unless staff push still uses the same subscription.
+        if (!removed.data.staff_push) {
+          const registration = await navigator.serviceWorker.getRegistration("/");
+          await (await registration?.pushManager.getSubscription())?.unsubscribe();
+        }
         setMessage("Push alerts are off on this browser.");
       } else {
         await subscribe(settings.push_key);
@@ -104,7 +102,7 @@ export function NotificationSettings() {
   }
   if (!settings) return message ? <p role="alert" className="form-message error">{message}</p> : <p className="loading">Loading…</p>;
   return <>
-    <Section title="Go-live alerts" intro="When a channel you follow goes live (at most once every 6 hours per channel). Turn alerts off for one channel with the bell next to Following on its page. Push also reaches the S.V.E.R app on a phone that has registered.">
+    <Section title="Go-live alerts" intro="When a channel you follow goes live (at most once every 6 hours per channel). Turn alerts off for one channel with the bell next to Following on its page. Turning these off also stops alerts for guild members going live. Push also reaches the S.V.E.R app on a phone that has registered.">
       <label className="checkbox"><input type="checkbox" disabled={busy} checked={settings.site} onChange={e => save({ site: e.target.checked })} /> In-site notifications (the bell at the top)</label>
       <label className="checkbox"><input type="checkbox" disabled={busy} checked={settings.push} onChange={e => save({ push: e.target.checked })} /> Push notifications</label>
       <label className="checkbox"><input type="checkbox" disabled={busy} checked={settings.email} onChange={e => save({ email: e.target.checked })} /> Email (every email has a one-click unsubscribe)</label>
@@ -112,7 +110,7 @@ export function NotificationSettings() {
     <Section title="Guilds & co-streams" intro="Choose how each team event reaches you. You can also mute a guild from its page.">
       {settings.community.map(t => <fieldset key={t.kind}><legend>{names[t.kind]}</legend>{(["site", "push"] as const).map(channel => <label key={channel} className="checkbox"><input type="checkbox" disabled={busy} checked={t[channel]} onChange={e => save({ community: settings.community.map(c => c.kind === t.kind ? { ...c, [channel]: e.target.checked } : c) })} />{channel === "site" ? "In-site" : "Push"}</label>)}</fieldset>)}
     </Section>
-    <Section title="This browser" intro={`Push alerts are on for ${settings.push_devices} browser${settings.push_devices === 1 ? "" : "s"} on your account.`}>
+    <Section title="This browser" intro={`Push alerts are on for ${settings.push_devices} browser${settings.push_devices === 1 ? "" : "s"} on your account. Signing out of a browser turns them off there.`}>
       <button type="button" className="small" disabled={busy || (!here && !settings.push && !settings.community.some(t => t.push))} onClick={togglePush}>{here ? "Turn off push on this browser" : "Turn on push on this browser"}</button>
     </Section>
     {message && <p role="status" className="form-message">{message}</p>}

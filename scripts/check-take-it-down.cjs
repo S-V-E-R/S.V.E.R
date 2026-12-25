@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { createRequire } = require("node:module");
+process.chdir(path.join(__dirname, "..")); // Paths below are from the repo root, wherever this is run from.
 const webRequire = createRequire(path.resolve("apps/web/package.json"));
-const { JSDOM } = require(process.argv[2] || "jsdom");
+const { JSDOM } = process.argv[2] ? require(process.argv[2]) : webRequire("jsdom");
 const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/take-it-down" });
 for (const name of ["window", "document", "FormData", "HTMLElement", "Event"]) global[name] = dom.window[name];
 global.IS_REACT_ACT_ENVIRONMENT = true;
@@ -23,7 +24,14 @@ window.turnstile = {
 function compile(file, deps = {}) {
   const source = ts.transpileModule(fs.readFileSync(file, "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
   const module = { exports: {} };
-  vm.runInThisContext(`(function(require,module,exports){${source}\n})`, { filename: file })(name => deps[name] || webRequire(name), module, module.exports);
+  // Stubs first; any other relative import loads the real module (so new child components don't break this).
+  vm.runInThisContext(`(function(require,module,exports){${source}\n})`, { filename: file })(name => {
+    if (deps[name]) return deps[name];
+    if (name.endsWith(".css")) return {};
+    if (!name.startsWith(".")) return webRequire(name);
+    const base = path.resolve(path.dirname(file), name);
+    return compile([".tsx", ".ts"].map(ext => base + ext).find(fs.existsSync), deps);
+  }, module, module.exports);
   return module.exports;
 }
 const turnstile = compile("apps/web/components/Turnstile.tsx", {
@@ -31,6 +39,9 @@ const turnstile = compile("apps/web/components/Turnstile.tsx", {
 });
 const client = compile("apps/web/lib/client-api.ts");
 dom.window.HTMLMediaElement.prototype.load = () => {};
+// jsdom has no modal dialogs; the step-up prompt only needs open/close.
+dom.window.HTMLDialogElement.prototype.showModal ??= function () { this.open = true; };
+dom.window.HTMLDialogElement.prototype.close ??= function () { this.open = false; };
 const recordings = compile("apps/web/components/RecordedPlayer.tsx", {
   "../lib/client-api": client,
   "../lib/videos": { duration: ms => String(ms) },
@@ -44,7 +55,7 @@ global.fetch = async (url, options) => {
   calls.push({ url, body: JSON.parse(options.body) });
   assert.equal(options.credentials, "same-origin");
   assert.equal(options.cache, "no-store");
-  return { ok: !fail, status: fail ? 400 : 200, json: async () => fail ? { error: "Synthetic validation failure" } : { number: "TID-2026-000123", status: url.endsWith("/status") ? "not_removed" : "received", reason: url.endsWith("/status") ? "Synthetic mistaken request" : undefined } };
+  return { ok: !fail, status: fail ? 400 : 200, headers: new Headers(), json: async () => fail ? { error: "Synthetic validation failure" } : { number: "TID-2026-000123", status: url.endsWith("/status") ? "not_removed" : "received", reason: url.endsWith("/status") ? "Synthetic mistaken request" : undefined } };
 };
 const root = createRoot(document.getElementById("root"));
 const form = label => document.querySelector(`form[aria-label="${label}"]`);
@@ -130,10 +141,14 @@ async function submit(node) { await act(async () => node.dispatchEvent(new Event
     reviewForm.elements.reason.value = "Synthetic continued review";
     await submit(reviewForm);
     assert.equal(staffCalls.find(call=>call.method==="POST").body.preservation_reference,"Synthetic preservation reference");
-    detail = {...detail, notices: [{...detail.notices[0],state:"accepted",attempts:1,accepted_at:now,last_attempt_at:now}]};
+    assert.match(document.body.textContent,/Possible copies couldn't be checked/,"A failed search for copies is shown and never stops a decision");
+    detail = {...detail, matches: [{url:"https://media.example.invalid/avatars/synthetic/160.webp",kind:"avatar",owner:"SyntheticOwner"}], notices: [{...detail.notices[0],state:"accepted",attempts:1,accepted_at:now,last_attempt_at:now}]};
     await act(async () => button("Refresh case record").click());
     assert.match(document.body.textContent,/Accepted by email service/);
     assert.doesNotMatch(document.body.textContent,/Contact the recipient through an available channel/);
+    assert.match(document.body.textContent,/Possible copies still public \(1\).*avatar by SyntheticOwner/);
+    await act(async () => document.querySelector('button[aria-label="Locate and hide possible copy 1"]').click());
+    assert.deepEqual(staffCalls.findLast(call=>call.method==="POST"),{url:`/api/admin/take-it-down/${item.number}/locations`,method:"POST",body:{location:detail.matches[0].url}});
     // An action refused because the staff window lapsed opens the shared prompt (mounted once by the
     // admin layout); confirming with a code reruns the refused action once.
     const { StaffStepUp } = compile("apps/web/components/StepUp.tsx", { "../lib/client-api": client });
@@ -143,7 +158,7 @@ async function submit(node) { await act(async () => node.dispatchEvent(new Event
     global.fetch = async (url, options) => {
       staffCalls.push({url,method:options.method,body:options.body && JSON.parse(options.body)});
       if (url === "/api/admin/confirm") { stale = false; return { ok: true, status: 200, json: async () => ({ confirmed: true }) }; }
-      if (options.method === "POST" && stale) return { ok: false, status: 403, json: async () => ({ error: "Confirm your sign-in method again before using admin tools." }) };
+      if (options.method === "POST" && stale) return { ok: false, status: 403, headers: new Headers(), json: async () => ({ error: "Confirm your sign-in method again before using admin tools." }) };
       return { ok: true, status: 200, json: async () => options.method === "POST" ? {saved:true} : url.endsWith(item.number) ? detail : {requests:[item],monthly:{received:1,removed:0,overdue:0,median_hours:null,longest_hours:null}} };
     };
     reviewForm.elements.reason.value = "Synthetic dismissal";
@@ -171,6 +186,25 @@ async function submit(node) { await act(async () => node.dispatchEvent(new Event
     video.currentTime=5;
     await act(async()=>video.dispatchEvent(new Event("ended")));
     assert.deepEqual(beats.map(b=>b.media_time),[0,5],"Short playback reports real boundary positions");
+    // A reported private message: scrambled text never shows, and messages load only on a click.
+    const { default: Reports } = compile("apps/web/app/admin/reports/queue.tsx", { "../../../lib/client-api": client, "next/link": ({ href, children }) => React.createElement("a", { href }, children) });
+    const opens = [];
+    let opened = { ok: false, status: 404, headers: new Headers(), json: async () => ({ error: "Not found" }) };
+    global.fetch = async url => {
+      if (url.includes("/dm-reports/")) { opens.push(url); return opened; }
+      return { ok: true, status: 200, json: async () => ({ next_cursor: null, interim_restrictions: [], pending_appeals: 0, groups: [{ target_type: "dm_message", target_id: "m2", username: "SyntheticSender", count: 1, reasons: ["HARASSMENT"], oldest: now, current: { sealed: true, deleted: false }, history: [],
+        reports: [{ id: "r1", reason: "HARASSMENT", note: "", field: null, created_at: now, snapshot: { field: null, value: { sealed: "SYNTHETIC-SCRAMBLED", messages: 2 } } }] }] }) };
+    };
+    await act(async () => root.render(React.createElement(Reports)));
+    assert.match(document.querySelector("section h2").textContent, /^private message/);
+    assert.doesNotMatch(document.body.textContent, /SYNTHETIC-SCRAMBLED|sealed/);
+    assert.equal(opens.length, 0, "Every opening is logged, so only a click opens one");
+    await act(async () => button("Read the reported messages").click());
+    assert.match(document.querySelector('[role="alert"]').textContent, /signed out/);
+    opened = { ok: true, status: 200, json: async () => ({ reported: "m2", messages: [{ id: "m1", sender: "Reporter", body: "Synthetic earlier", created_at: now }, { id: "m2", sender: "SyntheticSender", body: "Synthetic reported", created_at: now }] }) };
+    await act(async () => button("Read the reported messages").click());
+    assert.deepEqual(opens, ["/api/admin/dm-reports/r1", "/api/admin/dm-reports/r1"]);
+    assert.match(document.activeElement.textContent, /Reported message.*Synthetic reported/, "Focus lands on the reported message");
     console.log("Take It Down form checks passed: anonymous required fields, location prefill, independent challenges, error recovery, receipt and private status lookup.");
     console.log("Staff removal checks passed: saved minor flag and preservation reference, safe audit text, notice failures and refreshed provider acceptance.");
   } finally {

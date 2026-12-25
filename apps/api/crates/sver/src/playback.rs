@@ -125,6 +125,8 @@ struct Live {
     delivery: String,
     /// The probe found closed captions in this broadcast's video.
     captions: bool,
+    /// The probe found B-frames, which SRS drops on the WebRTC path (choppy picture there).
+    b_frames: bool,
     /// The channel's default caption size (s, m, l) and position (center, fractions of the player).
     caption_size: Option<String>,
     caption_x: Option<f64>,
@@ -132,6 +134,8 @@ struct Live {
     started_at: DateTime<Utc>,
     title: String,
     category: Option<String>,
+    /// The streamer's tags (docs/CHANNEL_ADDITIONS.md "Stream tags").
+    tags: Vec<String>,
     viewers: i64,
 }
 
@@ -240,14 +244,6 @@ pub async fn live_among(
     Ok(live.into_iter().collect())
 }
 
-async fn owner_id(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
-}
-
 /// Only confirmed media (LIVE) or the reconnect grace (RECONNECTING) is public; STARTING is not,
 /// except a broadcast that was live and whose publisher is back (shown as still reconnecting).
 #[derive(Deserialize)]
@@ -264,8 +260,8 @@ pub async fn live(
     Path(name): Path<String>,
     axum::extract::Query(query): axum::extract::Query<LiveQuery>,
 ) -> Res<Response> {
-    let owner = owner_id(&app, &name).await?;
-    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
+    let owner = profiles::channel_id(&app, &name).await?;
+    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,coalesce((b.health->>'b_frames_seen')::bool,false) AS b_frames,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,coalesce(s.tags,'{}') AS tags,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
         .bind(&owner).fetch_optional(&app.db).await?;
     let Some(b) = current else {
         // An offline channel may host a live one; its page shows that stream.
@@ -321,39 +317,46 @@ pub async fn live(
         .as_ref()
         .map_or("rebuild", |c| c.app.as_str());
     let p = &app.config.playback;
-    let webrtc = p
-        .whep_url
-        .as_ref()
-        .map(|u| format!("{u}/?app={stream_app}&stream={}", b.public_id));
-    let hls = match &p.cdn_url {
-        Some(cdn) => Some(cdn_hls(
-            cdn,
-            &p.cdn_key,
-            &b.public_id,
-            Utc::now().timestamp(),
-        )),
-        None => p
-            .hls_url
+    // The WHEP and HLS addresses of one stream: the broadcast, or its 480p rendition.
+    let urls = |stream: &str| {
+        let webrtc = p
+            .whep_url
             .as_ref()
-            .map(|u| format!("{u}/{}.m3u8", b.public_id)),
+            .map(|u| format!("{u}/?app={stream_app}&stream={stream}"));
+        let hls = match &p.cdn_url {
+            Some(cdn) => Some(cdn_hls(cdn, &p.cdn_key, stream, Utc::now().timestamp())),
+            None => p.hls_url.as_ref().map(|u| format!("{u}/{stream}.m3u8")),
+        };
+        (webrtc, hls)
     };
+    let (webrtc, hls) = urls(&b.public_id);
     // Over the measured WebRTC limit the broadcast is on the CDN (`tick`): no WHEP URL is offered,
     // and open players move within one 15-second poll. Otherwise WebRTC first; the player falls
     // back to HLS on failure, and `?transport=hls` (latency tests, or a viewer who prefers it)
-    // asks for HLS. Asking for HLS is always allowed.
+    // asks for HLS. Asking for HLS is always allowed. A stream with B-frames prefers HLS too: SRS
+    // drops B-frames for WebRTC, so direct viewers would get a fraction of the frames.
     // The nginx playback gate refuses WHEP for a broadcast on the CDN (streams::authorize_playback).
     let webrtc = webrtc.filter(|_| b.delivery == "webrtc" || hls.is_none());
-    let preferred = if webrtc.is_some() && query.transport.as_deref() != Some("hls") {
+    let preferred = if webrtc.is_some()
+        && query.transport.as_deref() != Some("hls")
+        && !(b.b_frames && hls.is_some())
+    {
         "webrtc"
     } else {
         "hls"
     };
+    // The 480p option (crate::low_quality), offered once its encode is running; it follows the
+    // same delivery as the broadcast.
+    let low = crate::low_quality::ready(&b.public_id).then(|| {
+        let (low_webrtc, low_hls) = urls(&crate::low_quality::rendition(&b.public_id));
+        json!({"webrtc": low_webrtc.filter(|_| webrtc.is_some()), "hls": low_hls})
+    });
     Ok(private_json(json!({
         "live": true, "broadcast_id": b.id, "state": b.state, "title": b.title,
-        "category": b.category, "started_at": b.started_at, "viewers": b.viewers,
+        "category": b.category, "tags": b.tags, "started_at": b.started_at, "viewers": b.viewers,
         "is_owner": viewer.as_ref().is_some_and(|v| v.id == owner), "mature": mature,
         "mature_warn": mature && !skip_warning,
-        "playback": {"webrtc": webrtc, "hls": hls, "preferred": preferred},
+        "playback": {"webrtc": webrtc, "hls": hls, "preferred": preferred, "low": low},
         // Browsers drop caption data from WebRTC, so the player shows captions over HLS.
         "captions": b.captions && hls.is_some(),
         "caption_style": {"size": b.caption_size.as_deref().unwrap_or("m"), "x": b.caption_x.unwrap_or(0.5), "y": b.caption_y.unwrap_or(0.85)},
@@ -367,7 +370,7 @@ pub async fn live(
 /// Those load from local files, so any origin may read it; it uses no cookies and returns only
 /// what the channel page already shows.
 pub async fn overlay(State(app): State<App>, Path(name): Path<String>) -> Res<impl IntoResponse> {
-    let owner = owner_id(&app, &name).await?;
+    let owner = profiles::channel_id(&app, &name).await?;
     let mut db = app.db.acquire().await?;
     let stream: Option<(String, Option<String>, i64)> = sqlx::query_as("SELECT coalesce(s.title,u.username||'''s stream'),c.name,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND b.state IN ('LIVE','RECONNECTING')")
         .bind(&owner).fetch_optional(&mut *db).await?;
@@ -413,6 +416,34 @@ pub struct Beat {
     referrer: Option<String>,
 }
 
+/// The coarse device class kept on a visit (docs/ANALYTICS.md "Audience"); the user agent itself
+/// is never stored. ponytail: iPadOS Safari reports as a Mac, so it counts as `computer`.
+fn device(headers: &HeaderMap, desktop: bool) -> &'static str {
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let has = |s: &str| ua.contains(s);
+    if desktop {
+        "desktop_app"
+    } else if has("okhttp") {
+        "android_app"
+    } else if has("CFNetwork") && has("Darwin") {
+        "ios_app"
+    } else if headers
+        .get("sec-ch-ua-mobile")
+        .is_some_and(|v| v.as_bytes() == b"?1")
+    {
+        "phone"
+    } else if has("iPad") || has("Tablet") || (has("Android") && !has("Mobile")) {
+        "tablet"
+    } else if ["Mobi", "iPhone", "iPod", "Android"].into_iter().any(has) {
+        "phone"
+    } else {
+        "computer"
+    }
+}
+
 /// Sent every ten seconds by a player whose media is advancing. Signed-in viewers count once per
 /// account, guests once per browser ID; never merged by IP. The owner's own preview never counts.
 pub async fn beat(
@@ -430,7 +461,7 @@ pub async fn beat(
     }
     let ip = sec::client_ip(&app, peer, &headers);
     sec::reserve(&app, vec![format!("playback-beat:{ip}")], 240, 60).await?;
-    let owner = owner_id(&app, &name).await?;
+    let owner = profiles::channel_id(&app, &name).await?;
     // S.V.E.R Desktop's player beats with the viewer's token (`viewer:act`).
     let viewer = if headers.contains_key("authorization") {
         Some(crate::devapps::viewer(&app, &headers, &jar).await?)
@@ -501,6 +532,7 @@ pub async fn beat(
         };
         let referrer = crate::analytics::referrer_host(input.referrer.as_deref());
         let counted = matches!(level.name(), "counted" | "trusted");
+        let country = app.config.networks.country(ip);
         crate::analytics::beat(
             &app,
             &input.broadcast_id,
@@ -509,6 +541,8 @@ pub async fn beat(
             source,
             referrer.as_deref(),
             counted,
+            device(&headers, headers.contains_key("authorization")),
+            country.as_deref(),
         )
         .await?;
     }
@@ -564,7 +598,7 @@ pub async fn problem(
     let transport = input.transport.filter(|t| t == "webrtc" || t == "hls");
     let ip = sec::client_ip(&app, peer, &headers);
     sec::reserve(&app, vec![format!("playback-problem:{ip}")], 20, 3600).await?;
-    let owner = owner_id(&app, &name).await?;
+    let owner = profiles::channel_id(&app, &name).await?;
     let viewer = profiles::viewer(&app, &jar).await?;
     let key = match &viewer {
         Some(v) => format!("u:{}", v.id),
@@ -615,6 +649,61 @@ pub fn routes() -> Router<App> {
         .route("/api/channels/{username}/overlay", get(overlay))
         .route("/api/channels/{username}/live/beat", post(beat))
         .route("/api/channels/{username}/live/problem", post(problem))
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::{HeaderMap, device};
+
+    fn class(ua: &str, mobile_hint: bool, desktop: bool) -> &'static str {
+        let mut h = HeaderMap::new();
+        h.insert("user-agent", ua.parse().unwrap());
+        if mobile_hint {
+            h.insert("sec-ch-ua-mobile", "?1".parse().unwrap());
+        }
+        device(&h, desktop)
+    }
+
+    #[test]
+    fn classifies_each_rule() {
+        let chrome_win = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+        assert_eq!(class(chrome_win, false, true), "desktop_app");
+        assert_eq!(class("okhttp/4.12.0", false, false), "android_app");
+        assert_eq!(
+            class("SVER/12 CFNetwork/1568.200.51 Darwin/24.1.0", false, false),
+            "ios_app"
+        );
+        assert_eq!(
+            class("Mozilla/5.0 (Linux) Chrome/131", true, false),
+            "phone"
+        );
+        assert_eq!(
+            class(
+                "Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) Safari/604.1",
+                false,
+                false
+            ),
+            "tablet"
+        );
+        assert_eq!(
+            class(
+                "Mozilla/5.0 (Linux; Android 14; SM-X710) Chrome/131 Safari/537.36",
+                false,
+                false
+            ),
+            "tablet"
+        );
+        assert_eq!(
+            class(
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148",
+                false,
+                false
+            ),
+            "phone"
+        );
+        assert_eq!(class(chrome_win, false, false), "computer");
+        assert_eq!(device(&HeaderMap::new(), false), "computer");
+    }
 }
 
 #[cfg(test)]

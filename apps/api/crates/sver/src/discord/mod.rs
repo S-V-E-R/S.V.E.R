@@ -20,6 +20,7 @@ pub mod gateway;
 pub mod home;
 pub mod levels;
 pub mod moderation;
+pub mod personal;
 pub mod quests;
 pub mod streamers;
 pub mod sync;
@@ -70,6 +71,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Query, State},
+    http::StatusCode,
     response::Redirect,
     routing::{get, post},
 };
@@ -166,73 +168,141 @@ struct Server {
     faction_roles: Value,
     problem: Option<String>,
     synced_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The Discord account that added the bot; None for links older than migration 0222.
+    linked_by: Option<String>,
 }
 async fn server(app: &App, channel: &str) -> Res<Option<Server>> {
-    Ok(sqlx::query_as("SELECT guild_id,guild_name,post_channel,sub_role,guild_role,faction_roles,problem,synced_at FROM discord_servers WHERE channel_id=$1")
+    Ok(sqlx::query_as("SELECT guild_id,guild_name,post_channel,sub_role,guild_role,faction_roles,problem,synced_at,linked_by FROM discord_servers WHERE channel_id=$1")
         .bind(channel).fetch_optional(&app.db).await?)
 }
 
+const ADMINISTRATOR: u64 = 1 << 3;
+const MANAGE_GUILD: u64 = 1 << 5;
+const MANAGE_ROLES: u64 = 1 << 28;
+/// What makes a role a staff role, which the bot never hands out: Kick, Ban, Administrator, Manage
+/// Channels, Manage Server, Manage Messages, Manage Roles, Manage Webhooks, Moderate Members.
+const STAFF_ROLE: u64 = 1 << 1
+    | 1 << 2
+    | ADMINISTRATOR
+    | 1 << 4
+    | MANAGE_GUILD
+    | 1 << 13
+    | MANAGE_ROLES
+    | 1 << 29
+    | 1 << 40;
+/// A role whose permissions can't be read counts as staff.
+fn staff_role(role: &Value) -> bool {
+    role["permissions"]
+        .as_str()
+        .and_then(|p| p.parse::<u64>().ok())
+        .is_none_or(|p| p & STAFF_ROLE != 0)
+}
+/// Someone's server-wide permissions, from Discord's guild object: @everyone's (its id is the
+/// server's) plus each of their roles'. The server's owner has them all.
+fn permissions(server: &Value, guild: &str, user: &str, roles: &[String]) -> u64 {
+    if server["owner_id"] == user {
+        return u64::MAX;
+    }
+    server["roles"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["id"] == guild || roles.iter().any(|m| r["id"] == m.as_str()))
+        .filter_map(|r| r["permissions"].as_str()?.parse::<u64>().ok())
+        .fold(0, |all, p| all | p)
+}
+
+/// The link still stands: whoever added the bot manages that Discord server today. Its staff roles,
+/// or why not: a conflict that stays until someone acts, or unavailable while Discord can't say.
+async fn standing(app: &App, s: &Server) -> Res<HashSet<String>> {
+    let again = || {
+        Fail::conflict(
+            "S.V.E.R can't confirm that whoever added the bot still manages this Discord server, so posts and roles are paused. Add the bot again with a Discord account that has Manage Server there.",
+        )
+    };
+    let linker = s.linked_by.as_deref().ok_or_else(again)?;
+    let server = read(app, &format!("/guilds/{}", s.guild_id)).await?;
+    if server["owner_id"] != linker {
+        let path = format!("/guilds/{}/members/{linker}", s.guild_id);
+        let member = match call(app, Method::GET, &path, None).await {
+            Some((200, member)) => member,
+            Some((404, _)) => return Err(again()),
+            _ => return Err(unanswered()),
+        };
+        let roles: Vec<String> =
+            serde_json::from_value(member["roles"].clone()).map_err(|_| unanswered())?;
+        if permissions(&server, &s.guild_id, linker, &roles) & (MANAGE_GUILD | ADMINISTRATOR) == 0 {
+            return Err(again());
+        }
+    }
+    staff_ids(&server["roles"])
+}
+fn staff_ids(roles: &Value) -> Res<HashSet<String>> {
+    Ok(roles
+        .as_array()
+        .ok_or_else(unanswered)?
+        .iter()
+        .filter(|r| staff_role(r))
+        .filter_map(|r| r["id"].as_str().map(String::from))
+        .collect())
+}
+
 /// A server read live from Discord: every channel (id, name, type, parent), every role but
-/// @everyone and managed ones (with whether the bot can give it), and the bot's own server-wide
-/// permissions.
+/// @everyone and managed ones (whether the bot can give it, and whether it's a staff role), and the
+/// bot's own server-wide permissions.
 pub(crate) struct Lists {
     pub channels: Vec<Value>,
     pub roles: Vec<Value>,
     pub permissions: u64,
 }
-pub(crate) async fn lists(app: &App, guild: &str) -> Res<Lists> {
-    let fail = || Fail::unavailable("Discord didn't answer. Try again in a minute.");
-    let channels = call(app, Method::GET, &format!("/guilds/{guild}/channels"), None)
-        .await
-        .ok_or_else(fail)?;
-    let roles = call(app, Method::GET, &format!("/guilds/{guild}/roles"), None)
-        .await
-        .ok_or_else(fail)?;
-    let me = call(app, Method::GET, "/users/@me", None)
-        .await
-        .ok_or_else(fail)?;
-    let bot = match me.1["id"].as_str() {
-        Some(id) => call(
-            app,
-            Method::GET,
-            &format!("/guilds/{guild}/members/{id}"),
-            None,
-        )
-        .await
-        .ok_or_else(fail)?,
-        None => (0, Value::Null),
-    };
-    if let Some(why) = [&channels, &roles, &bot].into_iter().find_map(problem) {
-        return Err(Fail::conflict(why));
+/// One read from Discord: a conflict when `problem` can explain the refusal, unavailable otherwise.
+async fn read(app: &App, path: &str) -> Res<Value> {
+    match call(app, Method::GET, path, None).await {
+        Some((200, body)) => Ok(body),
+        refused => Err(match refused.as_ref().and_then(problem) {
+            Some(why) => Fail::conflict(why),
+            None => unanswered(),
+        }),
     }
+}
+fn unanswered() -> Fail {
+    Fail::unavailable("Discord didn't answer. Try again in a minute.")
+}
+pub(crate) async fn lists(app: &App, guild: &str) -> Res<Lists> {
+    // The first refusal ends it: Discord blocks an address that keeps collecting them.
+    let channels = read(app, &format!("/guilds/{guild}/channels")).await?;
+    let roles = read(app, &format!("/guilds/{guild}/roles")).await?;
+    let me = read(app, "/users/@me").await?;
+    let me = me["id"].as_str().unwrap_or_default();
+    let bot = read(app, &format!("/guilds/{guild}/members/{me}")).await?;
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let position = |id: &str| {
-        list(&roles.1)
+        list(&roles)
             .iter()
             .find(|r| r["id"] == id)
             .and_then(|r| r["position"].as_i64())
             .unwrap_or(0)
     };
     // The bot can give a role only below its own highest role.
-    let mine: Vec<String> = list(&bot.1["roles"])
+    let mine: Vec<String> = list(&bot["roles"])
         .iter()
         .filter_map(|r| r.as_str().map(String::from))
         .collect();
     let top = mine.iter().map(|r| position(r)).max().unwrap_or(0);
     // Server-wide permissions: @everyone's (its id is the server's) plus each of the bot's roles.
-    let permissions = list(&roles.1)
+    let permissions = list(&roles)
         .iter()
         .filter(|r| r["id"] == guild || mine.iter().any(|m| r["id"] == m.as_str()))
         .filter_map(|r| r["permissions"].as_str()?.parse::<u64>().ok())
         .fold(0, |all, p| all | p);
-    let channels = list(&channels.1)
+    let channels = list(&channels)
         .into_iter()
         .map(|c| json!({"id": c["id"], "name": c["name"], "type": c["type"], "parent": c["parent_id"]}))
         .collect();
-    let roles = list(&roles.1)
+    let roles = list(&roles)
         .into_iter()
         .filter(|r| r["id"] != guild && r["managed"] != true)
-        .map(|r| json!({"id": r["id"], "name": r["name"], "givable": r["position"].as_i64().unwrap_or(0) < top}))
+        .map(|r| json!({"id": r["id"], "name": r["name"], "givable": r["position"].as_i64().unwrap_or(0) < top, "staff": staff_role(&r)}))
         .collect();
     Ok(Lists {
         channels,
@@ -241,9 +311,59 @@ pub(crate) async fn lists(app: &App, guild: &str) -> Res<Lists> {
     })
 }
 
-/// The server's text channels and the roles the bot may hand out, read live from Discord.
-async fn choices(app: &App, guild: &str) -> Res<(Vec<Value>, Vec<Value>)> {
+/// The server's staff roles, which the bot never hands out.
+pub(crate) async fn staff_roles(app: &App, guild: &str) -> Res<HashSet<String>> {
+    staff_ids(&read(app, &format!("/guilds/{guild}/roles")).await?)
+}
+/// Why a command can't have the bot give this role, if it can't: the bot has to be able to, it's a
+/// staff role, or the person asking couldn't give it themselves in Discord.
+pub(crate) async fn cannot_give(
+    app: &App,
+    guild: &str,
+    i: &commands::Interaction,
+    role: &str,
+) -> Res<Option<&'static str>> {
     let l = lists(app, guild).await?;
+    let Some(picked) = l
+        .roles
+        .iter()
+        .find(|r| r["id"] == role && r["givable"] == true)
+    else {
+        return Ok(Some(
+            "Pick a role below the bot's own role (Server Settings → Roles).",
+        ));
+    };
+    if picked["staff"] != false {
+        return Ok(Some(
+            "The bot doesn't give roles that carry staff permissions. Pick another one.",
+        ));
+    }
+    let server = read(app, &format!("/guilds/{guild}")).await?;
+    if server["owner_id"] == i.user.as_str() {
+        return Ok(None);
+    }
+    let top = |held: &[String]| {
+        let roles = server["roles"].as_array().into_iter().flatten();
+        roles
+            .filter(|r| held.iter().any(|h| r["id"] == h.as_str()))
+            .filter_map(|r| r["position"].as_i64())
+            .max()
+    };
+    let gives_roles =
+        permissions(&server, guild, &i.user, &i.roles) & (MANAGE_ROLES | ADMINISTRATOR) != 0;
+    // A role Discord doesn't list for the server has no position, and is refused.
+    let below = top(&[role.to_string()]).is_some_and(|p| Some(p) < top(&i.roles));
+    Ok((!gives_roles || !below).then_some(
+        "Pick a role you could give yourself: that needs Manage Roles, and a role of yours above it.",
+    ))
+}
+
+/// The server's text channels and roles, read live from Discord, for a link that still stands.
+/// Every caller shares one limit per account, which has one server.
+async fn choices(app: &App, account: &str, s: &Server) -> Res<(Vec<Value>, Vec<Value>)> {
+    profiles::rate(app, format!("discord-lists:{account}"), 20, 60).await?;
+    standing(app, s).await?;
+    let l = lists(app, &s.guild_id).await?;
     let text = l
         .channels
         .into_iter()
@@ -259,7 +379,7 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let Some(s) = server(&app, &me.id).await? else {
         return Ok(Json(json!({"available": available(&app), "server": null})));
     };
-    let (channels, roles, error) = match choices(&app, &s.guild_id).await {
+    let (channels, roles, error) = match choices(&app, &me.id, &s).await {
         Ok((c, r)) => (c, r, None),
         Err(e) => (vec![], vec![], Some(e.message)),
     };
@@ -274,23 +394,43 @@ async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
 /// POST /api/me/discord/install: Discord's "add to server" page for this channel.
 async fn install(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let me = profiles::signed_in(&app, &jar).await?;
-    let Some(p) = client(&app).filter(|_| available(&app)) else {
+    Ok(Json(json!({"url": install_url(&app, &me.id).await?})))
+}
+/// Adding the bot again can reset its permissions to the ones asked for, so for the home server the
+/// page asks for everything the community bot needs. A channel linked to it gets only that server;
+/// a staff member with no link gets it picked already. Anyone else who picks it is sent back for
+/// the rest (`link`).
+async fn install_url(app: &App, account: &str) -> Res<String> {
+    let Some(p) = client(app).filter(|_| available(app)) else {
         return Err(Fail::unavailable("The Discord bot isn't available yet."));
     };
-    // The state names this account and expires in 10 minutes; sealed, so it can't be forged.
+    let home: Option<(String, bool)> = sqlx::query_as("SELECT h.guild_id,s.channel_id IS NOT NULL FROM discord_home h LEFT JOIN discord_servers s ON s.channel_id=$1 WHERE s.guild_id=h.guild_id OR (s.channel_id IS NULL AND EXISTS(SELECT 1 FROM staff_roles WHERE user_id=$1 AND role='admin'))")
+        .bind(account).fetch_optional(&app.db).await?;
+    let permissions = PERMISSIONS | home.as_ref().map_or(0, |_| home::needed());
+    // The state names this account and what was asked for, and expires in 10 minutes; sealed, so it
+    // can't be forged.
     let expires = chrono::Utc::now().timestamp() + 600;
-    let state = sec::seal(&app, "discord-install", &format!("{}:{expires}", me.id))?;
+    let state = sec::seal(
+        app,
+        "discord-install",
+        &format!("{account}:{expires}:{permissions}"),
+    )?;
     let mut url = url::Url::parse("https://discord.com/oauth2/authorize")
         .map_err(|_| Fail::bad("Invalid URL."))?;
     url.query_pairs_mut()
         .append_pair("client_id", &p.client_id)
-        .append_pair("scope", "bot")
-        .append_pair("permissions", &PERMISSIONS.to_string())
+        .append_pair("scope", "bot identify")
+        .append_pair("permissions", &permissions.to_string())
         .append_pair("response_type", "code")
-        .append_pair("redirect_uri", &callback(&app))
+        .append_pair("redirect_uri", &callback(app))
         .append_pair("integration_type", "0")
         .append_pair("state", &state);
-    Ok(Json(json!({"url": url.as_str()})))
+    if let Some((guild, linked)) = &home {
+        url.query_pairs_mut()
+            .append_pair("guild_id", guild)
+            .append_pair("disable_guild_select", &linked.to_string());
+    }
+    Ok(url.into())
 }
 
 #[derive(Deserialize)]
@@ -299,7 +439,7 @@ pub struct Callback {
     state: Option<String>,
 }
 /// GET /api/me/discord/callback: Discord sends the streamer back after adding the bot. The code
-/// exchange proves which server it joined.
+/// exchange proves which server it joined and which Discord account added it.
 async fn callback_route(
     State(app): State<App>,
     jar: CookieJar,
@@ -307,24 +447,30 @@ async fn callback_route(
 ) -> Redirect {
     let target = |outcome: &str| Redirect::to(&format!("/studio/discord?{outcome}"));
     match link(&app, &jar, input).await {
-        Ok(()) => target("linked=1"),
+        Ok(None) => target("linked=1"),
+        Ok(Some(again)) => Redirect::to(&again),
         Err(e) => target(&format!(
             "error={}",
             url::form_urlencoded::byte_serialize(e.message.as_bytes()).collect::<String>()
         )),
     }
 }
-async fn link(app: &App, jar: &CookieJar, input: Callback) -> Res<()> {
+/// Links the server. Returns Discord's page to visit again when the home server was added without
+/// asking for all the community bot needs there.
+async fn link(app: &App, jar: &CookieJar, input: Callback) -> Res<Option<String>> {
     let me = profiles::signed_in(app, jar).await?;
     let refused = || Fail::bad("Adding the bot didn't finish. Try again from Studio.");
     let (Some(code), Some(state)) = (input.code, input.state) else {
         return Err(refused());
     };
     let opened = sec::unseal(app, "discord-install", &state).map_err(|_| refused())?;
-    let (who, expires) = opened.split_once(':').ok_or_else(refused)?;
+    let [who, expires, asked] = opened.split(':').collect::<Vec<_>>()[..] else {
+        return Err(refused());
+    };
     if who != me.id || expires.parse::<i64>().unwrap_or(0) < chrono::Utc::now().timestamp() {
         return Err(refused());
     }
+    profiles::rate(app, format!("discord-link:{}", me.id), 10, 600).await?;
     let p = client(app).ok_or_else(refused)?;
     let response = app
         .http
@@ -343,7 +489,19 @@ async fn link(app: &App, jar: &CookieJar, input: Callback) -> Res<()> {
     let (Some(guild), name) = (body["guild"]["id"].as_str(), body["guild"]["name"].as_str()) else {
         return Err(refused());
     };
-    if !guild.chars().all(|c| c.is_ascii_digit()) {
+    let linker: Value = app
+        .http
+        .get(format!("{}/users/@me", api()))
+        .bearer_auth(body["access_token"].as_str().ok_or_else(refused)?)
+        .send()
+        .await
+        .map_err(|_| refused())?
+        .json()
+        .await
+        .map_err(|_| refused())?;
+    let linker = linker["id"].as_str().ok_or_else(refused)?;
+    let digits = |id: &str| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit());
+    if !digits(guild) || !digits(linker) {
         return Err(refused());
     }
     let mut tx = app.db.begin().await?;
@@ -353,15 +511,20 @@ async fn link(app: &App, jar: &CookieJar, input: Callback) -> Res<()> {
         .bind(guild)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO discord_servers(channel_id,guild_id,guild_name) VALUES($1,$2,$3) ON CONFLICT(channel_id) DO UPDATE SET guild_name=EXCLUDED.guild_name,problem=NULL,synced_at=NULL,
+    sqlx::query("INSERT INTO discord_servers(channel_id,guild_id,guild_name,linked_by) VALUES($1,$2,$3,$4) ON CONFLICT(channel_id) DO UPDATE SET guild_name=EXCLUDED.guild_name,linked_by=EXCLUDED.linked_by,problem=NULL,synced_at=NULL,
         post_channel=CASE WHEN discord_servers.guild_id=EXCLUDED.guild_id THEN discord_servers.post_channel END,
         sub_role=CASE WHEN discord_servers.guild_id=EXCLUDED.guild_id THEN discord_servers.sub_role END,
         guild_role=CASE WHEN discord_servers.guild_id=EXCLUDED.guild_id THEN discord_servers.guild_role END,
         faction_roles=CASE WHEN discord_servers.guild_id=EXCLUDED.guild_id THEN discord_servers.faction_roles ELSE '{}' END,
         guild_id=EXCLUDED.guild_id")
-        .bind(&me.id).bind(guild).bind(name.unwrap_or("")).execute(&mut *tx).await?;
+        .bind(&me.id).bind(guild).bind(name.unwrap_or("")).bind(linker).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(())
+    if home::guild(app).await.as_deref() == Some(guild)
+        && asked != (PERMISSIONS | home::needed()).to_string()
+    {
+        return Ok(Some(install_url(app, &me.id).await?));
+    }
+    Ok(None)
 }
 
 #[derive(Deserialize)]
@@ -373,7 +536,7 @@ pub struct Settings {
     faction_roles: HashMap<String, String>,
 }
 /// PUT /api/me/discord: where go-live posts go and which roles to keep in sync. Every ID must be
-/// one of the server's own channels or roles the bot can give.
+/// one of the server's own channels, or a role the bot can give that isn't a staff role.
 async fn save(
     State(app): State<App>,
     jar: CookieJar,
@@ -381,10 +544,10 @@ async fn save(
 ) -> Res<Json<Value>> {
     let me = profiles::signed_in(&app, &jar).await?;
     let s = server(&app, &me.id).await?.ok_or_else(Fail::missing)?;
-    let (channels, roles) = choices(&app, &s.guild_id).await?;
+    let (channels, roles) = choices(&app, &me.id, &s).await?;
     let has = |list: &[Value], id: &str, givable: bool| {
         list.iter()
-            .any(|x| x["id"] == id && (!givable || x["givable"] == true))
+            .any(|x| x["id"] == id && (!givable || (x["givable"] == true && x["staff"] == false)))
     };
     if input
         .post_channel
@@ -411,7 +574,7 @@ async fn save(
         if !has(&roles, role, true) {
             return Err(Fail::field(
                 "roles",
-                "Pick roles below the S.V.E.R role (Server Settings → Roles in Discord).",
+                "Pick roles below the S.V.E.R role (Server Settings → Roles in Discord) that carry no staff permissions.",
             ));
         }
     }
@@ -426,6 +589,7 @@ async fn test(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let me = profiles::signed_in(&app, &jar).await?;
     profiles::rate(&app, format!("discord-test:{}", me.id), 5, 600).await?;
     let s = server(&app, &me.id).await?.ok_or_else(Fail::missing)?;
+    standing(&app, &s).await?;
     let to = s
         .post_channel
         .ok_or_else(|| Fail::field("post_channel", "Pick a go-live channel first."))?;
@@ -444,32 +608,31 @@ async fn test(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     Ok(Json(json!({"posted": true})))
 }
 
-/// DELETE /api/me/discord: takes back the roles the bot gave, leaves the server and forgets it.
+/// DELETE /api/me/discord: takes back the roles the bot gave, leaves the server and forgets it. A
+/// link that no longer stands is only forgotten. The bot also stays (`left` is false) on the home
+/// server and on one another channel linked.
 async fn unlink(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let me = profiles::signed_in(&app, &jar).await?;
     let s = server(&app, &me.id).await?.ok_or_else(Fail::missing)?;
-    let grants: Vec<(String, String)> =
-        sqlx::query_as("SELECT discord_user,role_id FROM discord_grants WHERE channel_id=$1")
-            .bind(&me.id)
-            .fetch_all(&app.db)
-            .await?;
-    // ponytail: one request per grant, best effort; a big server's cleanup would want batching.
-    for (user, role) in grants {
-        call(
-            &app,
-            Method::DELETE,
-            &format!("/guilds/{}/members/{user}/roles/{role}", s.guild_id),
-            None,
-        )
-        .await;
+    let mut leave: bool = sqlx::query_scalar("SELECT NOT EXISTS(SELECT 1 FROM discord_home WHERE guild_id=$1) AND NOT EXISTS(SELECT 1 FROM discord_servers WHERE guild_id=$1 AND channel_id<>$2)")
+        .bind(&s.guild_id).bind(&me.id).fetch_one(&app.db).await?;
+    if standing(&app, &s).await.is_ok() {
+        let grants: Vec<(String, String)> =
+            sqlx::query_as("SELECT discord_user,role_id FROM discord_grants WHERE channel_id=$1")
+                .bind(&me.id)
+                .fetch_all(&app.db)
+                .await?;
+        // ponytail: one request per grant, best effort; a big server's cleanup would want batching.
+        for (user, role_id) in grants {
+            role(&app, &s.guild_id, &user, &role_id, false).await;
+        }
+    } else {
+        leave = false;
     }
-    call(
-        &app,
-        Method::DELETE,
-        &format!("/users/@me/guilds/{}", s.guild_id),
-        None,
-    )
-    .await;
+    if leave {
+        let path = format!("/users/@me/guilds/{}", s.guild_id);
+        call(&app, Method::DELETE, &path, None).await;
+    }
     sqlx::query("DELETE FROM discord_servers WHERE channel_id=$1")
         .bind(&me.id)
         .execute(&app.db)
@@ -478,7 +641,9 @@ async fn unlink(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         .bind(&me.id)
         .execute(&app.db)
         .await?;
-    Ok(Json(json!({"available": available(&app), "server": null})))
+    Ok(Json(
+        json!({"available": available(&app), "server": null, "left": leave}),
+    ))
 }
 
 async fn send_post(app: &App, to: &str, content: &str) -> Option<(u16, Value)> {
@@ -504,6 +669,7 @@ pub async fn tick(app: &App) -> Res<()> {
         sweep(app, &channel).await?;
     }
     moderation::tick(app).await?;
+    personal::tick(app).await?;
     community::tick(app).await
 }
 
@@ -550,6 +716,18 @@ async fn deliver(app: &App) -> Res<()> {
             .await?;
             continue;
         };
+        let Some(s) = server(app, &channel).await? else {
+            continue;
+        };
+        if let Err(e) = standing(app, &s).await {
+            if e.status == StatusCode::CONFLICT {
+                set_problem(app, &channel, Some(&e.message)).await?;
+                give_up(app, id, &e.message).await?;
+            } else {
+                retry(app, id, attempts, &e.message).await?;
+            }
+            continue;
+        }
         let mut content = format!("**{display}** is live on S.V.E.R");
         if !title.is_empty() {
             content.push_str(&format!(": {title}"));
@@ -572,11 +750,15 @@ async fn deliver(app: &App) -> Res<()> {
                     Some((status, _)) => format!("Discord answered {status}."),
                     None => "Discord didn't answer.".into(),
                 };
-                sqlx::query("UPDATE discord_posts SET attempts=$2,error=$3,available_at=CASE WHEN $2>=6 THEN 'infinity' ELSE now()+make_interval(secs=>10*power(2,$2-1)) END WHERE id=$1")
-                    .bind(id).bind(attempts + 1).bind(error).execute(&app.db).await?;
+                retry(app, id, attempts, &error).await?;
             }
         }
     }
+    Ok(())
+}
+async fn retry(app: &App, id: i64, attempts: i32, error: &str) -> Res<()> {
+    sqlx::query("UPDATE discord_posts SET attempts=$2,error=$3,available_at=CASE WHEN $2>=6 THEN 'infinity' ELSE now()+make_interval(secs=>10*power(2,$2-1)) END WHERE id=$1")
+        .bind(id).bind(attempts + 1).bind(error).execute(&app.db).await?;
     Ok(())
 }
 async fn give_up(app: &App, id: i64, error: &str) -> Res<()> {
@@ -589,7 +771,8 @@ async fn give_up(app: &App, id: i64, error: &str) -> Res<()> {
 }
 
 /// Brings one server's mapped roles in line with S.V.E.R for everyone with a linked Discord
-/// account: gives what they've earned, takes back what the bot gave and they no longer have.
+/// account: gives what they've earned, takes back what the bot gave and they no longer have. A link
+/// that no longer stands changes nothing, and a role that became a staff role is taken back.
 async fn sweep(app: &App, channel: &str) -> Res<()> {
     sqlx::query("UPDATE discord_servers SET synced_at=now() WHERE channel_id=$1")
         .bind(channel)
@@ -597,6 +780,14 @@ async fn sweep(app: &App, channel: &str) -> Res<()> {
         .await?;
     let Some(s) = server(app, channel).await? else {
         return Ok(());
+    };
+    let staff = match standing(app, &s).await {
+        Ok(staff) => staff,
+        Err(e) if e.status == StatusCode::CONFLICT => {
+            return set_problem(app, channel, Some(&e.message)).await;
+        }
+        // Discord can't say right now: the next sweep asks again.
+        Err(_) => return Ok(()),
     };
     // Linked, eligible accounts and the roles each should have here.
     let rows: Vec<(String, String)> = sqlx::query_as("SELECT i.subject,r.role FROM identities i JOIN channel_users c ON c.id=i.user_id AND c.eligible
@@ -607,7 +798,10 @@ async fn sweep(app: &App, channel: &str) -> Res<()> {
         ) r(role) WHERE i.provider='discord' AND r.role IS NOT NULL")
         .bind(channel).bind(&s.sub_role).bind(&s.faction_roles).bind(&s.guild_role)
         .fetch_all(&app.db).await?;
-    let wanted: HashSet<(String, String)> = rows.into_iter().collect();
+    let wanted: HashSet<(String, String)> = rows
+        .into_iter()
+        .filter(|(_, role)| !staff.contains(role))
+        .collect();
     let given: HashSet<(String, String)> =
         sqlx::query_as("SELECT discord_user,role_id FROM discord_grants WHERE channel_id=$1")
             .bind(channel)
@@ -655,6 +849,16 @@ async fn sweep(app: &App, channel: &str) -> Res<()> {
             }
             None => return Ok(()),
         }
+    }
+    let picked = [&s.sub_role, &s.guild_role].into_iter().flatten();
+    let factions = s.faction_roles.as_object().into_iter().flatten();
+    if picked
+        .map(String::as_str)
+        .chain(factions.filter_map(|(_, role)| role.as_str()))
+        .any(|role| staff.contains(role))
+    {
+        let why = "One of the roles you picked now carries staff permissions, which the bot never gives. Pick another one.";
+        return set_problem(app, channel, Some(why)).await;
     }
     Ok(())
 }

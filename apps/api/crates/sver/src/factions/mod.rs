@@ -22,8 +22,8 @@ use chrono::{DateTime, Duration, Utc};
 pub(crate) use community::{owner, remove, restore, snapshot, target};
 pub(crate) use engine::lock;
 pub use engine::tick;
-pub use influence::support;
 pub(crate) use influence::{activity, chat, discord, raid, stream, watch};
+pub use influence::{support, watching};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -59,6 +59,17 @@ pub async fn territories(
     let held = sqlx::query_as("SELECT g.id,g.name,t.holder FROM faction_territories t JOIN faction_genres g ON g.id=t.genre WHERE t.season_id=$1 ORDER BY g.position,g.id")
         .bind(season.id).fetch_all(db).await?;
     Ok(Some((season.id, held)))
+}
+/// "Myria", "Myria and Glint" or "Myria, Aetheron and Glint".
+pub fn names(factions: &[String]) -> String {
+    let names: Vec<&str> = factions
+        .iter()
+        .map(|f| crate::discord::factions::title(f))
+        .collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
 }
 /// Projection for Profiles' SQL chips. `user` must be a fixed SQL expression, never user input.
 pub fn membership_sql(user: &str) -> String {
@@ -104,7 +115,8 @@ pub(super) async fn status(db: &mut PgConnection, user: &str, at: DateTime<Utc>)
     };
     Ok(
         json!({"faction":faction,"chosen_at":chosen,"free_switch_available":free,
-        "free_switch_until":chosen.map(|c|c+Duration::days(7)),"between_seasons":between,
+        "free_switch_until":chosen.filter(|_|free).map(|c|c+Duration::days(7)),"between_seasons":between,
+        "switch_closes_at":season.as_ref().filter(|_|between).map(|s|s.next_starts_at),
         "can_choose":faction.is_none() || free || between,
         "next_switch_at":if active {season.map(|s|s.ends_at)} else {None}}),
     )

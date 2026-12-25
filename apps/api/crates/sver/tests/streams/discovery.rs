@@ -247,6 +247,26 @@ pub async fn exercise(e: &Env) {
         json!({"languages": [], "only_my_languages": false}),
     )
     .await;
+    // Stream tags: cards carry them; ?tag= narrows (folded like saved tags) without reordering.
+    e.sql("UPDATE stream_settings SET tags=CASE owner_id WHEN 'dv-art' THEN '{dv cozy,dvpaint}'::text[] WHEN 'dv-new' THEN '{dv cozy}'::text[] END WHERE owner_id IN ('dv-art','dv-new')").await;
+    let (_, cozy) = get(e, "/api/discovery/live?tag=DV%20%20Cozy", None).await;
+    let mut cozy = names(&cozy["items"]);
+    cozy.sort();
+    assert_eq!(cozy, ["DvArtist", "DvNewcomer"]);
+    let (_, paint) = get(e, "/api/discovery/live?genre=art&tag=dvpaint", None).await;
+    assert_eq!(names(&paint["items"]), ["DvArtist"]);
+    assert_eq!(paint["items"][0]["tags"], json!(["dv cozy", "dvpaint"]));
+    let (_, none) = get(e, "/api/discovery/live?tag=%21%21", None).await;
+    assert_eq!(
+        names(&none["items"]),
+        Vec::<String>::new(),
+        "a tag that can't exist matches nothing"
+    );
+    let (_, found) = get(e, "/api/search?q=dv%20co", None).await;
+    assert_eq!(found["tags"], json!([{"tag": "dv cozy", "live": 2}]));
+    let (_, found) = get(e, "/api/search?q=dvpaint", None).await;
+    assert_eq!(found["tags"][0], json!({"tag": "dvpaint", "live": 1}));
+
     let (_, list) = get(e, "/api/discovery/live?faction=myria", None).await;
     assert_eq!(names(&list["items"]), ["DvShooter"]);
     let (_, list) = get(e, "/api/discovery/live?category=chess", None).await;
@@ -596,6 +616,41 @@ async fn open_data(e: &Env) {
         json!([]),
         "no month has had 10 paid creators yet"
     );
+    // The same 5 people paid in two months aren't 10 creators; 10 different people are, and those
+    // months then show as one row.
+    let pay = |people: &'static str, months_ago: i32| {
+        sqlx::query("INSERT INTO payout_runs(id,user_id,kind,amount_cents,status,completed_at) SELECT 'od-run-'||$2||'-'||id,id,'payday',100,'paid',date_trunc('month',now())-make_interval(months=>$2)+interval '1 day' FROM users WHERE id ~ $1")
+            .bind(people)
+            .bind(months_ago)
+            .execute(&e.app.db)
+    };
+    let month_name = |ago: i32| async move {
+        sqlx::query_scalar::<_, String>(
+            "SELECT to_char(date_trunc('month',now())-make_interval(months=>$1),'YYYY-MM')",
+        )
+        .bind(ago)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+    };
+    let last = month_name(2).await;
+    pay("^od-[0-4]$", 3).await.unwrap();
+    pay("^od-[0-4]$", 2).await.unwrap();
+    let (_, data) = get(e, "/api/open-data", None).await;
+    assert!(
+        data["monthly"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["period"].as_str().unwrap() > last.as_str()),
+        "{data}"
+    );
+    pay("^od-[5-9]$", 2).await.unwrap();
+    let (_, data) = get(e, "/api/open-data", None).await;
+    assert_eq!(data["monthly"][0]["period"], last);
+    assert_eq!(data["monthly"][0]["from"], month_name(11).await);
+    e.sql("DELETE FROM payout_runs WHERE id LIKE 'od-run-%'")
+        .await;
     let (status, csv) = get_text(e, "/api/open-data/weekly.csv").await;
     assert_eq!(status, StatusCode::OK);
     assert!(

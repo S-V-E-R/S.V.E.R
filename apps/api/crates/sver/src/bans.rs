@@ -21,11 +21,16 @@ use serde_json::{Value, json};
 // A ban is in force while status='ACTIVE' AND (until IS NULL OR until>now()): a timed ban ends
 // by database time. The condition is written out in each query so every query stays static SQL.
 
-pub async fn active(db: &mut sqlx::PgConnection, user: &str) -> Res<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM account_bans WHERE user_id=$1 AND status='ACTIVE' AND (until IS NULL OR until>now()))").bind(user).fetch_one(db).await?)
+/// A ban in force that has no end date or lasts 14 days or more: only such a ban ends guild
+/// leadership (Joe, December 4, 2026). `until` comes from the app clock just before `issued_at`
+/// and bans are whole hours, so a 14-day ban measures a moment under 14 days: anything over
+/// 13 days 23 hours counts.
+pub async fn long(db: &mut sqlx::PgConnection, user: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM account_bans WHERE user_id=$1 AND status='ACTIVE' AND (until IS NULL OR (until>now() AND until>issued_at+interval '13 days 23 hours')))").bind(user).fetch_one(db).await?)
 }
 
-/// Writes a banned account may still make: account security (all of Login), standing and appeals.
+/// Writes a banned account may still make: account security (all of Login), standing, appeals and
+/// stopping its own card subscriptions.
 fn allowed_while_banned(path: &str) -> bool {
     path.starts_with("/api/auth/")
         || path == "/api/take-it-down"
@@ -35,6 +40,12 @@ fn allowed_while_banned(path: &str) -> bool {
         || path.starts_with("/api/me/strikes/")
         || path.starts_with("/api/me/bans/")
         || path == "/api/me/reports/seen"
+        // Stopping a charge is always allowed.
+        || path == "/api/supporters/cancel"
+        || path
+            .strip_prefix("/api/channels/")
+            .and_then(|rest| rest.strip_suffix("/subscription/cancel"))
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
         // Turning alerts off is always allowed.
         || path == "/api/notifications/unsubscribe"
         || path == "/api/me/notifications/settings"

@@ -626,6 +626,55 @@ pub async fn exercise(e: &Env) {
         "{body}"
     );
 
+    // So do the renewals it can turn back on: undoing a downgrade, and resuming after a cancel.
+    // The renewal is due before the month ends, and $25.01 is already spent.
+    e.sql("UPDATE platform_subscriptions SET tier=2,pending_tier=1,paid_through=(date_trunc('month',now() AT TIME ZONE 'UTC')+interval '1 month') AT TIME ZONE 'UTC'-interval '1 millisecond' WHERE user_id='su-teen'").await;
+    let spent = |cents: i32| {
+        sqlx::query("UPDATE checkout_sessions SET amount_cents=$1 WHERE id='cs_su_teen_valor'")
+            .bind(cents)
+            .execute(&e.app.db)
+    };
+    let renews = || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT cancel_at_period_end FROM platform_subscriptions WHERE user_id='su-teen'",
+        )
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap()
+    };
+    for (path, body) in [
+        ("/api/supporters/change", json!({"tier": "greycloak"})),
+        ("/api/supporters/resume", Value::Null),
+    ] {
+        let before = (
+            plan(e, "su-teen").await,
+            renews().await,
+            e.fake.lock().unwrap().stripe.len(),
+        );
+        spent(2_501).await.unwrap();
+        let (code, refused) = call(e, "POST", path, Some(&teen), body.clone()).await;
+        assert_eq!(
+            (code, refused["field"].as_str()),
+            (StatusCode::BAD_REQUEST, Some("cents")),
+            "{path}: one cent over: {refused}"
+        );
+        let after = (
+            plan(e, "su-teen").await,
+            renews().await,
+            e.fake.lock().unwrap().stripe.len(),
+        );
+        assert_eq!(after, before, "{path}: nothing changed, Stripe not called");
+        spent(2_500).await.unwrap();
+        let (code, done) = call(e, "POST", path, Some(&teen), body).await;
+        assert_eq!(code, StatusCode::OK, "{path}: {done}");
+        assert_eq!(plan(e, "su-teen").await.1, None);
+        assert!(renews().await);
+        e.sql(
+            "UPDATE platform_subscriptions SET cancel_at_period_end=true WHERE user_id='su-teen'",
+        )
+        .await;
+    }
+
     // The emergency switch pauses new subscriptions only.
     e.sql("INSERT INTO feature_switches(name,off) VALUES('supporter_sales',true) ON CONFLICT(name) DO UPDATE SET off=true").await;
     let other = person(e, "su-new", "SuNew", true).await;

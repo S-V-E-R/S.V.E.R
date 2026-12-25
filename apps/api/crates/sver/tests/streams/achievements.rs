@@ -97,6 +97,9 @@ pub async fn exercise(e: &Env) {
     let (_, card) = call(e, "GET", "/api/users/Streamer/card", None, Value::Null).await;
     assert_eq!(card["showcase"][0]["key"], "first_light", "{card}");
     assert_eq!(card["frame"], 1);
+    // The card carries the creator tier and Staff marks chat shows; none here.
+    assert!(card["creator_tier"].is_null(), "{card}");
+    assert_eq!(card["staff"], false);
 
     // One pass grants every level reached and leaves an earned one as it was.
     e.sql(sqlx::AssertSqlSafe(format!(
@@ -129,6 +132,8 @@ pub async fn exercise(e: &Env) {
     .await;
     e.sql("INSERT INTO creator_tiers(user_id,tier,checked_at) VALUES('ach-fan',3,now())")
         .await;
+    let (_, card) = call(e, "GET", "/api/users/AchFan/card", None, Value::Null).await;
+    assert_eq!(card["creator_tier"], 3, "{card}");
     sver::achievements::award(&e.app).await.unwrap();
     sver::achievements::award(&e.app).await.unwrap();
     let notices = |user: &'static str| async move {

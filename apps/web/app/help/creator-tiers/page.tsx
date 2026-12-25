@@ -13,6 +13,7 @@ export const metadata: Metadata = {
 export default function CreatorTiersPage() {
   return <SitePage path="/help/creator-tiers" title="Creator tiers and payouts" intro="Scout, Trailblazer, Pioneer and Pathfinder: what each tier pays, what it takes to reach it, and how the money reaches you." wide>
     <CreatorTierTable />
+    <p>Save what you want to keep as Highlights (permanent) or download the MP4 from <Link href="/studio/videos">Creator Studio → Videos &amp; clips</Link> before the VOD expires.</p>
     <section>
       <h2>How tiers work</h2>
       <ul>
@@ -21,7 +22,7 @@ export default function CreatorTiersPage() {
         <li>Streams, stream hours, average viewers, unique viewers and days active count the last 90 days. Followers and subscribers count what you have at the check.</li>
         <li>Average and unique viewers count Trusted viewers only, so viewbots never help anyone climb.</li>
         <li>Your tier never goes down.</li>
-        <li>Promotion is paused while a staff review of your streams is open.</li>
+        <li>Staff can pause promotion if a review finds fake viewers on your streams. A review that is only open changes nothing.</li>
         <li>Trailblazer, Pioneer and Pathfinder show as a badge on your channel and beside your name in chat.</li>
       </ul>
     </section>

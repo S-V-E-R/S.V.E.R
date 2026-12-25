@@ -1,3 +1,5 @@
+//! Shared security helpers: tokens and digests, sealed secrets, passwords, input checks, client IP,
+//! rate limits, Turnstile and TOTP.
 use crate::{App, Error, Result};
 use aes_gcm::{
     Aes256Gcm, KeyInit, Nonce,
@@ -13,7 +15,7 @@ use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use rand::{TryRng, rngs::SysRng};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection};
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
 pub fn token() -> String {
     let mut bytes = [0u8; 32];
@@ -90,6 +92,14 @@ pub fn hash_sync(password: &str) -> Result<String> {
 #[cfg(test)]
 mod crypto_tests {
     use super::*;
+
+    #[test]
+    fn a_v4_address_counts_as_itself_even_when_v6_carries_it() {
+        let ip = |s: &str| network(s.parse().unwrap());
+        assert_eq!(ip("::ffff:192.0.2.1"), ip("192.0.2.1"));
+        assert_ne!(ip("::ffff:192.0.2.1"), ip("::ffff:192.0.2.2"));
+        assert_ne!(ip("2001:db8:1:2::1"), ip("2001:db8:1:3::1"));
+    }
 
     #[test]
     fn credentials_keep_their_formats() {
@@ -278,6 +288,13 @@ pub fn client_ip(app: &App, peer: SocketAddr, headers: &HeaderMap) -> IpAddr {
     }
     peer.ip()
 }
+/// The address limits count by: an IPv6 /64 is one subscriber, so it counts as one address.
+pub(crate) fn network(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (!0u128 << 64))),
+        v4 => v4,
+    }
+}
 #[derive(FromRow)]
 struct Limit {
     count: i32,
@@ -404,7 +421,11 @@ pub async fn prove_mfa(
             return Ok(());
         }
     }
-    let clean = code.replace('-', "").to_ascii_uppercase();
+    // A recovery code matches however it was typed: dashes, spaces and letter case are dropped.
+    // The authenticator check above still reads the code as sent.
+    let clean = code
+        .replace(|c: char| c == '-' || c.is_whitespace(), "")
+        .to_ascii_uppercase();
     if !(10..=64).contains(&clean.len()) {
         return Err(Error::bad(
             "Invalid or already used authenticator/recovery code.",

@@ -37,9 +37,10 @@ function WallReview({ item, onDone }: { item: WallItem; onDone: () => void }) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     setBusy(true);
-    const r = await send("POST", `/api/admin/wall/${item.n}/review`, { action: form.get("action"), note: form.get("note") });
+    const r = await send("POST", `/api/admin/wall/${item.n}/review`, { action: form.get("action"), note: form.get("note"), version: item.updated_at });
     setBusy(false); setState(r.ok ? { saved: "Review saved." } : r);
-    if (r.ok) onDone();
+    // 409: the tile changed or was reviewed meanwhile, so show what's waiting now.
+    if (r.ok || r.status === 409) onDone();
   }
   return <Section title={`Wall tile ${item.n}${change ? " · change" : ""}`}><div className="row wrap">
     {/* eslint-disable-next-line @next/next/no-img-element -- media CDN image */}

@@ -6,9 +6,9 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 pub async fn exercise(e: &Env) {
-    person(e, "ad-owner", "AdOwner", true).await;
+    let owner = person(e, "ad-owner", "AdOwner", true).await;
+    let viewer = person(e, "ad-one", "AdViewerOne", true).await;
     for (id, name) in [
-        ("ad-one", "AdViewerOne"),
         ("ad-two", "AdViewerTwo"),
         ("ad-sub", "AdSubscriber"),
         ("ad-counted", "AdCounted"),
@@ -48,6 +48,44 @@ pub async fn exercise(e: &Env) {
         "trusted, signed in, not the owner, not subscribed"
     );
     let id = started["segments"][0]["id"].as_str().unwrap().to_string();
+    // The sample ad: only for the staff member who started the break, and only for a minute.
+    let shown = |token: Option<String>| async move {
+        call(
+            e,
+            "GET",
+            "/api/channels/AdOwner/live",
+            token.as_deref(),
+            Value::Null,
+        )
+        .await
+        .1["ad_break"]
+            .clone()
+    };
+    let sample = shown(Some(staff.clone())).await;
+    assert_eq!(
+        (&sample["id"], &sample["sample"]),
+        (&json!(id), &json!(true))
+    );
+    let other = person(e, "ad-staff-two", "AdStaffTwo", true).await;
+    e.sql("INSERT INTO staff_roles(user_id,role) VALUES('ad-staff-two','admin')")
+        .await;
+    for token in [None, Some(owner), Some(viewer), Some(other)] {
+        assert!(shown(token).await.is_null(), "nobody else sees it");
+    }
+    let served: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM ad_breaks WHERE broadcast_id='ad-b'")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+    assert_eq!(served, 0, "a test break is never a real one");
+    e.sql(
+        "UPDATE ad_segments SET created_at=now()-interval '61 seconds' WHERE broadcast_id='ad-b'",
+    )
+    .await;
+    assert!(
+        shown(Some(staff.clone())).await.is_null(),
+        "it ends by itself"
+    );
     let settle = |cents: i64| {
         let (token, path) = (
             staff.clone(),

@@ -5,10 +5,6 @@ import type { Chip, Sizes } from "../lib/types";
 
 export type StreamCardData = { user: Chip; banner: Sizes; started_at: string; title: string; category: string | null; viewers: number; live: boolean };
 
-export function ShelfHeading({ id, title, description, href, link = "View all" }: { id: string; title: string; description?: string; href?: string; link?: string }) {
-  return <div className="shelf-heading"><h2 id={id}>{title}</h2><span className="heading-diamond" aria-hidden="true" />{description && <p>{description}</p>}<span className="heading-rule" />{href && <Link href={href}>{link}</Link>}</div>;
-}
-
 export function StreamCard({ stream }: { stream: StreamCardData }) {
   const href = `/${stream.user.username}${stream.live ? "/live" : ""}`;
   const banner = Object.values(stream.banner ?? {})[0];

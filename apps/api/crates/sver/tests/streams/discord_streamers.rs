@@ -304,8 +304,10 @@ pub async fn exercise(e: &Env) {
             .unwrap();
     }
     streamers::twitch_poll(&e.app).await.unwrap();
+    let c = taken();
+    none(&c, "DELETE /helix/eventsub");
     find(
-        &taken(),
+        &c,
         &[
             "POST /channels/40/messages",
             "streamy is LIVE!",
@@ -320,6 +322,14 @@ pub async fn exercise(e: &Env) {
         &taken(),
         &["PATCH /channels/40/messages/", "streamy was live on Twitch"],
     );
+    // Told about a channel nobody has linked anymore (its owner's data was deleted): Twitch is asked
+    // to stop.
+    let gone = json!({"subscription": {"id": "sub-gone", "type": "stream.offline"},
+        "event": {"broadcaster_user_id": "t-gone", "broadcaster_user_login": "gone"}});
+    streamers::twitch_event(&e.app, "notification", &gone)
+        .await
+        .unwrap();
+    find(&taken(), &["DELETE /helix/eventsub/subscriptions"]);
     // A revoked subscription is made again on the next pass.
     let revoked = json!({"subscription": {"id": "sub-stream.online", "type": "stream.online"}});
     streamers::twitch_event(&e.app, "revocation", &revoked)

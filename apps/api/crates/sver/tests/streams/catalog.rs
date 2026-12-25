@@ -151,6 +151,10 @@ pub async fn exercise(e: &Env) {
     // ---- Review: nothing is public until staff approve it ----
     let (_, list) = call(e, "GET", "/api/crowdsync", None, Value::Null).await;
     assert_eq!(list["items"], json!([]));
+    assert!(
+        list["starter"]["screens"][0]["controls"].is_array(),
+        "the page shows the starter board"
+    );
     assert_eq!(detail("crowd-game").await.0, StatusCode::NOT_FOUND);
     assert_eq!(
         call(

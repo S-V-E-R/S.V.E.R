@@ -1,18 +1,23 @@
 /** CrowdSync board and counter rules shared by src/crowd.tsx and its test (no React Native imports). */
 
-export type Control = { id: string; kind: "button" | "label" | "text" | "goal" | "joystick" | "rally"; label: string; cost: number; cooldown_seconds: number; per_stream_limit: number | null; audience: "everyone" | "followers" | "subscribers" | "moderators"; target: number | null; width: number; confirm?: boolean };
+export type Control = { id: string; kind: "button" | "label" | "text" | "goal" | "joystick" | "rally"; label: string; cost: number; cooldown_seconds: number; per_stream_limit: number | null; audience: "everyone" | "followers" | "subscribers" | "moderators"; target: number | null; width: number; confirm?: boolean; color?: string; icon?: string };
 export type BoardView = { board: { screens: { name: string; controls: Control[] }[] } | null; version: number; disabled: boolean; starting?: boolean; screen?: number | null; live: boolean; goals: Record<string, number>; used: Record<string, number>; last_press: Record<string, string>; balance: number | null; signed_in: boolean; state?: Record<string, { label?: string; disabled?: boolean }> };
 export type Counter = { id: string; kind: "shiny" | "deaths" | "tally" | "custom"; label: string; value: number; extra: number; odds: number | null };
 
+/** Milliseconds until this viewer can press a control again. */
+export function cooling(c: Control, view: Pick<BoardView, "last_press">, now: number): number {
+  const last = view.last_press[c.id];
+  return last && c.cooldown_seconds ? Math.max(0, Date.parse(last) + c.cooldown_seconds * 1000 - now) : 0;
+}
+
 /** Why a control can't be pressed right now, or null when it can (the website's rules, apps/web/components/Board.tsx). */
 export function blocker(c: Control, view: Pick<BoardView, "last_press" | "state" | "used" | "goals" | "balance">, now: number): string | null {
-  const last = view.last_press[c.id];
-  const ready = last ? Date.parse(last) + c.cooldown_seconds * 1000 : 0;
-  if (c.cooldown_seconds && ready > now) return `${Math.ceil((ready - now) / 1000)}s`;
+  const left = cooling(c, view, now);
+  if (left) return `${Math.ceil(left / 1000)}s`;
   if (view.state?.[c.id]?.disabled) return "Unavailable";
   if (c.per_stream_limit && (view.used[c.id] ?? 0) >= c.per_stream_limit) return "Limit reached";
   if (c.target && (view.goals[c.id] ?? 0) >= c.target) return "Complete";
-  if (c.cost && (view.balance ?? 0) < c.cost) return "Not enough";
+  if (view.balance !== null && view.balance < c.cost) return "Not enough";
   return null;
 }
 
