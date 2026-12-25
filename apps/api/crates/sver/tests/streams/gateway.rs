@@ -778,6 +778,7 @@ pub async fn exercise(e: &Env) {
         "nor another app"
     );
     drop(other_app);
+    e.sql("DELETE FROM dev_apps WHERE id='gw-other-app'").await;
     for wrong in [json!("yes"), Value::Null] {
         let reply = say(&mut desktop, json!({"type": "game_control", "on": wrong})).await;
         assert_eq!(reply["type"], "error");
