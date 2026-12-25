@@ -307,9 +307,6 @@ pub fn provider_handle(provider: &str, value: &str) -> Option<String> {
     };
     ok.then_some(v)
 }
-pub fn valid_mood(value: &str) -> bool {
-    mood(value).is_ok_and(|m| m == value)
-}
 
 /// Social link platforms and their allowed hosts.
 pub const PLATFORMS: &[(&str, &[&str])] = &[

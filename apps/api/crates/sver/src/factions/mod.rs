@@ -174,25 +174,6 @@ async fn choose(
     tx.commit().await?;
     Ok(Json(value))
 }
-/// Imports the preserved selection exactly once. The importer resolves legacy numeric IDs from
-/// the restored Faction table, never from a hard-coded guess or the live legacy database.
-pub async fn import_membership(
-    db: &mut PgConnection,
-    user: &str,
-    faction: &str,
-    chosen: DateTime<Utc>,
-) -> Res<bool> {
-    if !valid(faction) {
-        return Err(Fail::bad("Unknown legacy faction."));
-    }
-    let inserted=sqlx::query("INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING")
-        .bind(user).bind(faction).bind(chosen).execute(&mut *db).await?.rows_affected()>0;
-    if inserted {
-        sqlx::query("INSERT INTO faction_switches(user_id,to_faction,happened_at,reason) VALUES($1,$2,$3,'legacy_import')")
-            .bind(user).bind(faction).bind(chosen).execute(db).await?;
-    }
-    Ok(inserted)
-}
 pub async fn rewards(db: &mut PgConnection, user: &str) -> Res<Vec<Value>> {
     Ok(sqlx::query_scalar("SELECT jsonb_build_object('season',s.number,'faction',r.faction,'awarded_at',r.awarded_at,'valor_pending',r.valor_pending) FROM faction_rewards r JOIN faction_seasons s ON s.id=r.season_id WHERE r.user_id=$1 ORDER BY s.number DESC")
         .bind(user).fetch_all(db).await?)
