@@ -14,7 +14,7 @@ export function StreamCard({ s, viewerFaction, fresh = false, languages }: { s: 
   return <Link href={`/${s.username}/live`} className={ally ? "stream-card ally" : "stream-card"} data-broadcast={s.broadcast_id}>
     <span className="stream-thumb">
       <LiveThumbnail src={s.thumbnail} label={s.category ?? s.display_name} />
-      <span className="stream-tags"><span className="tag-live">Live</span>{s.mature && <span className="tag-label mature-tag">Mature</span>}{ally && <span className="tag-ally">Ally</span>}{s.label && <span className="tag-label">{s.label}</span>}{foreign && <span className="tag-label">{languageName(s.language!)}</span>}</span>
+      <span className="stream-tags"><span className="tag-live">Live</span>{s.mature && <span className="tag-label mature-tag">Mature</span>}{s.paid_promotion && <span className="tag-label">Paid promotion</span>}{ally && <span className="tag-ally">Ally</span>}{s.label && <span className="tag-label">{s.label}</span>}{foreign && <span className="tag-label">{languageName(s.language!)}</span>}</span>
       {fresh
         ? <span className="stream-started">Started {uptime(s.started_at)} ago</span>
         : <><span className="stream-uptime">{uptime(s.started_at)}</span><span className="stream-viewers">{s.viewers.toLocaleString()} watching</span></>}

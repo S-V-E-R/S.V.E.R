@@ -189,6 +189,26 @@ pub async fn exercise(e: &Env) {
     assert_eq!(tagged["mature"], true);
     e.sql("UPDATE stream_settings SET mature=false WHERE owner_id='dv-art'")
         .await;
+    // Paid promotion: the card reads the broadcast's label.
+    e.sql("UPDATE broadcasts SET paid_promotion=true WHERE owner_id='dv-art' AND state='LIVE'")
+        .await;
+    let (_, list) = get(e, "/api/discovery/live?genre=art", None).await;
+    let promoted: Vec<(&Value, &Value)> = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (&c["display_name"], &c["paid_promotion"]))
+        .collect();
+    assert!(
+        promoted.contains(&(&json!("DvArtist"), &json!(true))),
+        "{list}"
+    );
+    assert!(
+        promoted.contains(&(&json!("DvNewcomer"), &json!(false))),
+        "{list}"
+    );
+    e.sql("UPDATE broadcasts SET paid_promotion=false WHERE owner_id='dv-art'")
+        .await;
     // Stream language: cards carry it; filters narrow without reordering; "mine" uses the viewer's
     // chosen languages, else the browser's (fallback); home can show only those.
     e.sql("UPDATE stream_settings SET language=CASE owner_id WHEN 'dv-art' THEN 'en' WHEN 'dv-new' THEN 'pt' END WHERE owner_id IN ('dv-art','dv-new')").await;

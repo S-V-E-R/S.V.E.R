@@ -234,5 +234,26 @@ const position = (html, id) => html.indexOf(`id="${id}"`);
   await act(async () => clock.unmount());
   Date.now = realNow;
   global.setInterval = realInterval; global.clearInterval = realClear;
-  console.log("Discovery UI passed: shelves, stills, fallback/retry, visible-only refresh, spotlights, empty/outage states, stream-end countdown and cancel, MAGNet co-stream tabs and links, You just watched, moves-on time and background tabs.");
+  // Paid promotion (docs/CHANNEL_ADDITIONS.md): on the home stage and cards, on faction page cards, and
+  // in the names screen readers get. An unlabeled stream says nothing.
+  const sponsored = { ...second, username: "Oak", display_name: "Oak", broadcast_id: "b-Oak", paid_promotion: true };
+  home = { live: [sponsored, second], following: [], faction: null, fresh: [], spotlights: [], recent: [] }; html = renderToStaticMarkup(await Home());
+  assert.equal(html.match(/tag-label">Paid promotion/g)?.length, 2, "the stage and the card"); assert.match(html, /aria-label="Watch Oak, paid promotion"/);
+  home = { ...home, live: [first, second] }; assert.doesNotMatch(renderToStaticMarkup(await Home()), /paid promotion/i);
+  const { StreamShelf } = compile("apps/web/components/StreamShelf.tsx", { "./Avatar": deps["../Avatar"], "./FactionIdentity": { Crest: () => null } });
+  const shelf = paid_promotion => renderToStaticMarkup(React.createElement(StreamShelf, { streams: [{ user: { username: "Oak", display_name: "Oak", faction: "myria" }, banner: {}, started_at: view.as_of, title: "Cabinet", category: null, viewers: 1, live: true, paid_promotion }] }));
+  assert.match(shelf(true), /aria-label="Watch Oak, paid promotion".*Paid promotion</); assert.doesNotMatch(shelf(false), /paid promotion/i);
+  // An editor can undo a tick until it is saved; after that only the streamer can.
+  const { EditStreamInfo } = compile("apps/web/components/EditStreamInfo.tsx", {
+    "../lib/client-api": { useLoad: load => React.useEffect(() => { void load(); }, [load]), send: async method => ({ ok: true, data: method === "GET" ? { owner: false, settings: { title: "Cabinet", category_id: null, revision: 1, mature: false, paid_promotion: false, language: "en", tags: [] } } : { revision: 2 } }) },
+    "./GamePicker": { GamePicker: () => null }, "./TagsField": { TagsField: () => null },
+  });
+  document.body.innerHTML = '<div id="editor"></div>'; const editor = createRoot(document.getElementById("editor"));
+  await act(async () => editor.render(React.createElement(EditStreamInfo, { username: "Oak" })));
+  const promo = () => [...document.querySelectorAll("label")].find(l => l.textContent.includes("Paid promotion")).querySelector("input");
+  await act(async () => promo().click()); assert.deepEqual([promo().checked, promo().disabled], [true, false], "a tick can be undone");
+  await act(async () => document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.equal(promo().disabled, true, "saved, only the streamer can turn it off");
+  await act(async () => editor.unmount());
+  console.log("Discovery UI passed: Paid promotion labels and the editor's box, shelves, stills, fallback/retry, visible-only refresh, spotlights, empty/outage states, stream-end countdown and cancel, MAGNet co-stream tabs and links, You just watched, moves-on time and background tabs.");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => dom.window.close());

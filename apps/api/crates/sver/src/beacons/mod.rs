@@ -52,6 +52,8 @@ pub struct Beacon {
     pub category: Option<String>,
     pub genre: Option<String>,
     pub mature: bool,
+    /// From its broadcast (migration 0233, docs/CHANNEL_ADDITIONS.md "Paid promotion").
+    pub paid_promotion: bool,
     pub charity_name: Option<String>,
     pub charity_url: Option<String>,
     pub crop: Option<Value>,

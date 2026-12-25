@@ -19,7 +19,7 @@ import { ShareSheet } from "../../src/share";
 import { SubscribeButton } from "../../src/subscribe";
 import { bg, black, font, inkMuted, line, palette, space, themeFor } from "../../src/theme";
 import { isChannelHeader, isChannelRedirect, streamCards, type ChannelHeader, type Live, type Squad, type StreamCard as Card } from "../../src/types";
-import { Avatar, Button, IconButton, Notice, SectionHead, Skeleton, type } from "../../src/ui";
+import { Avatar, Button, IconButton, Notice, SectionHead, Skeleton, Tag, type } from "../../src/ui";
 import { playbackKey } from "../../src/urls";
 
 type Pane = "play" | "board" | "chat";
@@ -228,13 +228,15 @@ export default function WatchScreen() {
   const title = live?.live ? live.title : name;
   const meta = live?.live ? [name, live.category, watching(live.viewers), uptime(live.started_at)].filter(Boolean).join(" · ")
     : channel ? `${channel.follower_count.toLocaleString()} ${channel.follower_count === 1 ? "follower" : "followers"}` : "";
+  const promotion = live?.live && live.paid_promotion ? "Paid promotion" : "";
   const bar = live ? (
     <View style={[styles.streamer, { borderBottomColor: line(streamer.accent) }]}>
       <Avatar user={channel ?? { display_name: name }} size={40} live={isLive} />
-      <Pressable style={styles.fill} disabled={tight} onPress={() => setExpanded(x => !x)} accessibilityRole="button" accessibilityLabel={[title, meta].filter(Boolean).join(". ")}
+      <Pressable style={styles.fill} disabled={tight} onPress={() => setExpanded(x => !x)} accessibilityRole="button" accessibilityLabel={[title, meta, promotion].filter(Boolean).join(". ")}
         accessibilityHint={expanded ? "Shows less of the title" : "Shows the whole title"}>
         <Text style={type.strong} numberOfLines={tight ? 1 : expanded ? undefined : 2}>{title}</Text>
         {meta && !tight ? <Text style={styles.meta} numberOfLines={1}>{meta}</Text> : null}
+        {promotion && !tight ? <View style={styles.promotion}><Tag label={promotion} tone="plain" /></View> : null}
       </Pressable>
       {header && !header.viewer.is_owner ? (
         <View style={styles.barButtons}>
@@ -370,6 +372,7 @@ const styles = StyleSheet.create({
   sideHead: { flexDirection: "row", alignItems: "center", minHeight: 44, paddingLeft: space.m },
   barButtons: { flexDirection: "row", gap: space.s },
   streamer: { flexDirection: "row", alignItems: "center", gap: space.s, minHeight: 64, paddingVertical: space.s, paddingHorizontal: space.m, borderBottomWidth: 1 },
+  promotion: { flexDirection: "row", marginTop: 4 },
   meta: { fontFamily: font.labelSemi, fontSize: 12, letterSpacing: 1, textTransform: "uppercase", color: inkMuted, marginTop: 2 },
   tabs: { flexDirection: "row", borderBottomWidth: 1 },
   tab: { flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.s, borderBottomWidth: 2, borderBottomColor: "transparent" },

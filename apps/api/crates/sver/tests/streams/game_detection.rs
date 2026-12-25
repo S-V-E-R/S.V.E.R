@@ -110,9 +110,17 @@ pub async fn exercise(e: &Env) {
     // Choosing a category clears a pending guess and opens a fresh labeling window.
     e.sql("UPDATE broadcasts SET detect_guess='gd-fn',detect_streak=3 WHERE id='gd-b'")
         .await;
-    let mut db = e.app.db.acquire().await.unwrap();
-    detect::category_changed(&mut db, "gd-owner").await.unwrap();
-    drop(db);
+    let (_, mine) = call(e, "GET", "/api/me/stream", Some(&owner), Value::Null).await;
+    let revision = &mine["settings"]["revision"];
+    let (status, saved) = call(
+        e,
+        "PATCH",
+        "/api/me/stream",
+        Some(&owner),
+        json!({"title":"Something else","category_id":"coding","revision":revision}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
     assert_eq!(detection(e, &owner).await["suggestion"], Value::Null);
     let fresh: bool = sqlx::query_scalar("SELECT category_at>now()-interval '1 minute' FROM stream_settings WHERE owner_id='gd-owner'")
         .fetch_one(&e.app.db).await.unwrap();

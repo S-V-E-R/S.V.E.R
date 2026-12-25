@@ -137,6 +137,8 @@ struct Live {
     /// The streamer's tags (docs/CHANNEL_ADDITIONS.md "Stream tags").
     tags: Vec<String>,
     viewers: i64,
+    /// Labeled paid promotion at any point in this broadcast (docs/CHANNEL_ADDITIONS.md).
+    paid_promotion: bool,
 }
 
 /// One broadcast's delivery state for the switch.
@@ -261,7 +263,7 @@ pub async fn live(
     axum::extract::Query(query): axum::extract::Query<LiveQuery>,
 ) -> Res<Response> {
     let owner = profiles::channel_id(&app, &name).await?;
-    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,coalesce((b.health->>'b_frames_seen')::bool,false) AS b_frames,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,coalesce(s.tags,'{}') AS tags,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
+    let current: Option<Live> = sqlx::query_as("SELECT b.id,b.public_id,CASE WHEN b.state='STARTING' THEN 'RECONNECTING' ELSE b.state END AS state,b.delivery,coalesce((b.health->>'captions')::bool,false) AS captions,coalesce((b.health->>'b_frames_seen')::bool,false) AS b_frames,s.caption_size,s.caption_x,s.caption_y,b.started_at,coalesce(s.title,u.username||'''s stream') AS title,c.name AS category,coalesce(s.tags,'{}') AS tags,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) AS viewers,b.paid_promotion FROM broadcasts b JOIN users u ON u.id=b.owner_id LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id WHERE b.owner_id=$1 AND (b.state IN ('LIVE','RECONNECTING') OR (b.state='STARTING' AND b.confirmed_live_at IS NOT NULL))")
         .bind(&owner).fetch_optional(&app.db).await?;
     let Some(b) = current else {
         // An offline channel may host a live one; its page shows that stream.
@@ -356,6 +358,7 @@ pub async fn live(
         "category": b.category, "tags": b.tags, "started_at": b.started_at, "viewers": b.viewers,
         "is_owner": viewer.as_ref().is_some_and(|v| v.id == owner), "mature": mature,
         "mature_warn": mature && !skip_warning,
+        "paid_promotion": b.paid_promotion,
         "playback": {"webrtc": webrtc, "hls": hls, "preferred": preferred, "low": low},
         // Browsers drop caption data from WebRTC, so the player shows captions over HLS.
         "captions": b.captions && hls.is_some(),
@@ -621,7 +624,7 @@ pub async fn problem(
     Ok(Json(json!({"saved": true})))
 }
 
-type DirectoryRow = (String, DateTime<Utc>, String, Option<String>, i64);
+type DirectoryRow = (String, DateTime<Utc>, String, Option<String>, i64, bool);
 
 /// A circular queue advances one place every 30 seconds. Every faction stream gets a turn;
 /// viewer counts only label the result. Module 5 can replace this with its full MAGNet scheduler.
@@ -633,14 +636,14 @@ pub async fn faction_streams(
 ) -> Res<Vec<Value>> {
     let rows:Vec<DirectoryRow>=sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH live AS (SELECT b.*,row_number() OVER(ORDER BY b.started_at,b.id)-1 AS pos,count(*) OVER() AS total FROM broadcasts b WHERE b.state='LIVE' AND {}=$1)
-         SELECT b.owner_id,b.started_at,coalesce(s.title,'Live stream'),c.name,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')) FROM live b LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id ORDER BY (b.pos-$2%b.total+b.total)%b.total LIMIT 12",
+         SELECT b.owner_id,b.started_at,coalesce(s.title,'Live stream'),c.name,(SELECT count(*) FROM playback_leases l WHERE l.broadcast_id=b.id AND l.expires_at>now() AND l.level IN ('counted','trusted')),b.paid_promotion FROM live b LEFT JOIN stream_settings s ON s.owner_id=b.owner_id LEFT JOIN stream_categories c ON c.id=s.category_id ORDER BY (b.pos-$2%b.total+b.total)%b.total LIMIT 12",
         crate::factions::membership_sql("b.owner_id"))))
         .bind(faction).bind(at.timestamp().div_euclid(30)).fetch_all(&mut *db).await?;
     let users =
         profiles::public_channels(db, &rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>())
             .await?;
-    Ok(rows.into_iter().filter_map(|(id,started_at,title,category,viewers)| {
-        users.iter().find(|u|u.id==id).map(|u|json!({"user":profiles::chip(app,u),"banner":profiles::banner_json(app,u.banner_key.as_deref()),"started_at":started_at,"title":title,"category":category,"viewers":viewers,"live":true}))
+    Ok(rows.into_iter().filter_map(|(id,started_at,title,category,viewers,paid_promotion)| {
+        users.iter().find(|u|u.id==id).map(|u|json!({"user":profiles::chip(app,u),"banner":profiles::banner_json(app,u.banner_key.as_deref()),"started_at":started_at,"title":title,"category":category,"viewers":viewers,"live":true,"paid_promotion":paid_promotion}))
     }).take(6).collect())
 }
 pub fn routes() -> Router<App> {

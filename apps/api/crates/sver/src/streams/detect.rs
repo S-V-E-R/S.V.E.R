@@ -432,17 +432,6 @@ pub async fn add_example(
     Ok(())
 }
 
-/// A new category clears any pending suggestion and starts a fresh labeling window.
-pub async fn category_changed(db: &mut PgConnection, owner: &str) -> Result<()> {
-    sqlx::query("UPDATE stream_settings SET category_at=now() WHERE owner_id=$1")
-        .bind(owner)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query("UPDATE broadcasts SET detect_guess=NULL,detect_streak=0 WHERE owner_id=$1 AND state<>'ENDED' AND detect_guess IS NOT NULL")
-        .bind(owner).execute(&mut *db).await?;
-    Ok(())
-}
-
 /// Studio's view: whether detection can run, whether it's on, and the current suggestion.
 pub async fn studio(db: &mut PgConnection, owner: &str) -> Result<Value> {
     let on: bool = sqlx::query_scalar(

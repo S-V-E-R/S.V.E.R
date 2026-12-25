@@ -1381,6 +1381,21 @@ pub async fn admin_action(
             crate::videos::review::remove(&mut tx, &id, true, true).await?;
         }
         "remove_content" => removed = json!([remove_content(&mut tx, &kind, &id).await?]),
+        "label_paid_promotion" if copy_of_removed => {
+            return Err(Fail::bad(
+                "This may be a copy of removed media. Remove it or dismiss that report first.",
+            ));
+        }
+        "label_paid_promotion" => {
+            if crate::staff_streams::label_broadcast(&mut tx, &kind, &id)
+                .await?
+                .is_none()
+            {
+                return Err(Fail::bad(
+                    "Only a broadcast, or something recorded from one, can be labeled Paid promotion.",
+                ));
+            }
+        }
         "reset_field" => {
             if kind != "profile" {
                 return Err(Fail::bad("Reset field applies to channel reports."));

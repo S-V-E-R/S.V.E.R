@@ -470,7 +470,7 @@ pub async fn mine(State(app): State<App>, jar: CookieJar) -> Result<Json<Value>>
     settings(&mut tx, &user).await?;
     expire(&mut tx, &user.id).await?;
     let allowed = eligible(&mut tx, &user).await?;
-    let metadata: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',title,'category_id',category_id,'revision',revision,'mature',mature,'language',language,'tags',tags,'edited_by',(SELECT username FROM users WHERE id=edited_by),'mature_locked',EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND mature_locked AND state<>'ENDED')) FROM stream_settings WHERE owner_id=$1")
+    let metadata: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',title,'category_id',category_id,'revision',revision,'mature',mature,'language',language,'tags',tags,'edited_by',(SELECT username FROM users WHERE id=edited_by),'mature_locked',EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND mature_locked AND state<>'ENDED'),'paid_promotion',paid_promotion,'paid_promotion_live',EXISTS(SELECT 1 FROM broadcasts WHERE owner_id=$1 AND paid_promotion AND state<>'ENDED')) FROM stream_settings WHERE owner_id=$1")
         .bind(&user.id).fetch_one(&mut *tx).await?;
     let credential: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('created_at',created_at,'revoked',revoked_at IS NOT NULL) FROM stream_credentials WHERE owner_id=$1")
         .bind(&user.id).fetch_optional(&mut *tx).await?;
@@ -501,6 +501,9 @@ pub struct Metadata {
     mature: Option<bool>,
     #[serde(default)]
     language: Option<String>,
+    /// docs/CHANNEL_ADDITIONS.md "Paid promotion": editors may switch it on, only the owner off.
+    #[serde(default)]
+    paid_promotion: Option<bool>,
     /// Left out (an app, an older client), the saved tags stay.
     #[serde(default)]
     tags: Option<Vec<String>>,
@@ -566,7 +569,7 @@ fn stream_info_changed(app: &App, channel: &str) {
         .publish(channel, None, 0, json!({"type":"stream_info"}));
 }
 /// Saves the stream's details for the owner or, with `editor`, one of their channel editors (who
-/// can't turn the Mature label off). Same revision check either way; the edit records who made it.
+/// can't turn the Mature or Paid promotion label off). Same revision check either way; the edit records who made it.
 async fn apply(
     tx: &mut PgConnection,
     owner: &str,
@@ -579,16 +582,30 @@ async fn apply(
             "Use a stream title with 1–140 characters and no control characters.",
         ));
     }
-    // Turning the label off is what's restricted; sending it unchanged (off) is just a save.
-    let mature_on: bool = sqlx::query_scalar(
-        "SELECT coalesce((SELECT mature FROM stream_settings WHERE owner_id=$1),false)",
+    let saved: Option<(bool, bool, i64, Option<String>)> = sqlx::query_as(
+        "SELECT mature,paid_promotion,revision,category_id FROM stream_settings WHERE owner_id=$1",
     )
     .bind(owner)
-    .fetch_one(&mut *tx)
+    .fetch_optional(&mut *tx)
     .await?;
+    let (mature_on, promotion_on, revision, previous) =
+        saved.ok_or_else(|| conflict("This channel hasn't set up streaming yet."))?;
+    // An old form hears that it's old, not that it tried to turn off a label it never saw go on.
+    // The update below checks again, for a save that lands in between.
+    if revision != input.revision {
+        return Err(conflict(
+            "This changed in another tab. Reload to see the latest.",
+        ));
+    }
+    // Turning a label off is what's restricted; sending it unchanged (off) is just a save.
     if editor.is_some() && mature_on && input.mature == Some(false) {
         return Err(Error::bad(
             "Only the channel owner can turn the Mature label off.",
+        ));
+    }
+    if editor.is_some() && promotion_on && input.paid_promotion == Some(false) {
+        return Err(Error::bad(
+            "Only the channel owner can turn Paid promotion off.",
         ));
     }
     let category_id = catalog::select(&mut *tx, &input.category_id)
@@ -602,12 +619,6 @@ async fn apply(
     if !active {
         return Err(Error::bad("Choose an available stream category."));
     }
-    let previous: Option<Option<String>> =
-        sqlx::query_scalar("SELECT category_id FROM stream_settings WHERE owner_id=$1")
-            .bind(owner)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let previous = previous.ok_or_else(|| conflict("This channel hasn't set up streaming yet."))?;
     if input
         .language
         .as_deref()
@@ -623,14 +634,19 @@ async fn apply(
             "Staff labeled this broadcast mature; the label stays on until it ends.",
         ));
     }
-    let revision: Option<i64> = sqlx::query_scalar("UPDATE stream_settings SET title=$2,category_id=$3,mature=coalesce($5,mature),language=coalesce($6,language),tags=coalesce($8,tags),edited_by=$7,revision=revision+1,updated_at=clock_timestamp() WHERE owner_id=$1 AND revision=$4 RETURNING revision")
-        .bind(owner).bind(title).bind(&category_id).bind(input.revision).bind(input.mature).bind(&input.language).bind(editor).bind(&tags).fetch_optional(&mut *tx).await?;
+    // One update, and one below for broadcasts: a row updated twice makes Postgres recheck its
+    // owner, which going live and the media loop hold while they wait for these same rows.
+    // `category_at` starts a fresh labeling window for game detection (streams/detect.rs).
+    let revision: Option<i64> = sqlx::query_scalar("UPDATE stream_settings SET title=$2,category_id=$3,category_at=CASE WHEN category_id IS DISTINCT FROM $3 THEN now() ELSE category_at END,mature=coalesce($5,mature),language=coalesce($6,language),tags=coalesce($8,tags),edited_by=$7,paid_promotion=coalesce($9,paid_promotion),revision=revision+1,updated_at=clock_timestamp() WHERE owner_id=$1 AND revision=$4 RETURNING revision")
+        .bind(owner).bind(title).bind(&category_id).bind(input.revision).bind(input.mature).bind(&input.language).bind(editor).bind(&tags).bind(input.paid_promotion).fetch_optional(&mut *tx).await?;
     let revision = revision
         .ok_or_else(|| conflict("This changed in another tab. Reload to see the latest."))?;
-    // A broadcast labeled at any point stays labeled (its VOD and clips inherit it).
-    sqlx::query("UPDATE broadcasts b SET mature=true FROM stream_settings s WHERE b.owner_id=$1 AND s.owner_id=$1 AND s.mature AND b.state<>'ENDED'")
-        .bind(owner).execute(&mut *tx).await?;
-    if previous.as_deref() != Some(category_id.as_str()) {
+    let recategorized = previous.as_deref() != Some(category_id.as_str());
+    // A broadcast labeled at any point stays labeled (its VOD, clips and Beacons inherit it). A new
+    // category clears a pending game suggestion.
+    sqlx::query("UPDATE broadcasts b SET mature=b.mature OR s.mature,paid_promotion=b.paid_promotion OR s.paid_promotion,detect_guess=CASE WHEN $2 THEN NULL ELSE b.detect_guess END,detect_streak=CASE WHEN $2 THEN 0 ELSE b.detect_streak END FROM stream_settings s WHERE b.owner_id=$1 AND s.owner_id=$1 AND (s.mature AND NOT b.mature OR s.paid_promotion AND NOT b.paid_promotion OR $2 AND b.detect_guess IS NOT NULL) AND b.state<>'ENDED'")
+        .bind(owner).bind(recategorized).execute(&mut *tx).await?;
+    if recategorized {
         let label: String = sqlx::query_scalar("SELECT name FROM stream_categories WHERE id=$1")
             .bind(&category_id)
             .fetch_one(&mut *tx)
@@ -644,9 +660,9 @@ async fn apply(
         )
         .await
         .map_err(|_| Error::internal())?;
-        detect::category_changed(&mut *tx, owner).await?;
     }
-    let info: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',s.title,'category',k.name,'language',s.language,'tags',s.tags,'mature',s.mature) FROM stream_settings s LEFT JOIN stream_categories k ON k.id=s.category_id WHERE s.owner_id=$1")
+    // Paid promotion is what viewers see: a live broadcast keeps the label after the switch goes off.
+    let info: Value = sqlx::query_scalar("SELECT jsonb_build_object('title',s.title,'category',k.name,'language',s.language,'tags',s.tags,'mature',s.mature,'paid_promotion',s.paid_promotion OR EXISTS(SELECT 1 FROM broadcasts b WHERE b.owner_id=s.owner_id AND b.state<>'ENDED' AND b.paid_promotion)) FROM stream_settings s LEFT JOIN stream_categories k ON k.id=s.category_id WHERE s.owner_id=$1")
         .bind(owner).fetch_one(&mut *tx).await?;
     crate::events::emit(&mut *tx, owner, "update", info).await?;
     Ok(json!({"saved":true,"revision":revision,"category_id":category_id}))
@@ -690,13 +706,13 @@ async fn stream_info(
         "That isn't a channel you edit.",
         None,
     ))?;
-    let settings: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('title',title,'category_id',category_id,'revision',revision,'mature',mature,'language',language,'tags',tags) FROM stream_settings WHERE owner_id=$1")
+    let settings: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('title',title,'category_id',category_id,'revision',revision,'mature',mature,'language',language,'tags',tags,'paid_promotion',paid_promotion) FROM stream_settings WHERE owner_id=$1")
         .bind(&channel).fetch_optional(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(json!({"settings": settings, "owner": owner})))
 }
 /// PATCH /api/channels/{name}/stream: an editor (or the owner) changes title, category, language
-/// and tags or switches Mature on.
+/// and tags or switches Mature or Paid promotion on.
 async fn editor_save(
     State(app): State<App>,
     jar: CookieJar,
@@ -1156,7 +1172,7 @@ pub async fn hook(
             id
         } else {
             let bid = id();
-            sqlx::query("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,mature) VALUES($1,$2,$3,$4,'STARTING',$5,$6,$7,$8,$8,$9,coalesce((SELECT mature FROM stream_settings WHERE owner_id=$2),false))")
+            sqlx::query("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,mature,paid_promotion) VALUES($1,$2,$3,$4,'STARTING',$5,$6,$7,$8,$8,$9,coalesce((SELECT mature FROM stream_settings WHERE owner_id=$2),false),coalesce((SELECT paid_promotion FROM stream_settings WHERE owner_id=$2),false))")
                 .bind(&bid).bind(&owner).bind(&input.stream).bind(generation).bind(&input.server_id).bind(&input.service_id).bind(&input.client_id).bind(now).bind(now+Duration::seconds(15)).execute(&mut *tx).await?;
             bid
         };
@@ -1441,7 +1457,10 @@ pub async fn tick(app: &App) -> Result<()> {
                             "height":stream["video"]["height"].as_u64(),"input_kbps":kbps,
                             "codec_warning":video.is_some()&&!compatible,
                             "bitrate_warning":kbps.is_some_and(|n|n>8000.0),"bitrate_warning_provisional":true});
-                        sqlx::query("UPDATE broadcasts SET chat_seq=CASE WHEN $2 AND $3 AND confirmed_live_at IS NULL THEN nextval(pg_get_serial_sequence('chat_messages','seq')) ELSE chat_seq END,confirmed_live_at=CASE WHEN $2 AND $3 THEN coalesce(confirmed_live_at,clock_timestamp()) ELSE confirmed_live_at END,state=CASE WHEN $2 AND $3 THEN 'LIVE' ELSE state END,recv_bytes=$4,health=$5::jsonb||jsonb_strip_nulls(jsonb_build_object('keyframe_seconds',health->'keyframe_seconds','b_frames',health->'b_frames','b_frames_seen',health->'b_frames_seen','keyframe_warning',health->'keyframe_warning','probed_at',health->'probed_at','captions',health->'captions')),observed_at=CASE WHEN $3 THEN clock_timestamp() ELSE observed_at END WHERE id=$1 AND state IN ('STARTING','LIVE')")
+                        // The labels are read again here, before anyone can watch: an editor's or an
+                        // app's save that overlapped the start saw no broadcast to label, and the
+                        // start never waits for a save.
+                        sqlx::query("UPDATE broadcasts SET chat_seq=CASE WHEN $2 AND $3 AND confirmed_live_at IS NULL THEN nextval(pg_get_serial_sequence('chat_messages','seq')) ELSE chat_seq END,confirmed_live_at=CASE WHEN $2 AND $3 THEN coalesce(confirmed_live_at,clock_timestamp()) ELSE confirmed_live_at END,state=CASE WHEN $2 AND $3 THEN 'LIVE' ELSE state END,recv_bytes=$4,health=$5::jsonb||jsonb_strip_nulls(jsonb_build_object('keyframe_seconds',health->'keyframe_seconds','b_frames',health->'b_frames','b_frames_seen',health->'b_frames_seen','keyframe_warning',health->'keyframe_warning','probed_at',health->'probed_at','captions',health->'captions')),observed_at=CASE WHEN $3 THEN clock_timestamp() ELSE observed_at END,mature=mature OR EXISTS(SELECT 1 FROM stream_settings s WHERE s.owner_id=broadcasts.owner_id AND s.mature),paid_promotion=paid_promotion OR EXISTS(SELECT 1 FROM stream_settings s WHERE s.owner_id=broadcasts.owner_id AND s.paid_promotion) WHERE id=$1 AND state IN ('STARTING','LIVE')")
                             .bind(&b.id).bind(compatible).bind(fresh).bind(bytes).bind(health).execute(&mut *tx).await?;
                         // Going live: a charity chosen beforehand makes it a charity stream.
                         if compatible && fresh && b.state == "STARTING" {

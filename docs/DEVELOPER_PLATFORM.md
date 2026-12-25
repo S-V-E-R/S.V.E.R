@@ -26,7 +26,7 @@ Reusing Mixer's code: MIT repositories (`carina`, `shortcode-oauth`, `interactiv
   - `channel:read`
   - `chat:read`, `chat:write`
   - `channel:moderate`
-  - `channel:edit` (title and category)
+  - `channel:edit` (title, category, language, tags, and the Mature and Paid promotion labels)
   - `events:private`: the channel's private events such as subs and tributes, for overlays
   - `board:control`: the same powers as a CrowdSync game token
   - `stream:key`: for SVER Desktop only. It needs 2FA and a fresh check, and it's never granted to other apps.

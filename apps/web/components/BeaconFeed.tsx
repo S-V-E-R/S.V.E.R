@@ -237,6 +237,7 @@ function BeaconPlayer({ item, sound, onUnmute, ageAck, signedIn, credit = null }
       {item.playback && sound && <button type="button" className="beacon-paused" aria-pressed={paused} onClick={tap}>{paused ? "Paused" : "Pause"}</button>}
       <div className="beacon-caption">
         <h2>{b.title}</h2>
+        {b.paid_promotion && <p><span className="badge">Paid promotion</span></p>}
         <p>{c.username ? <Link href={`/${c.username}`}>@{c.username}</Link> : c.display_name}{b.category && <> · {b.category}</>}</p>
         {item.clipper?.username && <p className="muted">Clipped by <Link href={`/${item.clipper.username}`}>{item.clipper.display_name}</Link></p>}
         {item.charity && <p className="beacon-shine"><span className="eyebrow">Shine</span> {item.charity.name}{item.charity.url && <> · <DonateLink url={item.charity.url}>Donate</DonateLink></>}</p>}

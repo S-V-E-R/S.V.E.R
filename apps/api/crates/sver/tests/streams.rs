@@ -329,6 +329,28 @@ struct Env {
     cookie: String,
     proof: AtomicUsize,
 }
+/// Commits `tx` once another session waits on it, to test two changes that overlap. If nothing
+/// ever waits, it commits after 20 seconds and the caller's own check fails.
+async fn commit_once_waited_on(e: &Env, mut tx: sqlx::Transaction<'_, sqlx::Postgres>) {
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    for _ in 0..400 {
+        let waited_on: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(pid)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+        if waited_on {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tx.commit().await.unwrap();
+}
 impl Env {
     async fn request(
         &self,
@@ -1046,6 +1068,72 @@ async fn suspended_streamer_stops_renewals() {
 async fn banned_member_stops_renewals() {
     with_stripe(|e| async move { renewal_stops::member(&e).await }).await;
 }
+/// On a live, recorded stream too, a save never waits for the owner's account (a reconnect holds it
+/// while it waits for this broadcast), whatever the save changes together.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn saves_on_a_live_recording_never_wait() {
+    with_stripe(|e| async move { saves_on_a_live_recording(&e).await }).await;
+}
+async fn saves_on_a_live_recording(e: &Env) {
+    let editor = chat::person(e, "stream-editor", "StreamEditor", true).await;
+    e.sql("INSERT INTO stream_settings(owner_id,title) VALUES('stream-owner','Building')")
+        .await;
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('both','stream-owner','both',1,'LIVE','s','v','c',now(),now(),now())").await;
+    e.sql("INSERT INTO channel_editors(channel_id,user_id) VALUES('stream-owner','stream-editor')")
+        .await;
+    e.sql("INSERT INTO videos(id,owner_id,broadcast_id,kind,status,visibility,title,started_at,duration_ms) SELECT 'both-'||kind,'stream-owner',b.id,kind,'READY','PUBLIC','Both',now(),8000 FROM broadcasts b,(VALUES('VOD'),('HIGHLIGHT')) k(kind) WHERE b.owner_id='stream-owner' AND b.state='LIVE'").await;
+    e.sql("INSERT INTO beacons(id,owner_id,clip_id,broadcast_id,source,status,title,seed,request_key) SELECT 'both-beacon','stream-owner',id,broadcast_id,'CLIP','PUBLISHED','B',1,'both-beacon' FROM videos WHERE id='both-HIGHLIGHT'").await;
+    for (category, mature, paid) in [
+        ("coding", true, true),
+        ("art", false, true),
+        ("art", true, false),
+        ("art", true, true),
+    ] {
+        e.sql("UPDATE stream_settings SET category_id='coding',revision=1,mature=false,paid_promotion=false WHERE owner_id='stream-owner'").await;
+        e.sql("UPDATE broadcasts SET mature=false,paid_promotion=false,detect_guess='minecraft',detect_streak=1 WHERE owner_id='stream-owner' AND state='LIVE'").await;
+        e.sql(
+            "UPDATE videos SET mature=false,paid_promotion=false,revision=1 WHERE id LIKE 'both-%'",
+        )
+        .await;
+        e.sql("UPDATE beacons SET mature=false,paid_promotion=false WHERE id='both-beacon'")
+            .await;
+        let mut holding = e.app.db.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM users WHERE id='stream-owner' FOR UPDATE")
+            .execute(&mut *holding)
+            .await
+            .unwrap();
+        let mut body = json!({"title":"Building together","category_id":category,"revision":1});
+        for (label, on) in [("mature", mature), ("paid_promotion", paid)] {
+            if on {
+                body[label] = json!(true);
+            }
+        }
+        let (status, saved) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            chat::call(
+                e,
+                "PATCH",
+                "/api/channels/streamer/stream",
+                Some(&editor),
+                body,
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            panic!("a save waited for the owner's account: {category} {mature} {paid}")
+        });
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        holding.rollback().await.unwrap();
+        let right: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM videos WHERE id LIKE 'both-%' AND mature=$1 AND paid_promotion=$2 AND revision=1+$1::int)+(SELECT count(*) FROM beacons WHERE id='both-beacon' AND mature=$1 AND paid_promotion=$2)+(SELECT count(*) FROM broadcasts WHERE owner_id='stream-owner' AND state='LIVE' AND mature=$1 AND paid_promotion=$2 AND (detect_guess IS NULL)=($3<>'coding'))")
+            .bind(mature)
+            .bind(paid)
+            .bind(category)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+        assert_eq!(right, 4, "{category} {mature} {paid}");
+    }
+}
 async fn exercise(e: &Env) {
     health::exercise(e).await;
     playback::exercise(e).await;
@@ -1105,6 +1193,11 @@ async fn exercise(e: &Env) {
         .unwrap();
         assert!(written, "no {kind} event");
     }
+    Box::pin(lifecycle(e)).await;
+}
+/// Its own function, so the flows above don't carry its variables on the stack: together they
+/// overflow a debug build's 2 MB thread.
+async fn lifecycle(e: &Env) {
     let forged = Request::builder()
         .method("POST")
         .uri("/api/internal/srs/publish")
@@ -1267,8 +1360,8 @@ async fn exercise(e: &Env) {
         .0,
         StatusCode::CONFLICT
     );
-    // Channel editors: title, category, language and Mature on; never Mature off, never the key;
-    // every edit is attributed and removal is immediate.
+    // Channel editors: title, category, language, Mature and Paid promotion on; never either off,
+    // never the key; every edit is attributed and removal is immediate.
     let editor = chat::person(e, "stream-editor", "StreamEditor", true).await;
     let appointed = e
         .call(
@@ -1306,7 +1399,53 @@ async fn exercise(e: &Env) {
             .0,
         StatusCode::BAD_REQUEST
     );
+    let (status, saved) = edit(
+        json!({"title":"Sponsored","category_id":"coding","revision":2,"paid_promotion":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(e.mine().await["settings"]["paid_promotion"], true);
+    // A form opened before the label went on is told to reload, not that it turned the label off.
+    assert_eq!(
+        edit(
+            json!({"title":"Old form","category_id":"coding","revision":2,"paid_promotion":false})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        edit(json!({"title":"Off","category_id":"coding","revision":3,"paid_promotion":false}))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST,
+        "only the owner turns Paid promotion off"
+    );
     assert_eq!(e.mine().await["settings"]["edited_by"], "StreamEditor");
+    // A save never waits for the owner's account: whoever holds that (a stream starting, the media
+    // loop) may be waiting for what the save holds.
+    let mut holding = e.app.db.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM users WHERE id='stream-owner' FOR UPDATE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+    let (status, saved) = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        edit(json!({"title":"Sponsored","category_id":"art","revision":3})),
+    )
+    .await
+    .expect("a save waited for the owner's account");
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    holding.rollback().await.unwrap();
+    let fresh: bool = sqlx::query_scalar("SELECT category_at>now()-interval '1 minute' FROM stream_settings WHERE owner_id='stream-owner'")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert!(fresh, "a new category starts a fresh labeling window");
+    e.sql(
+        "UPDATE stream_settings SET category_id='coding',revision=3 WHERE owner_id='stream-owner'",
+    )
+    .await;
     let (status, _) = chat::call(
         e,
         "POST",
@@ -1319,17 +1458,19 @@ async fn exercise(e: &Env) {
     e.call("DELETE", "/api/me/editors/StreamEditor", Value::Null)
         .await;
     assert_eq!(
-        edit(json!({"title":"After removal","category_id":"coding","revision":2}))
+        edit(json!({"title":"After removal","category_id":"coding","revision":3}))
             .await
             .0,
         StatusCode::NOT_FOUND
     );
-    e.call(
+    let saved = e.call(
         "PATCH",
         "/api/me/stream",
-        json!({"title":"Building together","category_id":"coding","revision":2,"mature":false}),
+        json!({"title":"Building together","category_id":"coding","revision":3,"mature":false,"paid_promotion":false}),
     )
     .await;
+    assert_eq!(saved["saved"], true, "{saved}");
+    assert_eq!(e.mine().await["settings"]["paid_promotion"], false);
     assert_eq!(
         e.mine().await["settings"]["edited_by"],
         Value::Null,
@@ -1398,10 +1539,25 @@ async fn exercise(e: &Env) {
         e.hook(&key, "out-of-order", "publish").await,
         StatusCode::FORBIDDEN
     );
-    let (a, b) = tokio::join!(
-        e.hook(&key, "publisher-a", "publish"),
-        e.hook(&key, "publisher-b", "publish")
-    );
+    // Paid promotion is copied onto the broadcast when it starts.
+    e.sql("UPDATE stream_settings SET paid_promotion=true WHERE owner_id='stream-owner'")
+        .await;
+    // An editor's save that is still finishing never holds up the start (the two could otherwise
+    // wait for each other).
+    let mut saving = e.app.db.begin().await.unwrap();
+    sqlx::query("UPDATE stream_settings SET category_at=now() WHERE owner_id='stream-owner'")
+        .execute(&mut *saving)
+        .await
+        .unwrap();
+    let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(
+            e.hook(&key, "publisher-a", "publish"),
+            e.hook(&key, "publisher-b", "publish")
+        )
+    })
+    .await
+    .expect("a start waited for an unfinished save");
+    saving.rollback().await.unwrap();
     assert!(
         (a == StatusCode::OK && b == StatusCode::CONFLICT)
             || (b == StatusCode::OK && a == StatusCode::CONFLICT)
@@ -1428,7 +1584,34 @@ async fn exercise(e: &Env) {
         .await,
         StatusCode::CONFLICT
     );
-    let first = e.mine().await["broadcast"].clone();
+    let mine = e.mine().await;
+    assert_eq!(mine["settings"]["paid_promotion_live"], true, "{mine}");
+    // Switched on while live it labels this broadcast; switched off again, the broadcast keeps it.
+    e.sql("UPDATE stream_settings SET paid_promotion=false WHERE owner_id='stream-owner'")
+        .await;
+    e.sql("UPDATE broadcasts SET paid_promotion=false WHERE owner_id='stream-owner'")
+        .await;
+    for (revision, on) in [(1, true), (2, false)] {
+        e.call(
+            "PATCH",
+            "/api/me/stream",
+            json!({"title":"Building together","category_id":"coding","revision":revision,"paid_promotion":on}),
+        )
+        .await;
+        let settings = e.mine().await["settings"].clone();
+        assert_eq!(settings["paid_promotion"], on, "{settings}");
+        assert_eq!(settings["paid_promotion_live"], true, "{settings}");
+        let told: bool = sqlx::query_scalar("SELECT (data->'paid_promotion')::boolean FROM events WHERE topic='channel:streamer:update' ORDER BY id DESC LIMIT 1")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+        assert!(told, "apps hear what viewers see");
+    }
+    e.sql("UPDATE stream_settings SET revision=1 WHERE owner_id='stream-owner'")
+        .await;
+    e.sql("UPDATE broadcasts SET paid_promotion=false WHERE owner_id='stream-owner'")
+        .await;
+    let first = mine["broadcast"].clone();
     assert_eq!(first["state"], "STARTING");
     streams::tick(&e.app).await.unwrap();
     assert_eq!(
@@ -1441,10 +1624,29 @@ async fn exercise(e: &Env) {
     e.sql("INSERT INTO charity_links(url,status,charity_name) VALUES('https://food.example/give','approved','Food Bank') ON CONFLICT DO NOTHING").await;
     e.publishing(&key, client, 1000);
     streams::tick(&e.app).await.unwrap();
+    // A save that overlapped the start saw no broadcast to label; going live picks its labels up.
+    e.sql(
+        "UPDATE stream_settings SET mature=true,paid_promotion=true WHERE owner_id='stream-owner'",
+    )
+    .await;
     e.publishing(&key, client, 2000);
     streams::tick(&e.app).await.unwrap();
     let live = e.mine().await;
     assert_eq!(live["broadcast"]["state"], "LIVE");
+    let labels: (bool, bool) = sqlx::query_as(
+        "SELECT mature,paid_promotion FROM broadcasts WHERE owner_id='stream-owner' AND state='LIVE'",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(labels, (true, true));
+    for table in ["stream_settings", "broadcasts"] {
+        // A fixed list of table names; nothing else is interpolated.
+        e.sql(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET mature=false,paid_promotion=false WHERE owner_id='stream-owner'"
+        )))
+        .await;
+    }
     // Going live makes it a charity stream; viewing the channel never writes one.
     let charity = || async {
         sqlx::query_scalar::<_, i64>(

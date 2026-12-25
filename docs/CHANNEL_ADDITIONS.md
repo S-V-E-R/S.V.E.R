@@ -7,6 +7,7 @@ Approved by Joe on October 6, 2026, after a review of Glimesh's open-source code
 | Addition | What it is |
 | --- | --- |
 | [Mature label](#mature-label) | A stream label for content not suited to younger viewers, with a warning screen, and no access for under-18 accounts |
+| [Paid promotion](#paid-promotion) | A label for streams with paid sponsorship, product placement or an endorsement, kept by the recording, clips and Beacons |
 | [Stream language](#stream-language) | The language a stream is in, with a language filter in Browse |
 | [Pop-out chat](#pop-out-chat) | Chat on its own page, for a second window, an OBS dock or an on-stream overlay |
 | [Channel editors](#channel-editors) | People who can change a stream's title, category and labels without being moderators |
@@ -54,6 +55,32 @@ The Community Guidelines (`/guidelines`) already ban sexual content, graphic rea
 4. MAGNet rotation tests still pass, with the under-18 filter applied after ordering.
 5. The report reason and staff lock work and are audited.
 
+## Paid promotion
+
+Decided December 1, 2026 (organizations work, Phase 0). The flag and label are built; the Community Guidelines paragraph about paid promotion is on hold by Joe's decision, so `/guidelines` doesn't mention it yet.
+
+**Setting it**
+- Creator Studio → Stream details has a **Paid promotion** switch next to Mature: the stream includes paid sponsorship, product placement or an endorsement. Off by default. It is saved on the channel, so it stays on for the next streams until it's turned off.
+- Channel editors can switch it **on** (Edit stream info on the watch page); only the owner can turn it off (an editor's attempt gets 400).
+- Saving uses the existing stream details path, not a separate route: `PATCH /api/me/stream` for the owner (Studio, the Dock and apps with `channel:edit`) and `PATCH /api/channels/{name}/stream` for editors, both carrying `paid_promotion` with the usual revision check and edit attribution. The organizations spec listed `PUT /api/me/stream/paid-promotion`; it wasn't added, because the save path already holds the editor rule and revision check, and a second route would let a stale Studio form switch the label back (decided December 1, 2026).
+
+**Per broadcast**
+- A broadcast copies the switch when it starts, and is raised whenever the switch goes on while it is live. Once a broadcast is labeled it stays labeled until it ends, even if the owner switches the label off (Studio says so). Switching it off applies from the next broadcast (decided December 1, 2026: the live label reads the broadcast, not the channel setting).
+- The broadcast's VOD, highlights and clips are labeled too, including ones cut before the label went on, and so are Beacons made from those clips (migration 0233: `paid_promotion` on `stream_settings`, `broadcasts`, `videos` and `beacons`, kept in step by database triggers, as migration 0178 does for Mature). Unlike Mature, the label doesn't end playback links: nobody watching is interrupted, and shared links keep working (December 25, 2026). Uploaded clips and Beacons have no switch of their own (decided December 1, 2026).
+
+**What viewers see**
+- A **Paid promotion** tag on stream cards and the home stage (home, Browse, faction pages, MAGNet), in the player's info bar, under the title on VOD, highlight and clip pages, before the channel's name on an embedded video, and in a Beacon's caption. A co-stream shows it on every stream, side by side on phones too, and above the small streams in picture in picture. A narrow card shows two rows of tags at most, with Live, Mature and Paid promotion first, so later tags can drop off. Video and Beacon grid cards don't show it (decided December 1, 2026). The mobile app shows it on stream cards, under the title on Watch and in a Beacon's caption.
+- The label changes nothing else: no warning screen and no age limit.
+- S.V.E.R's own **Ad** label for ad breaks is separate.
+
+**Enforcement**
+- Staff can label any broadcast, live or ended, after a report shows undisclosed promotion: Admin → Live streams → **Label paid promotion** while it's on (`POST /api/admin/streams/{id}/paid-promotion`, reason required), or the report queue's **Label the broadcast paid promotion**, live or ended, on a reported stream, recording, highlight, clip or Beacon, which closes the reports on it. Both are audited as `label_paid_promotion`. An uploaded clip or Beacon has no broadcast to label. The broadcast's recording, clips and Beacons all get it. There is no lock column: the broadcast's label can't be lowered anyway.
+- There is no separate report reason; reporters use Other (decided December 1, 2026).
+
+**Done when:** the owner and editors can switch it on and only the owner off; a broadcast keeps the label once on; its VOD, clips and Beacons inherit it; cards, the player, video pages and Beacons show it; and the staff action is audited.
+
+**Built December 1, 2026, and brought up to date December 24, 2026 (migration 0233).** The Studio switch and the editor checkbox, the snapshot at broadcast start, the raise when switched on live, the triggers on `videos` and `beacons`, the VOD upsert re-checking the broadcast on every segment, `paid_promotion` on discovery cards, `/api/channels/{username}/live`, every video and Beacon JSON, Studio's `paid_promotion_live`, and the staff action. Tests: the editor block and broadcast start in `tests/streams.rs`, and `tests/streams/staff_streams.rs`, `discovery.rs` and `playback.rs`, and `scripts/check-discovery.cjs` for the cards and the editor box.
+
 ## Stream language
 
 - Studio → Stream details has a required **Language** field. It defaults to the browser's language, from a list of about 40 languages by ISO 639-1 code, plus "Other". It is saved on the channel.
@@ -98,7 +125,7 @@ The Community Guidelines (`/guidelines`) already ban sexual content, graphic rea
 ## Channel editors
 
 - An owner can appoint up to **5** editors, with step-up authentication, the same way as moderators. Editors must have a verified account in good standing.
-- Editors can change the title, category and language, and switch the Mature label **on**. Only the owner can turn it off.
+- Editors can change the title, category and language, and switch the Mature and Paid promotion labels **on**. Only the owner can turn them off.
 - Editors can't see the stream key, start or stop the stream, see money, appoint people or change channel settings. Someone can be both a moderator and an editor.
 - Editors edit from an **Edit stream info** button on the watch page, and the player menu lists "Channels you edit".
 - Edits use the same revision check (a stale edit gets 409) and record who made them; Studio shows "Edited by @name".

@@ -26,7 +26,10 @@ pub const SCOPES: [(&str, &str); 10] = [
     ("chat:read", "Read chat as you"),
     ("chat:write", "Send chat messages as you"),
     ("channel:moderate", "Moderate your channel's chat"),
-    ("channel:edit", "Change your stream's title and category"),
+    (
+        "channel:edit",
+        "Change your stream's title, category, language, tags and labels",
+    ),
     (
         "events:private",
         "Receive your channel's private events, such as subscriptions and tributes",

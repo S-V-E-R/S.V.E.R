@@ -597,6 +597,7 @@ One short intro video per channel, so visitors get a feel for the streamer befor
   - **Dismiss.**
   - **Remove content:** wall post, reply or fan art. It is hidden for everyone except staff. The author sees "Removed by S.V.E.R moderators."
   - **Reset field:** avatar or banner goes back to the default; display name goes back to the username; bio, status, mood, song, a link, a sponsor, a setup item or a block is cleared.
+  - **Label the broadcast paid promotion:** a live stream, recording, highlight, clip or Beacon (`docs/CHANNEL_ADDITIONS.md` "Paid promotion"). Nothing is hidden.
   - **Restrict channel**, as a strike penalty or an interim restriction of up to 24 hours (see Strikes):
     - the channel page and user card are hidden (404)
     - the user can't edit public profile fields, post, reply, react, submit fan art or file reports

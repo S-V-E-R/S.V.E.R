@@ -15,7 +15,7 @@ import { Button, EmptyState, IconButton, Tag, ink, type } from "../../src/ui";
 import { absolute } from "../../src/urls";
 
 type Item = {
-  beacon: { id: string; title: string; category: string | null; likes: number; mature: boolean };
+  beacon: { id: string; title: string; category: string | null; likes: number; mature: boolean; paid_promotion?: boolean };
   channel: { username: string | null; display_name: string; live?: boolean };
   liked: boolean;
   playback: { hd: string; sd: string } | null;
@@ -204,6 +204,7 @@ function BeaconCard({ item, height, active, cookie, sound, onSound, signedIn, on
         <View style={{ flex: 1, gap: 4 }} pointerEvents="none">
           <Text style={styles.captionTitle} numberOfLines={3}>{b.title}</Text>
           <Text style={styles.body}>{c.username ? `@${c.username}` : c.display_name}{b.category ? ` · ${b.category}` : ""}</Text>
+          {b.paid_promotion ? <View style={styles.promotion}><Tag label="Paid promotion" /></View> : null}
           {message ? <Text style={styles.body}>{message}</Text> : null}
         </View>
         <View style={styles.rail}>
@@ -280,6 +281,7 @@ const styles = StyleSheet.create({
   body: { ...type.small, color: ink },
   // The screen ends at the tab bar, so the caption's own padding is all it needs to clear it.
   caption: { position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", alignItems: "flex-end", gap: space.m, paddingHorizontal: space.l, paddingTop: space.m, paddingBottom: space.l, backgroundColor: scrim },
+  promotion: { flexDirection: "row" },
   captionTitle: { ...type.strong, lineHeight: 22 },
   rail: { alignItems: "center", gap: space.s },
   railItem: { alignItems: "center" },
