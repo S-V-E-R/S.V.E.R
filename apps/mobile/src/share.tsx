@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Linking, Modal, Platform, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { useIsFocused } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { shareQuery, shareUrl, xIntent } from "../../web/lib/share";
 import { useAuth } from "./auth";
@@ -12,10 +13,13 @@ import { smsUrl, webOrigin } from "./urls";
  * (apps/web/components/ShareButton.tsx): a signed-in sharer's ?ref= on every link, except that a
  * `canonical` page (a channel, docs/PROFILES.md P1) carries it only on X.
  */
-export function ShareSheet({ visible, heading, path, title, canonical = false, onClose }: { visible: boolean; heading: string; path: string; title: string; canonical?: boolean; onClose: () => void }) {
+export function ShareSheet({ visible, heading, path, title, canonical, onClose }: { visible: boolean; heading: string; path: string; title: string; canonical: boolean; onClose: () => void }) {
   const { account, colors } = useAuth();
   const insets = useSafeAreaInsets();
   const [error, setError] = useState("");
+  // Leaving the screen closes the sheet; Android would bring it back on return.
+  const focused = useIsFocused();
+  useEffect(() => { if (visible && !focused) onClose(); }, [visible, focused, onClose]);
   const close = () => { setError(""); onClose(); };
   const link = (primary: boolean) => shareUrl(webOrigin, path, shareQuery(account?.username, {}), primary, canonical);
   const text = `${title} ${link(true)}`;

@@ -186,7 +186,7 @@ function BeaconCard({ item, height, active, cookie, sound, onSound, signedIn, on
           </Rail>
         </View>
       </View>
-      <ShareSheet visible={sharing} heading="Share this Beacon" path={`/beacons/${b.id}`} title={b.title} onClose={() => setSharing(false)} />
+      <ShareSheet visible={sharing} heading="Share this Beacon" path={`/beacons/${b.id}`} title={b.title} canonical={false} onClose={() => setSharing(false)} />
     </View>
   );
 }
