@@ -1709,12 +1709,13 @@ pub async fn socket(
 
 /// Member-channel events a shared chat passes on, marked with their channel (`source`): live polls,
 /// counters, rally, surge and board updates. Raids aren't: co-stream players don't follow them.
-const SHARED_EVENTS: [&str; 9] = [
+const SHARED_EVENTS: [&str; 10] = [
     "board",
     "board_input",
     "board_effect",
     "board_state",
     "board_result",
+    "game_control",
     "poll",
     "counters",
     "rally",

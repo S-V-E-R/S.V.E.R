@@ -1,7 +1,7 @@
 /** CrowdSync board and counter rules shared by src/crowd.tsx and its test (no React Native imports). */
 
 export type Control = { id: string; kind: "button" | "label" | "text" | "goal" | "joystick" | "rally"; label: string; cost: number; cooldown_seconds: number; per_stream_limit: number | null; audience: "everyone" | "followers" | "subscribers" | "moderators"; target: number | null; width: number; confirm?: boolean; color?: string; icon?: string };
-export type BoardView = { board: { screens: { name: string; controls: Control[] }[] } | null; version: number; disabled: boolean; starting?: boolean; screen?: number | null; live: boolean; goals: Record<string, number>; used: Record<string, number>; last_press: Record<string, string>; balance: number | null; signed_in: boolean; state?: Record<string, { label?: string; disabled?: boolean }> };
+export type BoardView = { board: { screens: { name: string; controls: Control[] }[] } | null; version: number; disabled: boolean; starting?: boolean; game_control?: boolean; screen?: number | null; live: boolean; goals: Record<string, number>; used: Record<string, number>; last_press: Record<string, string>; balance: number | null; signed_in: boolean; state?: Record<string, { label?: string; disabled?: boolean }> };
 export type Counter = { id: string; kind: "shiny" | "deaths" | "tally" | "custom"; label: string; value: number; extra: number; odds: number | null };
 
 /** Milliseconds until this viewer can press a control again. */
@@ -20,6 +20,9 @@ export function blocker(c: Control, view: Pick<BoardView, "last_press" | "state"
   if (view.balance !== null && view.balance < c.cost) return "Not enough";
   return null;
 }
+
+/** Presses can reach the streamer's game: S.V.E.R Desktop has game control on, and the board works right now. */
+export const gameControl = (view: Pick<BoardView, "game_control" | "live" | "disabled" | "starting">) => !!view.game_control && view.live && !view.disabled && !view.starting;
 
 /** How a counter reads: "12", "4–2", or a shiny hunt's encounters, phase and chance so far (apps/web/components/Crowd.tsx). */
 export function counterText(c: Counter) {

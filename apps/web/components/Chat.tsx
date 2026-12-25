@@ -28,8 +28,8 @@ const PLATFORM_NAMES: Record<string, string> = { twitch: "Twitch", youtube: "You
 type Snapshot = { starts_after?: number; now?: string; messages: Message[]; pinned: Message | null; emotes: ChannelEmote[]; followers_only_until?: string | null; subs_only?: boolean; allow_signatures?: boolean; gifs?: GifAccess; credit?: string | null };
 /** Another channel's signature emote, written username/Code (docs/CHANNEL_ADDITIONS.md "Signature emote"). */
 export const SIGNATURE = /(?<!\S)[A-Za-z0-9_]{3,25}\/[A-Za-z0-9]{3,20}(?!\S)/g;
-const BOARD_EVENTS = new Set(["board_effect", "board_input", "board", "poll", "counters", "rally", "surge", "board_state", "board_result"]);
-type BoardEvent = { type: "board_effect" | "board_input" | "board" | "poll" | "counters" | "rally" | "surge" | "board_state" | "board_result"; source?: string };
+const BOARD_EVENTS = new Set(["board_effect", "board_input", "board", "poll", "counters", "rally", "surge", "board_state", "board_result", "game_control"]);
+type BoardEvent = { type: "board_effect" | "board_input" | "board" | "poll" | "counters" | "rally" | "surge" | "board_state" | "board_result" | "game_control"; source?: string };
 // `outside`: the channel's 7TV/BTTV/FFZ set changed too. `source`: a co-stream member's own event, named by its channel.
 type Event = ({ type: "snapshot" } & Snapshot) | { type: "emotes"; emotes?: ChannelEmote[]; outside?: boolean; allow_signatures?: boolean } | { type: "pin"; pinned: Message | null } | { type: "message"; message: Message } | { type: "ack"; id: string; message: Message } | { type: "error"; id?: string; message: string; retry?: number } | { type: "delete"; id: string } | { type: "raid"; raid: unknown; source?: string } | { type: "raid_cancelled"; id: string; source?: string } | { type: "system"; text: string } | { type: "stream_info" } | { type: "protect"; until: string | null } | { type: "subs_only"; on: boolean } | { type: "room"; squad: string | null } | BoardEvent;
 
