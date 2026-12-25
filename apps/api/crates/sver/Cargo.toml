@@ -17,10 +17,6 @@ path = "src/main.rs"
 name = "sver-admin"
 path = "src/admin_cli.rs"
 
-[[bin]]
-name = "sver-import-check"
-path = "src/import_check.rs"
-
 [dependencies]
 axum = { version = "0.8", features = ["multipart", "ws"] }
 axum-extra = { version = "0.12", features = ["cookie"] }

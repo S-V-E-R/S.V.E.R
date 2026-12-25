@@ -25,7 +25,7 @@ migrations    SQLx migrations, applied by the API on startup
 infra         Dockerfiles, Nginx, backup units, media server (SRS) config, the Plays bridge and watchdog, example tuning files
 config        Example tuning files (production tuning stays private; more under infra)
 integrations  Game SDKs (JavaScript, Unity, Unreal), OBS bridge, Stream Deck plugin, automation bridge
-scripts       Dev and publish scripts, component/navigation/media/Plays checks, /credits generator, legacy exports
+scripts       Dev and publish scripts, component/navigation/media/Plays checks, /credits generator
 docs          Module specifications and decision notes
 ```
 
@@ -165,7 +165,7 @@ OAuth callbacks default to `APP_ORIGIN/api/auth/oauth/{google,twitch,discord,kic
 
 Production requires `APP_ENV=production`, an HTTPS `APP_ORIGIN`, real Turnstile keys, `RESEND_API_KEY`, a verified `MAIL_FROM`, a durable encryption key and a dedicated clean database. Serve Next and `/api` on the same origin and bind the API privately. Production also requires `TRUSTED_PROXY_IP`, the proxy's address (`127.0.0.1` for a same-host nginx). The proxy must overwrite `X-Real-IP` with the real client IP (behind Cloudflare: `real_ip_header CF-Connecting-IP` with `set_real_ip_from` for Cloudflare's ranges) and block direct public access to the API; otherwise every per-IP limit becomes one shared bucket. The API also refuses to start in production without `FACTIONS_TUNING_FILE`, a private JSON file outside the repo that must set the season start (`starts_at`; see [docs/FACTIONS.md](docs/FACTIONS.md)). With recording storage enabled it also needs `VOD_TUNING_FILE`, and with `VOD_STORAGE=s3` it needs `BEACON_TUNING_FILE`. Recordings must go to a private bucket separate from the public profile-media bucket. Images are built from `infra/api.Dockerfile` and `infra/web.Dockerfile` (see `compose.stage.yaml`). `login.env.example` lists the main settings the API reads: streaming and CDN, recording and profile media storage, payments, the Discord bot, GIFs, outside emotes and private tuning files.
 
-Passwords, stream keys and 2FA setup/recovery values never belong in logs. Back up the database and the encryption key separately. `sver-import-check` defaults to a disposable local rehearsal; its `--check-live` and `--apply-live` modes are restricted to the dedicated live database. Point the external uptime monitor at `GET /api/ready` (200 when the database answers, 503 otherwise); `GET /api/health` is liveness only and never touches the database.
+Passwords, stream keys and 2FA setup/recovery values never belong in logs. Back up the database and the encryption key separately. Point the external uptime monitor at `GET /api/ready` (200 when the database answers, 503 otherwise); `GET /api/health` is liveness only and never touches the database.
 
 Take It Down deployment also needs `MEDIA_CLOUDFLARE_ZONE_ID` and `MEDIA_CLOUDFLARE_PURGE_TOKEN` with Cache Purge permission for the zone serving media. Verify a synthetic URL purge before activation; storage deletion alone does not remove cached copies. Configure `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`. These keys run all browser push: member notification alerts and the required staff removal alerts. Then enroll each staff browser from `/admin/take-it-down`. Mail and push use durable Postgres jobs. See [the removal spec and acceptance limits](docs/TAKE_IT_DOWN.md).
 
