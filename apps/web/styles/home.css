@@ -11,8 +11,8 @@
 .section-note { font-size: 13px; color: var(--ink-dim); }
 .section-head .rule { flex: 1 1 40px; height: 1px; background: var(--line); }
 
-/* Tags shared by cards and the carousel */
-.stream-tags { position: absolute; left: 8px; right: 8px; top: 8px; display: flex; flex-wrap: wrap; gap: 4px; }
+/* Tags shared by cards and the carousel. Two rows at most, so they never cover the uptime; Live, Mature and Paid promotion come first. */
+.stream-tags { position: absolute; left: 8px; right: 8px; top: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; max-height: 50px; overflow: hidden; }
 .tag-live, .tag-ally { font-family: var(--font-label); font-weight: 700; font-size: 12px; letter-spacing: .14em; text-transform: uppercase; padding: 0 8px; line-height: 1.6; }
 .tag-live { background: var(--live); color: #fff; }
 .tag-ally { background: var(--accent); color: var(--on-accent); }

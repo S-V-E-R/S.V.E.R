@@ -264,7 +264,7 @@ function Editors() {
     const r = await send<{ editors: Editor[] }>(method, method === "POST" ? "/api/me/editors" : `/api/me/editors/${encodeURIComponent(username)}`, method === "POST" ? { username } : undefined);
     if (r.ok) { setList(r.data.editors); setName(""); } else setNote(r.error);
   }
-  return <Section title="Editors" intro="Editors can change your title, category, language and tags from the watch page and switch the Mature label on. They can't see your stream key, start or stop the stream, see money or change settings. Appointing needs a recent sign-in.">
+  return <Section title="Editors" intro="Editors can change your title, category, language and tags from the watch page and switch the Mature and Paid promotion labels on. They can't see your stream key, start or stop the stream, see money or change settings. Appointing needs a recent sign-in.">
     {!list ? <p className="loading">{note || "Loading…"}</p> : <ul className="list">{list.length === 0 ? <li className="muted">No editors yet.</li> : list.map(ed => <li key={ed.username} className="row between"><span>{ed.display_name} <span className="muted">@{ed.username}</span></span><button type="button" className="small quiet" onClick={() => void change("DELETE", ed.username)}>Remove</button></li>)}</ul>}
     {list && list.length < 5 && <form className="row" onSubmit={e => { e.preventDefault(); void change("POST", name.trim()); }}>
       <label className="field"><span>Username</span><input value={name} maxLength={30} onChange={e => setName(e.target.value)} /></label>
