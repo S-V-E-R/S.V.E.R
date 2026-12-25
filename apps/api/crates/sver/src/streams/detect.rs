@@ -461,16 +461,17 @@ async fn switch(
     let (mut tx, user, session) = auth::session(&app, &jar, false).await?;
     auth::authorize_streaming(&user, &session)?;
     settings(&mut tx, &user).await?;
-    sqlx::query("UPDATE stream_settings SET game_detection=$2,detect_area=CASE WHEN $2 THEN detect_area END,updated_at=now() WHERE owner_id=$1")
-        .bind(&user.id).bind(input.on).execute(&mut *tx).await?;
     if !input.on {
         sqlx::query("DELETE FROM game_examples WHERE owner_id=$1")
             .bind(&user.id)
             .execute(&mut *tx)
             .await?;
+        // Before the settings, the order `streams::apply` takes them in.
         sqlx::query("UPDATE broadcasts SET detect_guess=NULL,detect_streak=0,detect_dismissed='{}' WHERE owner_id=$1 AND state<>'ENDED'")
             .bind(&user.id).execute(&mut *tx).await?;
     }
+    sqlx::query("UPDATE stream_settings SET game_detection=$2,detect_area=CASE WHEN $2 THEN detect_area END,updated_at=now() WHERE owner_id=$1")
+        .bind(&user.id).bind(input.on).execute(&mut *tx).await?;
     let body = studio(&mut tx, &user.id).await?;
     tx.commit().await?;
     Ok(Json(body))

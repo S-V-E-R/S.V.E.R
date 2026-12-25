@@ -1068,6 +1068,118 @@ async fn suspended_streamer_stops_renewals() {
 async fn banned_member_stops_renewals() {
     with_stripe(|e| async move { renewal_stops::member(&e).await }).await;
 }
+/// The stream's owner is live, with an editor, whose token this returns.
+async fn live_with_an_editor(e: &Env) -> String {
+    let editor = chat::person(e, "stream-editor", "StreamEditor", true).await;
+    e.sql("INSERT INTO stream_settings(owner_id,title) VALUES('stream-owner','Building')")
+        .await;
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('both','stream-owner','both',1,'LIVE','s','v','c',now(),now(),now())").await;
+    e.sql("INSERT INTO channel_editors(channel_id,user_id) VALUES('stream-owner','stream-editor')")
+        .await;
+    editor
+}
+/// A stream ending and a change to its details take the same locks in the same order, so neither can
+/// stop the other: the stream, then its settings, then its category history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changes_as_a_stream_ends_wait_their_turn() {
+    with_stripe(|e| async move { changes_as_a_stream_ends(&e).await }).await;
+}
+async fn changes_as_a_stream_ends(e: &Env) {
+    let editor = live_with_an_editor(e).await;
+    e.sql("UPDATE stream_settings SET category_id='coding',revision=1,game_detection=true WHERE owner_id='stream-owner'").await;
+    // What each does second, once the other is waiting: a save changes the settings, an end the history.
+    let details = json!({"title":"Building","category_id":"art","revision":1});
+    for (token, method, path, body, second) in [
+        (
+            &e.cookie,
+            "PUT",
+            "/api/me/stream/detection",
+            json!({"on":false}),
+            "UPDATE stream_settings SET updated_at=now() WHERE owner_id='stream-owner'",
+        ),
+        (
+            &editor,
+            "PATCH",
+            "/api/channels/streamer/stream",
+            details,
+            "UPDATE broadcasts SET state='ENDED',ended_at=clock_timestamp(),end_reason='stopped' WHERE id='both'",
+        ),
+    ] {
+        e.sql("UPDATE broadcasts SET detect_guess='minecraft' WHERE id='both'")
+            .await;
+        let mut first = e.app.db.begin().await.unwrap();
+        let pid: i32 = sqlx::query_scalar(
+            "SELECT pg_backend_pid() FROM broadcasts WHERE id='both' FOR NO KEY UPDATE",
+        )
+        .fetch_one(&mut *first)
+        .await
+        .unwrap();
+        let change = chat::call(e, method, path, Some(token), body);
+        let then = async {
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid)))")
+                .bind(pid)
+                .fetch_one(&e.app.db)
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            sqlx::query(second).execute(&mut *first).await.unwrap();
+            first.commit().await.unwrap();
+        };
+        let ((status, saved), ()) =
+            tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                tokio::join!(change, then)
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!("{method} {path} answered without waiting for the stream, or never answered")
+            });
+        assert_eq!(status, StatusCode::OK, "{method} {path}: {saved}");
+    }
+    let left: (String, i64) = sqlx::query_as("SELECT (SELECT category_id FROM stream_settings WHERE owner_id='stream-owner'),(SELECT count(*) FROM broadcast_categories WHERE broadcast_id='both' AND ended_at IS NULL)")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        left,
+        ("art".into(), 0),
+        "saved, and the ended stream's history stays closed"
+    );
+}
+/// A save that leaves the stream itself alone (a new title, labels sent as they are) never waits for
+/// it: the go-live alerts hold the stream while they wait for accounts, and a save holds its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn title_saves_never_wait_for_the_stream() {
+    with_stripe(|e| async move { title_saves(&e).await }).await;
+}
+async fn title_saves(e: &Env) {
+    let editor = live_with_an_editor(e).await;
+    e.sql("UPDATE stream_settings SET category_id='coding',mature=true,paid_promotion=true,revision=1 WHERE owner_id='stream-owner'").await;
+    e.sql("UPDATE broadcasts SET mature=true,paid_promotion=true WHERE id='both'")
+        .await;
+    let mut alerts = e.app.db.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM broadcasts WHERE id='both' FOR UPDATE")
+        .execute(&mut *alerts)
+        .await
+        .unwrap();
+    for (revision, token) in [(1, &e.cookie), (2, &editor)] {
+        let (status, saved) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            chat::call(
+                e,
+                "PATCH",
+                "/api/channels/streamer/stream",
+                Some(token),
+                json!({"title":"A new title","category_id":"coding","mature":true,"paid_promotion":true,"revision":revision}),
+            ),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("title save {revision} waited for the stream"));
+        assert_eq!(status, StatusCode::OK, "{saved}");
+    }
+    alerts.rollback().await.unwrap();
+}
 /// On a live, recorded stream too, a save never waits for the owner's account (a reconnect holds it
 /// while it waits for this broadcast), whatever the save changes together.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1075,12 +1187,7 @@ async fn saves_on_a_live_recording_never_wait() {
     with_stripe(|e| async move { saves_on_a_live_recording(&e).await }).await;
 }
 async fn saves_on_a_live_recording(e: &Env) {
-    let editor = chat::person(e, "stream-editor", "StreamEditor", true).await;
-    e.sql("INSERT INTO stream_settings(owner_id,title) VALUES('stream-owner','Building')")
-        .await;
-    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('both','stream-owner','both',1,'LIVE','s','v','c',now(),now(),now())").await;
-    e.sql("INSERT INTO channel_editors(channel_id,user_id) VALUES('stream-owner','stream-editor')")
-        .await;
+    let editor = live_with_an_editor(e).await;
     e.sql("INSERT INTO videos(id,owner_id,broadcast_id,kind,status,visibility,title,started_at,duration_ms) SELECT 'both-'||kind,'stream-owner',b.id,kind,'READY','PUBLIC','Both',now(),8000 FROM broadcasts b,(VALUES('VOD'),('HIGHLIGHT')) k(kind) WHERE b.owner_id='stream-owner' AND b.state='LIVE'").await;
     e.sql("INSERT INTO beacons(id,owner_id,clip_id,broadcast_id,source,status,title,seed,request_key) SELECT 'both-beacon','stream-owner',id,broadcast_id,'CLIP','PUBLISHED','B',1,'both-beacon' FROM videos WHERE id='both-HIGHLIGHT'").await;
     for (category, mature, paid) in [
