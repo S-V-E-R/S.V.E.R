@@ -62,7 +62,8 @@ function Shell({ fontsFailed }: { fontsFailed: boolean }) {
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: bg } }}>
         {/* Watch rises over the tabs on a black stage; on iOS a downward swipe puts it away. */}
         <Stack.Screen name="watch/[username]" options={{ animation: "slide_from_bottom", gestureEnabled: true, gestureDirection: "vertical", contentStyle: { backgroundColor: black } }} />
-        <Stack.Screen name="sign-in" options={{ presentation: "modal" }} />
+        {/* One at a time: a double tap on any Log in would open it twice. */}
+        <Stack.Screen name="sign-in" dangerouslySingular options={{ presentation: "modal" }} />
       </Stack>
     </>
   );
