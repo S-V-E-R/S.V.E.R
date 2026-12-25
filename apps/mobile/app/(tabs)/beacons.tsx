@@ -1,20 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Alert, AppState, FlatList, Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { router, useIsFocused } from "expo-router";
+import { router, useIsFocused, useLocalSearchParams, useNavigation } from "expo-router";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { send } from "../../src/api";
 import { useAuth } from "../../src/auth";
+import { linkProblem, type LinkProblem } from "../../src/beacon-link";
 import { cookieHeader } from "../../src/cookies";
 import { SafetySheet, type SafetyTarget } from "../../src/safety";
 import { browserId, loadJar } from "../../src/session";
 import { ShareSheet } from "../../src/share";
 import { CheckIcon, FlagIcon, FollowingIcon, HeartIcon, ShareIcon } from "../../src/icons";
 import { black, font, scrim, space } from "../../src/theme";
-import { EmptyState, IconButton, Tag, ink, type } from "../../src/ui";
+import { Button, EmptyState, IconButton, Tag, ink, type } from "../../src/ui";
 import { absolute } from "../../src/urls";
 
 type Item = {
-  beacon: { id: string; title: string; category: string | null; likes: number };
+  beacon: { id: string; title: string; category: string | null; likes: number; mature: boolean };
   channel: { username: string | null; display_name: string; live?: boolean };
   liked: boolean;
   playback: { hd: string; sd: string } | null;
@@ -30,6 +31,7 @@ const SEED = Math.random().toString(36).slice(2, 12);
  * The Beacons feed: one vertical video per screen, swipe to move. Videos start muted; a tap turns
  * sound on for the rest of the session. Only the Beacon on screen has a player.
  * Leaving the tab (or opening Watch over it) drops the player, so only one video plays at a time.
+ * A link to one Beacon plays it first; the feed continues after it.
  * ponytail: 18+ Beacons are left out (age_ack=false) until the app has the 18+ confirmation; comments
  * and mute stay on the website for now.
  */
@@ -47,6 +49,12 @@ export default function BeaconsScreen() {
   const [cookie, setCookie] = useState<string | null>(null);
   const [reporting, setReporting] = useState<SafetyTarget | null>(null);
   const fetching = useRef(false);
+  // The linked Beacon's id (src/app-links.ts). It takes the feed's place until that Beacon loads or the
+  // person moves on; clearing it lets the same link open again. A repeated `id` arrives as an array.
+  const linked = useLocalSearchParams<{ id?: string | string[] }>().id?.toString();
+  const navigation = useNavigation<{ setParams: (params: { id?: string }) => void }>();
+  const [problem, setProblem] = useState<(LinkProblem & { id: string }) | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   // Signed-in playback tickets belong to the account, so the video request carries the session cookie.
   useEffect(() => { void loadJar().then(jar => setCookie(cookieHeader(jar))); }, [account]);
@@ -71,14 +79,44 @@ export default function BeaconsScreen() {
   useEffect(() => { latestLoad.current = loadMore; });
   useEffect(() => { void latestLoad.current(); }, []);
 
+  const showFeed = useCallback(() => {
+    setProblem(null);
+    setIndex(0);
+    navigation.setParams({ id: undefined });
+  }, [navigation]);
+  const signedIn = !!account;
+  useEffect(() => {
+    if (!linked) return;
+    let stale = false;
+    void send<Item>("GET", `/api/beacons/${encodeURIComponent(linked)}?age_ack=false`).then(result => {
+      if (stale) return;
+      const found = linkProblem(linked, result, signedIn);
+      if (found) { setProblem({ ...found, id: linked }); return; }
+      if (result.ok) setItems(current => [result.data, ...current.filter(i => i.beacon.id !== linked)]);
+      showFeed();
+    });
+    return () => { stale = true; };
+  }, [linked, attempt, signedIn, showFeed]);
+
   const onViewable = useCallback(({ viewableItems }: { viewableItems: { index?: number | null }[] }) => {
     const first = viewableItems[0];
     if (first?.index != null) setIndex(first.index);
   }, []);
 
+  const failed = <EmptyState title="Beacons didn't load" body={error} action={{ label: "Try again", onPress: () => { void loadMore(); } }} />;
+
   return (
     <View style={styles.screen} onLayout={e => setHeight(e.nativeEvent.layout.height)}>
-      {height > 0 ? (
+      {linked ? (
+        <View style={styles.empty}>
+          {problem?.id === linked ? (
+            <EmptyState title={problem.title} body={problem.body}>
+              {problem.retry ? <Button label="Try again" onPress={() => { setProblem(null); setAttempt(n => n + 1); }} /> : null}
+              <Button label="Watch other Beacons" tone={problem.retry ? "quiet" : "primary"} onPress={showFeed} />
+            </EmptyState>
+          ) : <ActivityIndicator color={colors.accent} size="large" accessibilityLabel="Loading" />}
+        </View>
+      ) : height > 0 ? (
         <FlatList
           data={items}
           keyExtractor={item => item.beacon.id}
@@ -98,10 +136,12 @@ export default function BeaconsScreen() {
           ListEmptyComponent={
             <View style={[styles.empty, { height }]}>
               {!loaded ? <ActivityIndicator color={colors.accent} size="large" accessibilityLabel="Loading" />
-                : error ? <EmptyState title="Beacons didn't load" body={error} action={{ label: "Try again", onPress: () => { void loadMore(); } }} />
+                : error ? failed
                 : <EmptyState title="No Beacons yet" body="Creators post short videos here that lead to their streams." />}
             </View>
           }
+          // Without this, a linked Beacon whose feed didn't load would be a dead end.
+          ListFooterComponent={error && items.length > 0 ? <View style={[styles.empty, { height }]}>{failed}</View> : undefined}
         />
       ) : null}
       {/* A blocked creator's Beacons leave the feed now; the server leaves them out of later pages. */}
