@@ -600,7 +600,9 @@ mod activity_tests {
         unverified.verified = false;
         assert_eq!(explain(unverified)["code"], "unverified");
         let text = explain(facts()).to_string();
-        assert!(text.contains("counts for their faction once a day per creator, whatever the amount."));
+        assert!(
+            text.contains("counts for their faction once a day per creator, whatever the amount.")
+        );
         assert!(text.contains("not a record of points awarded"));
         assert!(!text.contains("remaining"));
         assert!(ready.get("points").is_none());
