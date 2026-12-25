@@ -1174,6 +1174,18 @@ async fn song(env: &Env) {
             .await["channel"]["song"]["media_id"],
         "123456"
     );
+    // An imported song whose track ID was never found stays hidden.
+    sqlx::query("UPDATE profiles SET song_media_id='' WHERE user_id=$1")
+        .bind(&id)
+        .execute(&env.app.db)
+        .await
+        .unwrap();
+    assert!(
+        env.anon
+            .ok("GET", "/api/channels/SongOwner", Value::Null)
+            .await["channel"]["song"]
+            .is_null()
+    );
     // A legacy Spotify record: the owner sees the notice, visitors see nothing.
     sqlx::query("UPDATE profiles SET song_provider=NULL,song_media_id=NULL,song_url=NULL,song_notice='spotify' WHERE user_id=$1").bind(&id).execute(&env.app.db).await.unwrap();
     let public = env
@@ -1991,7 +2003,8 @@ async fn parity_additions(env: &Env, media_dir: &std::path::Path) {
     let presets = me["mood_presets"].as_array().unwrap();
     assert_eq!(presets.len(), 12);
     for p in presets {
-        assert!(sver::text::valid_mood(p.as_str().unwrap()), "{p}");
+        let p = p.as_str().unwrap();
+        assert_eq!(sver::text::mood(p).ok().as_deref(), Some(p));
     }
     assert_eq!(me["show_linked_accounts"], false);
     // Logo style: optional, default until chosen, and only the three styles.
@@ -4132,7 +4145,7 @@ fn text_rules() {
         text::contains_url("visit example.com today")
             || text::contains_url("visit https://example.com today")
     );
-    assert!(!text::valid_mood("ab"));
+    assert!(text::mood("ab").is_err());
     // Text a viewer sends to a stream: hidden, reordering and piled-up characters are refused, and
     // neither lookalike widths nor invisible letters get past the filter.
     let line = |value: &str| text::viewer_line(value, "text", 200);

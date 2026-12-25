@@ -1176,7 +1176,7 @@ Edge cases:
 - Not shown on the channel page, only on the card.
 
 Acceptance:
-- Off by default for new accounts and imported accounts (the import test checks it).
+- Off by default for new accounts; imported accounts came in with it off.
 - On shows only providers with handles; off hides them; unlink removes them; a blocked pair sees none.
 
 ### Logo style (optional)
