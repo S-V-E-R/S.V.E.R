@@ -1051,6 +1051,60 @@ async fn beacons_publish_watermark_count_and_remove() {
     assert!(!shows(&minor), "an under-18 account can't click past it");
     e.sql("UPDATE users SET date_of_birth='1990-01-01' WHERE id='bc-viewer'")
         .await;
+    // One 18+ Beacon by its link: the same rule covers its page, its file and its heartbeat. The mobile
+    // app has no age check of its own (docs/MOBILE.md "App Links").
+    e.sql("UPDATE beacons SET mature=true").await;
+    let link = format!("/api/beacons/{id}?age_ack=true");
+    let beat = json!({"browser_id":uuid::Uuid::new_v4().to_string(),"media_time":0.0,"visible":true,"age_ack":true});
+    let unconfirmed = call(&e, "GET", &format!("/api/beacons/{id}"), None, Value::Null).await;
+    assert_eq!(unconfirmed.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        unconfirmed.1["error"], "Confirm that you are 18 or older to watch.",
+        "the app looks for this wording to offer Log in"
+    );
+    let adult = call(
+        &e,
+        "GET",
+        &format!("/api/beacons/{id}"),
+        Some(&viewer),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(adult.0, StatusCode::OK, "{:?}", adult.1);
+    let file = adult.1["playback"]["sd"].as_str().unwrap();
+    assert_eq!(fetch(&e.app, file, Some(&viewer)).await.0, StatusCode::OK);
+    for birth in [
+        "UPDATE users SET date_of_birth=current_date-interval '15 years' WHERE id='bc-viewer'",
+        "UPDATE users SET date_of_birth=NULL WHERE id='bc-viewer'",
+    ] {
+        e.sql(birth).await;
+        let refused = call(&e, "GET", &link, Some(&viewer), Value::Null).await;
+        assert_eq!(refused.0, StatusCode::FORBIDDEN, "{birth}");
+        assert_eq!(
+            refused.1["error"], "This Beacon is for viewers aged 18 and over.",
+            "{birth}"
+        );
+        assert_eq!(
+            fetch(&e.app, file, Some(&viewer)).await.0,
+            StatusCode::FORBIDDEN,
+            "a ticket issued before is no way round it: {birth}"
+        );
+        assert_eq!(
+            call(
+                &e,
+                "POST",
+                &format!("/api/beacons/{id}/beat"),
+                Some(&viewer),
+                beat.clone()
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN,
+            "{birth}"
+        );
+    }
+    e.sql("UPDATE users SET date_of_birth='1990-01-01' WHERE id='bc-viewer'")
+        .await;
     e.sql("UPDATE beacons SET mature=false").await;
 
     // Views: 3 seconds of visible, advancing playback from a counted session, once a day.
