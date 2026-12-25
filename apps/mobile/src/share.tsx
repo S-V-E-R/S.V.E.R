@@ -17,20 +17,21 @@ export function ShareSheet({ visible, heading, path, title, canonical, onClose }
   const { account, colors } = useAuth();
   const insets = useSafeAreaInsets();
   const [error, setError] = useState("");
+  // An error lasts only until the sheet closes, however it closes.
+  useEffect(() => () => setError(""), [visible]);
   // Leaving the screen closes the sheet; Android would bring it back on return.
   const focused = useIsFocused();
   useEffect(() => { if (visible && !focused) onClose(); }, [visible, focused, onClose]);
-  const close = () => { setError(""); onClose(); };
   const link = (primary: boolean) => shareUrl(webOrigin, path, shareQuery(account?.username, {}), primary, canonical);
   const text = `${title} ${link(true)}`;
 
   // The sheet stays up until the other app has opened: on iOS the phone's share sheet stacks over it.
   async function open(action: () => Promise<unknown>) {
-    try { await action(); close(); } catch { setError("That didn't open on this phone. Try another option."); }
+    try { await action(); onClose(); } catch { setError("That didn't open on this phone. Try another option."); }
   }
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={close} supportedOrientations={["portrait", "landscape"]}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} supportedOrientations={["portrait", "landscape"]}>
       <View style={styles.backdrop}>
         <Panel style={{ ...styles.sheet, paddingBottom: insets.bottom + space.m }}>
           <ScrollView contentContainerStyle={{ gap: space.m }}>
@@ -40,7 +41,7 @@ export function ShareSheet({ visible, heading, path, title, canonical, onClose }
             <Button label="X" accessibilityLabel="Post on X" tone="quiet" onPress={() => { void open(() => Linking.openURL(xIntent(link(false), title))); }} />
             {/* Android ignores `url`, so there the link goes in the message. */}
             <Button label="More apps" tone="quiet" onPress={() => { void open(() => Share.share(Platform.OS === "ios" ? { message: title, url: link(true) } : { message: text })); }} />
-            <Button label="Cancel" tone="quiet" onPress={close} />
+            <Button label="Cancel" tone="quiet" onPress={onClose} />
           </ScrollView>
         </Panel>
       </View>
