@@ -68,7 +68,9 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`${width} ${route} overflow`);
         if(process.env.SVER_SCREENSHOTS && route==='/war-map' && [1440,390].includes(width)) await page.screenshot({path:`tmp/factions-map-${width}.png`,fullPage:true});
         if(route==='/war-map') {
-          if(width>=960) {const hex=page.getByRole('button',{name:/Art, held by/});await hex.focus();await page.keyboard.press('Enter');assert.equal(await hex.getAttribute('aria-pressed'),'true');await page.getByRole('button',{name:'Genre board',exact:true}).click();}
+          const rules=()=>page.getByRole('heading',{name:'How ground is taken'}).count();
+          assert.equal(await rules(),1,`${width} the rules show once, beside the map or on their own`);
+          if(width>=960) {const hex=page.getByRole('button',{name:/Art, held by/});await hex.focus();await page.keyboard.press('Enter');assert.equal(await hex.getAttribute('aria-pressed'),'true');await page.getByRole('button',{name:'Genre board',exact:true}).click();assert.equal(await rules(),1,'and once with the genre board');}
           assert.equal(await page.locator('.genre-card:visible').count(),16);
         }
         if(route.includes('aetheron')) assert.equal(await page.getByRole('heading',{name:'Members’ quarters'}).count(),0);

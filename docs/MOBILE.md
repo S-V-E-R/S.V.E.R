@@ -52,7 +52,7 @@ The tab bar holds Home, Browse, Beacons, Following (signed in) and Log in or Acc
 
 - **Home**: the featured stream with its reason and what is up next, MAGNet's spotlights, live channels you follow, and Live now in API order. It reads `/api/discovery/home`, which applies the viewer's language setting.
 - **Browse**: genres of category tiles, live ones first, plus search for channels and categories. A category opens its live streams.
-- **Beacons**: the short-video feed, with like, follow and report.
+- **Beacons**: the short-video feed, with like, follow, share and report. Share offers the same sheet as Watch (Joe, December 24, 2026).
 - **Following**: followed channels, live first, with Unfollow.
 - **Watch**: player, streamer bar (with Subscribe), a Play / Board / Chat switch (Board when the channel has one) and the chosen pane (chat has Tribute and Skills), the order in `docs/DESIGN.md` "Phones". The app is upright everywhere else; Watch may turn sideways, where chat becomes a panel beside the video. When the streamer drops, the player says "Reconnecting…" and comes back by itself (`docs/LIVE_STREAMS.md`, "When the streamer drops"; December 23, 2026). Share, in the video's top-right corner (live or offline, upright or sideways), offers Messages, X and More apps (the phone's own share sheet), with the same links as the website ([PROFILES.md](PROFILES.md) P1; Joe, December 24, 2026).
 - **Account**: crest and side, Valor and subscriptions (your subscriptions with Cancel renewal, the balance and Buy Valor), Alerts, settings on sver.tv, Log out, and account deletion in the app (Keep my account while it is pending).
