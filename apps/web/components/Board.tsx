@@ -11,7 +11,7 @@ import "../styles/boards.css";
 
 export type Control = { id: string; kind: "button" | "label" | "text" | "goal" | "joystick" | "rally"; label: string; cost: number; cooldown_seconds: number; per_stream_limit: number | null; audience: "everyone" | "followers" | "subscribers" | "moderators"; effect: string; target: number | null; width: number; confirm?: boolean; color?: string; icon?: string };
 export type BoardDef = { screens: { name: string; controls: Control[] }[] };
-type View = { board: BoardDef | null; version: number; disabled: boolean; starting?: boolean; screen?: number | null; live: boolean; overlay: boolean; goals: Record<string, number>; used: Record<string, number>; last_press: Record<string, string>; balance: number | null; signed_in: boolean; can_run: boolean; blocks: string[] | null; state?: Record<string, { label?: string; disabled?: boolean }> };
+type View = { board: BoardDef | null; version: number; disabled: boolean; starting?: boolean; game_control?: boolean; screen?: number | null; live: boolean; overlay: boolean; goals: Record<string, number>; used: Record<string, number>; last_press: Record<string, string>; balance: number | null; signed_in: boolean; can_run: boolean; blocks: string[] | null; state?: Record<string, { label?: string; disabled?: boolean }> };
 const AUDIENCE = { everyone: "", followers: "Followers", subscribers: "Subscribers", moderators: "Moderators" };
 const STICK: ["up" | "left" | "right" | "down", number, number][] = [["up", 0, -1], ["left", -1, 0], ["right", 1, 0], ["down", 0, 1]];
 
@@ -106,6 +106,11 @@ export function Board({ username, published }: { username: string; published: bo
       else if ((e as { type: string }).type === "board_state") {
         const update = e as unknown as { state: View["state"]; goals: Record<string, number> };
         setView(v => v && { ...v, state: update.state, goals: update.goals });
+      }
+      // S.V.E.R Desktop turned game control on or off.
+      else if ((e as { type: string }).type === "game_control") {
+        const { on } = e as unknown as { on: boolean };
+        setView(v => v && { ...v, game_control: on });
       }
       else if ((e as { type: string }).type === "board_result") {
         const result = e as unknown as { id: string; outcome: "captured" | "released" };
@@ -214,6 +219,7 @@ ${String(extra.text ?? "")}`;
     {!open ? null : !view || !board ? <p className="loading">{failed || "Loading…"}</p> : <>
       {view.balance != null && <p className="board-balance"><strong>{view.balance.toLocaleString("en-US")}</strong> Engagement Valor <span className="muted">· earned by watching</span></p>}
       {!canPress && <p className="small-text">{view.disabled ? "The board is paused." : view.starting ? "Starting… the game isn't listening yet." : !view.live ? "The board works while the stream is live." : !view.signed_in ? <><Link href="/login">Sign in</Link> and watch to use the board.</> : "This is your board. Try it in Creator Studio's test mode."}</p>}
+      {view.game_control && view.live && !view.disabled && !view.starting && <p className="small-text" role="status">Game control is on: some buttons press keys in the streamer&apos;s game.</p>}
       {grouped !== null && current && <p className="small-text">Your group: <strong>{current.name}</strong></p>}
       {grouped === null && board.screens.length > 1 && <div className="board-screens" role="tablist">{board.screens.map((s, i) => <button key={s.name + i} type="button" role="tab" aria-selected={i === screen} className={i === screen ? "small" : "small quiet"} onClick={() => setScreen(i)}>{s.name}</button>)}</div>}
       {current && <div className="board-grid">{current.controls.map(base => ({ ...base, label: view.state?.[base.id]?.label ?? base.label })).map(c => {

@@ -1386,7 +1386,7 @@ async fn view(
     }
     Ok(Json(json!({
         "board": board.0, "version": row.version, "disabled": row.disabled, "live": live.is_some(), "state": row.live_state,
-        "overlay": row.overlay, "starting": row.starting, "screen": screen, "goals": goals, "used": used, "last_press": last,
+        "overlay": row.overlay, "starting": row.starting, "game_control": crate::gateway::game_control_on(&app, &channel), "screen": screen, "goals": goals, "used": used, "last_press": last,
         "balance": balance, "signed_in": viewer.is_some(), "can_run": can_run, "blocks": blocks,
     })))
 }

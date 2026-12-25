@@ -4,7 +4,7 @@
 use super::Env;
 use super::chat::{call, id, next_json, person};
 use axum::http::StatusCode;
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -745,10 +745,59 @@ pub async fn exercise(e: &Env) {
         say(&mut desktop, json!({"type": "ping", "id": 9})).await["type"],
         "pong"
     );
+
+    // ---- S.V.E.R Desktop says when game control is on; open boards hear it, guests included ----
+    let shown =
+        || async { call(e, "GET", CHANNEL, None, Value::Null).await.1["game_control"].clone() };
+    let (mut page, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/api/chat/ws?channel=gwowner"))
+            .await
+            .unwrap();
+    next(&mut page, "snapshot").await;
+    let on = json!({"type": "game_control", "id": 10, "on": true});
+    let off = json!({"type": "game_control", "id": 11, "on": false});
+    assert_eq!(shown().await, false);
+    let (mut other_bridge, _) = connect(Some(bridge_token.clone()), None).await.unwrap();
+    next(&mut other_bridge, "hello").await;
+    assert_eq!(
+        say(&mut other_bridge, on.clone()).await["type"],
+        "error",
+        "only S.V.E.R Desktop"
+    );
+    for wrong in [json!("yes"), Value::Null] {
+        let reply = say(&mut desktop, json!({"type": "game_control", "on": wrong})).await;
+        assert_eq!(reply["type"], "error");
+    }
+    assert_eq!(shown().await, false);
+    assert_eq!(say(&mut desktop, on.clone()).await["type"], "ack");
+    assert_eq!(next(&mut page, "game_control").await["on"], true);
+    assert_eq!(shown().await, true);
+    // Saying it again tells nobody twice: the next event is the "off".
+    assert_eq!(say(&mut desktop, on.clone()).await["type"], "ack");
+    assert_eq!(say(&mut desktop, off).await["type"], "ack");
+    assert_eq!(next(&mut page, "game_control").await["on"], false);
+    assert_eq!(shown().await, false);
+    // A new Desktop connection starts off, and the old one closing can't undo what it says.
+    say(&mut desktop, on.clone()).await;
+    assert_eq!(next(&mut page, "game_control").await["on"], true);
+    let (mut again, _) = connect_app("gw-app-board").await.unwrap();
+    next(&mut again, "hello").await;
+    assert_eq!(next(&mut page, "game_control").await["on"], false);
+    say(&mut again, on.clone()).await;
+    assert_eq!(next(&mut page, "game_control").await["on"], true);
+    desktop.close(None).await.unwrap();
+    while let Some(Ok(_)) = desktop.next().await {}
+    assert_eq!(shown().await, true);
+    // Closed, or gone without a goodbye: it goes off by itself.
+    drop(again);
+    assert_eq!(next(&mut page, "game_control").await["on"], false);
+    assert_eq!(shown().await, false);
+    drop(page);
+    drop(other_bridge);
+
     e.sql("UPDATE oauth_grants SET revoked_at=now() WHERE id='gw-board'")
         .await;
     assert!(connect_app("gw-app-board").await.is_err(), "grant removed");
-    drop(desktop);
     drop(game);
     drop(bridge);
     server.abort();

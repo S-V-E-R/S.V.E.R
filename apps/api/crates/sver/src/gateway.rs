@@ -24,8 +24,9 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     net::SocketAddr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -302,7 +303,47 @@ async fn send(ws: &mut WebSocket, value: Value) -> bool {
 async fn board(app: &App, channel: &str) -> Res<Value> {
     boards::snapshot(&mut *app.db.acquire().await?, channel).await
 }
+/// Channel → the Desktop session that said game control is on. In memory, like the sockets it
+/// follows: a restart ends those, and Desktop says it again when it reconnects.
+pub type GameControl = Arc<Mutex<HashMap<String, String>>>;
+/// Whether viewers' presses can reach the streamer's game through S.V.E.R Desktop right now.
+pub(crate) fn game_control_on(app: &App, channel: &str) -> bool {
+    app.game_control
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(channel)
+}
+/// Turns the channel's flag on for this session, or off if this session (or, with `anyone`, any
+/// other) had it on, and tells open boards when that changed it.
+fn set_game_control(app: &App, c: &Connection, on: bool, anyone: bool) {
+    let mut channels = app.game_control.lock().unwrap_or_else(|e| e.into_inner());
+    let was = channels.contains_key(&c.channel);
+    if on {
+        channels.insert(c.channel.clone(), c.session.clone());
+    } else if anyone || channels.get(&c.channel) == Some(&c.session) {
+        channels.remove(&c.channel);
+    }
+    if was != channels.contains_key(&c.channel) {
+        // Published under the lock, so two changes can't reach viewers in the wrong order.
+        app.chat.publish(
+            &c.channel,
+            None,
+            0,
+            json!({"type": "game_control", "on": on}),
+        );
+    }
+}
+impl Connection {
+    /// S.V.E.R Desktop, signed in as the streamer.
+    fn desktop(&self) -> bool {
+        self.app && self.id == crate::devapps::DESKTOP_APP
+    }
+}
 async fn session(app: App, c: Connection, ws: WebSocket) {
+    if c.desktop() {
+        // Game control is off until this Desktop says otherwise, whatever one that vanished said.
+        set_game_control(&app, &c, false, true);
+    }
     if c.kind == "game" {
         // The board shows "Starting…" until this game says ready.
         game(
@@ -313,6 +354,9 @@ async fn session(app: App, c: Connection, ws: WebSocket) {
         .await;
     }
     run(&app, &c, ws).await;
+    if c.desktop() {
+        set_game_control(&app, &c, false, false);
+    }
     if c.kind == "game" {
         game(&app, &c, boards::GAME_GONE).await;
         // A board this session defined goes too: the streamer's own comes back.
@@ -447,7 +491,7 @@ fn forward(e: &Arc<Event>) -> bool {
 /// the game is listening, and "cap" with the most inputs per second it wants (`per_second`); games
 /// and bridges both send "capture" or "release" for a held press (`press`); games set viewer
 /// "groups" (`by`, `screens`) and, when the streamer allows it, "define" the live board (`name`,
-/// `board`).
+/// `board`). S.V.E.R Desktop also says when "game_control" goes on or off (`on`).
 async fn handle(app: &App, c: &Connection, text: &str) -> Value {
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         return json!({"type": "error", "message": "Send JSON."});
@@ -506,6 +550,16 @@ async fn handle(app: &App, c: &Connection, text: &str) -> Value {
                 Ok(_) => json!({"type": "ack", "id": id}),
                 Err(_) => json!({"type": "error", "id": id, "message": "Try again."}),
             }
+        }
+        Some("game_control") if c.desktop() => match message["on"].as_bool() {
+            Some(on) => {
+                set_game_control(app, c, on, false);
+                json!({"type": "ack", "id": id})
+            }
+            None => json!({"type": "error", "id": id, "message": "\"on\" is true or false."}),
+        },
+        Some("game_control") => {
+            json!({"type": "error", "id": id, "message": "Only S.V.E.R Desktop can send this."})
         }
         Some(kind @ ("capture" | "release")) => {
             let Some(press) = message["press"].as_str() else {
