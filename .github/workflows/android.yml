@@ -7,10 +7,10 @@ name: Android test build
 on:
   push:
     branches: [main]
-    paths: [apps/mobile/**, apps/web/lib/factions.ts, .github/workflows/android.yml]
+    paths: [apps/mobile/**, apps/web/lib/factions.ts, apps/web/lib/share.ts, .github/workflows/android.yml]
   # PRs build the APK as a workflow artifact; only main publishes a release.
   pull_request:
-    paths: [apps/mobile/**, apps/web/lib/factions.ts, .github/workflows/android.yml]
+    paths: [apps/mobile/**, apps/web/lib/factions.ts, apps/web/lib/share.ts, .github/workflows/android.yml]
   workflow_dispatch:
 
 permissions:

@@ -223,5 +223,6 @@ const styles = StyleSheet.create({
   chrome: { justifyContent: "flex-end" },
   check: { backgroundColor: scrim, paddingHorizontal: space.s, paddingVertical: space.xs },
   bar: { flexDirection: "row", alignItems: "center", minHeight: 44, paddingHorizontal: space.s, backgroundColor: scrim },
-  always: { position: "absolute", top: space.s, right: space.s, flexDirection: "row", gap: space.xs },
+  // Left of Watch's Share button.
+  always: { position: "absolute", top: space.s, right: 44 + space.s, flexDirection: "row", gap: space.xs },
 });
