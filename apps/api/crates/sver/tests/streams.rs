@@ -1460,6 +1460,13 @@ async fn exercise(e: &Env) {
         (a == StatusCode::OK && b == StatusCode::CONFLICT)
             || (b == StatusCode::OK && a == StatusCode::CONFLICT)
     );
+    let copied: bool = sqlx::query_scalar(
+        "SELECT paid_promotion FROM broadcasts WHERE owner_id='stream-owner' AND state='STARTING'",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert!(copied, "the label from the save that was finishing");
     let client = if a == StatusCode::OK {
         "publisher-a"
     } else {
