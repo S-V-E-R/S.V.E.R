@@ -23,7 +23,14 @@ The goal is fewer, better notifications. Each one should be something the person
   - Off by default for adults.
   - On from 10 PM to 8 AM by default for under-18 accounts.
   - Required security notices ignore quiet hours.
-- **Email digest:** instead of separate emails, a daily summary at a time the person picks. Required notices always send right away.
+  - The time zone is the one the person's browser or phone last reported, or US Eastern until one has. The settings page shows it.
+- **Email digest:** instead of separate emails, a daily summary at a time the person picks. Required notices always send right away. Off by default; the hour starts at 6 PM.
+- **As built** (Joe chose this on December 26, 2026; `alerts/hold.rs`, migration 0234). The choices below are defaults Joe can change:
+  - A push that has to wait is recorded once per person in `held_alerts`, and one summary push goes to all their devices: "While you were away: 2 channels are live. New messages in 3 conversations. 1 other notification." It opens `/notifications` and isn't a row in the list. If only one thing waited, that alert arrives as itself.
+  - The summary leaves out streams that ended, notices already read, and anything since muted, blocked or turned off. If nothing is left, nothing is sent.
+  - The only optional emails held are go-live emails. After quiet hours, one email lists the channels still live. The digest lists every followed channel that went live since the last one, ended or not, and quiet hours don't move it, because the person picked its hour. With nothing to list, no email is sent.
+  - Guild leadership notices are required, so they ignore quiet hours and the caps. Report updates keep their own once-a-day email.
+  - The website sets the times and the hour. The app has the two on/off switches.
 - **Message previews:** whether push and email show the text of a DM. Off by default, so a lock screen shows "New message from *name*" only.
 
 ## Rules every notification follows
@@ -31,6 +38,7 @@ The goal is fewer, better notifications. Each one should be something the person
 - **No notification from someone you've blocked**, or from a channel or guild you've muted. System notices (a guild leadership transfer accepted, lapsing, completing or stopping) arrive even when the other side is blocked. Every leadership notice (transfer or staff reassignment) also ignores guild mutes and the guild decisions setting, and is emailed to a verified address whatever the person's email settings. See [GUILDS.md](GUILDS.md).
 - **Grouping:** related notifications merge into one ("Ana and 11 others followed you", "6 clips are waiting for approval") instead of stacking up. A group updates in place and becomes unread again when something new joins it.
 - **Limits:** a cap on push messages per person per hour and per day. Above the cap, they wait for the next summary. Exact caps live in the private tuning config.
+  - As built: `ALERTS_TUNING_FILE` (`push_per_hour`, `push_per_day`; the code holds example values). An alert counts once however many devices it reaches. Alerts over a cap collect for an hour, then go out as one summary once the person is back under both caps.
   - Go-live alerts keep their existing limit: one per channel every 6 hours. Guild go-live alerts share that limit, and a person gets one go-live notice per broadcast even when they follow the channel and several of its guilds.
 - **Email is only for things worth an inbox:**
   - Optional emails have a one-click unsubscribe (including the header mail apps use) that turns off that type.
@@ -133,7 +141,7 @@ Legacy kept notification preferences and a notifications list, but most types we
 
 ## Done when
 
-**Status:** not all of this is met yet. Items 2, 6, 8 and 9 hold. Item 3 holds in desktop browsers and is pending a real iPhone test: install to the home screen, `PushManager` present, a go-live push arrives, OAuth sign-in returns into the installed app, and the session persists. Item 1 is partly met: opening `/notifications` marks everything read, there are no filters, and only go-live notifications are grouped. Item 4 is not met: there is no email digest setting, and only go-live email has one-click unsubscribe. Item 5 (quiet hours) and item 7 (hourly and daily push caps) are not built. Settings also has no muted-channels list.
+**Status:** not all of this is met yet. Items 2, 6, 8 and 9 hold. Item 3 holds in desktop browsers and is pending a real iPhone test: install to the home screen, `PushManager` present, a go-live push arrives, OAuth sign-in returns into the installed app, and the session persists. Item 1 is partly met: opening `/notifications` marks everything read, there are no filters, and only go-live notifications are grouped. Item 4 is partly met: the digest is built, but only go-live email has one-click unsubscribe. Items 5 (quiet hours) and 7 (push caps) are built and covered by `tests/streams/alerts_hold.rs` (December 26, 2026), and not yet observed in production. Settings also has no muted-channels list.
 
 1. The bell, the panel and `/notifications` show live unread counts and grouped notifications, and mark as read across tabs.
 2. Each type obeys its settings. Required notices can't be turned off. Per-channel mutes and blocks always suppress.

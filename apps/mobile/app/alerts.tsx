@@ -49,14 +49,19 @@ export default function AlertsScreen() {
   }, [account]);
   useLoad(load);
 
-  async function save(next: PushSettings) {
-    if (busy) return;
+  async function save(change: Partial<PushSettings>) {
+    if (busy || !settings) return;
     setBusy(true);
+    const next = { ...settings, ...change };
     const result = await send<PushSettings>("PUT", "/api/me/notifications/settings", {
       site: next.site,
       push: next.push,
       email: next.email,
       community: next.community,
+      // Left out unless changed, so a default stays a default.
+      quiet: change.quiet,
+      digest: change.digest,
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     if (result.ok) {
       setSettings(result.data);
@@ -98,9 +103,10 @@ export default function AlertsScreen() {
               hint="At most once every six hours for each channel. This is the same push switch as the website, so turning it off stops push there too, and it also stops guild members going live. To stop one channel, use the bell beside Following on the website."
               checked={settings.push}
               disabled={busy}
-              onChange={value => { void save({ ...settings, push: value }); }}
+              onChange={value => { void save({ push: value }); }}
             />
           </Panel>
+          <WaitPanel settings={settings} busy={busy} save={change => { void save(change); }} />
           <Text style={type.title}>Other alerts</Text>
           <Text style={type.small}>These use the same per-type push switch as the website. In-site notices that have no push switch are not sent to this phone.</Text>
           <Panel>
@@ -115,7 +121,6 @@ export default function AlertsScreen() {
                   disabled={busy}
                   onChange={value => {
                     void save({
-                      ...settings,
                       community: settings.community.map(item => item.kind === kind ? { ...item, push: value } : item),
                     });
                   }}
@@ -137,6 +142,34 @@ export default function AlertsScreen() {
         </>
       )}
     </Page>
+  );
+}
+
+/** Quiet hours and the daily go-live email: on or off here, with the times on the website. */
+function WaitPanel({ settings: { quiet, digest, email }, busy, save }: { settings: PushSettings; busy: boolean; save: (change: Partial<PushSettings>) => void }) {
+  if (!quiet || !digest) return null;
+  return (
+    <>
+      <Text style={type.title}>Quiet hours and email</Text>
+      <Panel>
+        <Row
+          label="Quiet hours"
+          hint={`From ${quiet.start} to ${quiet.end}, push and go-live emails wait, then arrive as one summary. Change the times in notification settings on the website.`}
+          checked={quiet.on}
+          disabled={busy}
+          onChange={on => save({ quiet: { ...quiet, on } })}
+        />
+        {email ? (
+          <Row
+            label="One daily go-live email"
+            hint="Instead of one email per stream. Pick the hour in notification settings on the website."
+            checked={digest.on}
+            disabled={busy}
+            onChange={on => save({ digest: { ...digest, on } })}
+          />
+        ) : null}
+      </Panel>
+    </>
   );
 }
 
