@@ -1069,34 +1069,59 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
         .0,
         StatusCode::OK
     );
-    // Staff reviewing it as staff is also in the channel's own log; the streamer's review isn't.
-    let approval = format!("/api/videos/{queued}/approval");
+    // Staff can watch a waiting clip but not decide on it; the streamer's editor can do both, and
+    // sees it in Studio until removed.
+    let one = format!("/api/videos/{queued}");
+    let approval = format!("{one}/approval");
     let approve = json!({"approve":true,"reason":"Suitable clip"});
-    let (status, body) = call(e, "POST", &approval, Some(&staff), approve.clone()).await;
+    let page = call(e, "GET", &one, Some(&staff), Value::Null).await;
+    assert_eq!(
+        (page.0, &page.1["can_manage"]),
+        (StatusCode::OK, &json!(false))
+    );
+    for body in [approve.clone(), json!({"approve":false,"reason":"No"})] {
+        let refused = call(e, "POST", &approval, Some(&staff), body).await;
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    }
+    let editor = person(e, "video-editor", "VideoEditor", true).await;
+    assert_eq!(
+        call(e, "GET", &one, Some(&editor), Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let refused = call(e, "POST", &approval, Some(&editor), approve.clone()).await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    let appoint = |enabled: bool| json!({"username":"VideoEditor","enabled":enabled});
+    e.call("PUT", "/api/me/videos/editors", appoint(true)).await;
+    let page = call(e, "GET", &one, Some(&editor), Value::Null).await;
+    assert_eq!(
+        (page.0, &page.1["can_manage"]),
+        (StatusCode::OK, &json!(true))
+    );
+    let shared = call(e, "GET", "/api/me/videos", Some(&editor), Value::Null).await;
+    assert!(
+        shared.1["editing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["id"] == queued)
+    );
+    let (status, body) = call(e, "POST", &approval, Some(&editor), approve.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    e.call("PUT", "/api/me/videos/editors", appoint(false))
+        .await;
     sqlx::query("UPDATE videos SET approval='PENDING' WHERE id=$1")
         .bind(queued)
         .execute(&e.app.db)
         .await
         .unwrap();
+    let refused = call(e, "POST", &approval, Some(&editor), approve.clone()).await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
     e.call("POST", &approval, approve).await;
-    let logged: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT action,actor_id FROM channel_moderation_log WHERE detail->>'clip'=$1",
-    )
-    .bind(queued)
-    .fetch_all(&e.app.db)
-    .await
-    .unwrap();
-    assert_eq!(
-        logged,
-        [("approve_clip".into(), Some("video-staff".into()))]
-    );
     // Moderators review clips but never delete one: not directly, and not by rejecting a clip
     // that was already approved.
     let moderator = person(e, "video-mod", "VideoMod", true).await;
     e.sql("INSERT INTO channel_moderators(channel_id,user_id) VALUES('stream-owner','video-mod')")
         .await;
-    let one = format!("/api/videos/{queued}");
     let page = call(e, "GET", &one, Some(&moderator), Value::Null).await.1;
     assert_eq!(
         (&page["can_manage"], &page["can_delete"]),
