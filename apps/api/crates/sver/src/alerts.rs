@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 mod hold;
 use hold::Alert;
-pub use hold::Tuning;
+pub use hold::{Tuning, forget_unknown_zones};
 
 /// Kinds with a per-type In-site/Push switch. guild_live is sent by fan_out, never by community().
 pub const COMMUNITY_TYPES: &[&str] = &[
@@ -622,10 +622,8 @@ async fn put_settings(
         sqlx::query("INSERT INTO notification_settings(user_id,site,push) VALUES($1,$2,$3) ON CONFLICT(user_id) DO UPDATE SET site=$2,push=$3")
             .bind(&user.id).bind(input.site).bind(input.push).execute(&mut *tx).await?;
     }
-    if let Some(zone) = &input.timezone
-        && !hold::save_zone(&mut tx, &user.id, zone).await?
-    {
-        return Err(Fail::field("timezone", "Unknown time zone."));
+    if let Some(zone) = &input.timezone {
+        hold::save_zone(&mut tx, &user.id, zone).await?;
     }
     if let Some((on, start, end)) = quiet {
         sqlx::query("UPDATE notification_settings SET quiet=$2,quiet_start=$3,quiet_end=$4 WHERE user_id=$1")

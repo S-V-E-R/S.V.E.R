@@ -332,6 +332,9 @@ pub async fn connect(database_url: &str) -> std::result::Result<PgPool, String> 
         .run(&db)
         .await
         .map_err(|e| format!("Login migration failed: {e}"))?;
+    alerts::forget_unknown_zones(&db)
+        .await
+        .map_err(|e| format!("Time zone check failed: {e}"))?;
     Ok(db)
 }
 #[derive(Debug)]

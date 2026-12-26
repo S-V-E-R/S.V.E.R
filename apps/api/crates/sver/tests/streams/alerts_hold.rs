@@ -133,19 +133,33 @@ async fn settings(e: &Env, fan: &str) {
         ("quiet", json!({"on":true,"start":"22:00","end":"22:00"})),
         ("quiet", json!({"on":true,"start":"late","end":"08:00"})),
         ("digest", json!({"on":true,"hour":24})),
-        ("timezone", json!("Mars/Olympus")),
     ] {
         let (status, _) = call(e, "PUT", SETTINGS, Some(fan), with(key, value.clone())).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{key} {value}");
     }
-    // A browser reports its zone on each visit; one Postgres doesn't know is ignored.
-    for (zone, expected) in [("Asia/Tokyo", "Asia/Tokyo"), ("Mars/Olympus", "Asia/Tokyo")] {
+    // A browser reports its zone on each visit, sometimes by its old name; one Postgres doesn't know
+    // is ignored and never fails a save.
+    for (zone, expected) in [
+        ("Asia/Tokyo", "Asia/Tokyo"),
+        ("Mars/Olympus", "Asia/Tokyo"),
+        ("Asia/Calcutta", "Asia/Kolkata"),
+    ] {
         let body = json!({"endpoint":"https://example.test/none","timezone":zone});
         let (status, _) = call(e, "PATCH", "/api/me/push", Some(fan), body).await;
         assert_eq!(status, StatusCode::OK);
         let (_, saved) = call(e, "GET", SETTINGS, Some(fan), Value::Null).await;
         assert_eq!(saved["timezone"], expected);
+        let (status, saved) =
+            call(e, "PUT", SETTINGS, Some(fan), with("timezone", json!(zone))).await;
+        assert_eq!(status, StatusCode::OK, "{zone}");
+        assert_eq!(saved["timezone"], expected);
     }
+    // A stored zone the database no longer knows is cleared at startup.
+    e.sql("UPDATE notification_settings SET timezone='Mars/Olympus' WHERE user_id='ho-fan'")
+        .await;
+    sver::alerts::forget_unknown_zones(&e.app.db).await.unwrap();
+    let (_, saved) = call(e, "GET", SETTINGS, Some(fan), Value::Null).await;
+    assert_eq!(saved["timezone"], "America/New_York");
 }
 
 async fn pushes_wait(e: &Env, app: &App, seen: &Seen) {
@@ -193,6 +207,14 @@ async fn pushes_wait(e: &Env, app: &App, seen: &Seen) {
     .await
     .unwrap();
     assert_eq!(listed, 0, "the summary is a push, not a row in the list");
+    // The app reads a one-part path with no query as a channel.
+    let url: String =
+        sqlx::query_scalar("SELECT payload->>'url' FROM notifications WHERE kind='summary'")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+    assert_eq!(url, "/notifications?from=summary");
+    held_go_live(e, app, seen).await;
     // A single alert that waited arrives as itself.
     e.sql("DELETE FROM alert_sends").await;
     quiet(e, true).await;
@@ -200,6 +222,42 @@ async fn pushes_wait(e: &Env, app: &App, seen: &Seen) {
     assert!(deliver(app, seen).await.is_empty());
     quiet(e, false).await;
     assert_eq!(deliver(app, seen).await, ["alone"]);
+}
+
+/// A held go-live respects the channel's bell and an unfollow; a guild's go-live needs no follow.
+async fn held_go_live(e: &Env, app: &App, seen: &Seen) {
+    e.sql(
+        "INSERT INTO guilds(id,slug,name,tag) VALUES('ho-guild','Hold_Guild','Hold Guild','HOLD')",
+    )
+    .await;
+    const HOLD: &str =
+        "INSERT INTO held_alerts(user_id,medium,broadcast_id) VALUES('ho-fan','push','ho-1')";
+    for (change, undo, arrives) in [
+        ("SELECT 1", "SELECT 1", true),
+        (
+            "UPDATE follows SET alerts=false WHERE follower_id='ho-fan' AND following_id='ho-owner'",
+            "UPDATE follows SET alerts=true WHERE follower_id='ho-fan'",
+            false,
+        ),
+        (
+            "DELETE FROM follows WHERE follower_id='ho-fan' AND following_id='ho-owner'",
+            "SELECT 1",
+            false,
+        ),
+        (
+            "UPDATE notifications SET kind='guild_live',guild_id='ho-guild' WHERE user_id='ho-fan' AND broadcast_id='ho-1'",
+            "INSERT INTO follows(follower_id,following_id) VALUES('ho-fan','ho-owner')",
+            true,
+        ),
+    ] {
+        e.sql("DELETE FROM alert_sends").await;
+        e.sql(HOLD).await;
+        e.sql(change).await;
+        assert_eq!(!deliver(app, seen).await.is_empty(), arrives, "{change}");
+        e.sql(undo).await;
+    }
+    e.sql("UPDATE notifications SET kind='live',guild_id=NULL WHERE broadcast_id='ho-1'")
+        .await;
 }
 
 async fn caps(e: &Env, app: &App, seen: &Seen, fan: &str) {

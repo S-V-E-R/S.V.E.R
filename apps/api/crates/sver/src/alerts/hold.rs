@@ -67,8 +67,43 @@ const UNDER_CAPS: &str = "((SELECT count(*) FROM alert_sends a WHERE a.user_id=u
 /// Neither the person ($1) nor the channel `c` has blocked the other.
 const UNBLOCKED: &str = "NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=c.id) OR (k.blocker_id=c.id AND k.blocked_id=$1))";
 
-/// Saves the zone a device reported. False when Postgres doesn't know it.
-pub(super) async fn save_zone(db: &mut PgConnection, user: &str, zone: &str) -> Res<bool> {
+/// The current name of a zone that browsers and phones still report by its old one. The database may
+/// know only the current name: Debian moved the old ones to a package its Postgres image lacks.
+fn current_name(zone: &str) -> &str {
+    match zone {
+        "Africa/Asmera" => "Africa/Asmara",
+        "America/Buenos_Aires" => "America/Argentina/Buenos_Aires",
+        "America/Catamarca" => "America/Argentina/Catamarca",
+        "America/Cordoba" => "America/Argentina/Cordoba",
+        "America/Godthab" => "America/Nuuk",
+        "America/Indianapolis" => "America/Indiana/Indianapolis",
+        "America/Jujuy" => "America/Argentina/Jujuy",
+        "America/Louisville" => "America/Kentucky/Louisville",
+        "America/Mendoza" => "America/Argentina/Mendoza",
+        "Asia/Calcutta" => "Asia/Kolkata",
+        "Asia/Katmandu" => "Asia/Kathmandu",
+        "Asia/Rangoon" => "Asia/Yangon",
+        "Asia/Saigon" => "Asia/Ho_Chi_Minh",
+        "Atlantic/Faeroe" => "Atlantic/Faroe",
+        "Europe/Kiev" => "Europe/Kyiv",
+        "Pacific/Enderbury" => "Pacific/Kanton",
+        "Pacific/Ponape" => "Pacific/Pohnpei",
+        "Pacific/Truk" => "Pacific/Chuuk",
+        _ => zone,
+    }
+}
+/// Forgets saved zones this database doesn't know (its zone data can change under us). One of them
+/// would fail every query that reads the person's local time, for everyone in it. Runs at startup.
+pub async fn forget_unknown_zones(db: &sqlx::PgPool) -> sqlx::Result<()> {
+    sqlx::query("UPDATE notification_settings SET timezone=NULL WHERE timezone IS NOT NULL AND timezone NOT IN (SELECT name FROM pg_timezone_names)")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+/// Saves the zone a device reported. One Postgres doesn't know is ignored: nobody chose it, so it
+/// never fails the save it came with.
+pub(super) async fn save_zone(db: &mut PgConnection, user: &str, zone: &str) -> Res<()> {
+    let zone = current_name(zone);
     let saved: Option<String> =
         sqlx::query_scalar("SELECT timezone FROM notification_settings WHERE user_id=$1")
             .bind(user)
@@ -76,7 +111,7 @@ pub(super) async fn save_zone(db: &mut PgConnection, user: &str, zone: &str) -> 
             .await?
             .flatten();
     if saved.as_deref() == Some(zone) {
-        return Ok(true);
+        return Ok(());
     }
     let known: bool = zone.len() <= 64
         && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_timezone_names WHERE name=$1)")
@@ -87,7 +122,7 @@ pub(super) async fn save_zone(db: &mut PgConnection, user: &str, zone: &str) -> 
         sqlx::query("INSERT INTO notification_settings(user_id,timezone) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET timezone=$2")
             .bind(user).bind(zone).execute(db).await?;
     }
-    Ok(known)
+    Ok(())
 }
 
 /// A push about to go out: a notification or a broadcast, never both.
@@ -207,8 +242,8 @@ async fn release_push(app: &App) -> Res<()> {
         let notices: Vec<String> = notices.into_iter().flatten().collect();
         let broadcasts: Vec<String> = broadcasts.into_iter().flatten().collect();
         // Streams that ended, notices already read, and anything since muted, blocked or turned off
-        // are left out, as they are when a push is sent.
-        let live: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT b.id FROM broadcasts b JOIN channel_users c ON c.id=b.owner_id AND c.eligible LEFT JOIN notifications n ON n.broadcast_id=b.id AND n.user_id=$1 WHERE b.id=ANY($2) AND b.state<>'ENDED' AND n.read_at IS NULL AND {NOTIFY_ALLOWED} AND {UNBLOCKED} AND NOT EXISTS(SELECT 1 FROM notification_settings s WHERE s.user_id=$1 AND NOT s.push) AND NOT EXISTS(SELECT 1 FROM notification_type_settings t WHERE t.user_id=$1 AND t.kind=n.kind AND NOT t.push)")))
+        // are left out, as they are when a push is sent. A guild's go-live needs no follow.
+        let live: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT b.id FROM broadcasts b JOIN channel_users c ON c.id=b.owner_id AND c.eligible LEFT JOIN notifications n ON n.broadcast_id=b.id AND n.user_id=$1 WHERE b.id=ANY($2) AND b.state<>'ENDED' AND n.read_at IS NULL AND (n.guild_id IS NOT NULL OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=c.id AND f.alerts)) AND {NOTIFY_ALLOWED} AND {UNBLOCKED} AND NOT EXISTS(SELECT 1 FROM notification_settings s WHERE s.user_id=$1 AND NOT s.push) AND NOT EXISTS(SELECT 1 FROM notification_type_settings t WHERE t.user_id=$1 AND t.kind=n.kind AND NOT t.push)")))
             .bind(&user).bind(&broadcasts).fetch_all(&mut *tx).await?;
         let other: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT n.id,n.kind FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible WHERE n.id=ANY($2) AND n.user_id=$1 AND n.read_at IS NULL AND NOT {STALE_DM} AND NOT {PUSH_OFF} AND {NOTIFY_ALLOWED} AND {UNBLOCKED}")))
             .bind(&user).bind(&notices).fetch_all(&mut *tx).await?;
@@ -220,9 +255,10 @@ async fn release_push(app: &App) -> Res<()> {
             _ => {
                 let messages = other.iter().filter(|(_, kind)| kind == "dm").count();
                 let id = profiles::new_id();
+                // The query keeps the app from reading the path as a channel's name.
                 sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload,site_visible) VALUES($1,$2,'summary',$2,'summary:'||$1,$3,false)")
                     .bind(&id).bind(&user)
-                    .bind(json!({"title":"While you were away","body":summary(live.len(),messages,other.len()-messages),"url":"/notifications"}))
+                    .bind(json!({"title":"While you were away","body":summary(live.len(),messages,other.len()-messages),"url":"/notifications?from=summary"}))
                     .execute(&mut *tx).await?;
                 (Some(id), None)
             }
