@@ -213,7 +213,7 @@ export default function AuthScreen({ screen }: { screen: string }) {
         case "login": result = await request("login", values); window.location.assign(result.requires_mfa ? (next === "/" ? "/mfa" : `/mfa?${new URLSearchParams({ next })}`) : result.pending_deletion ? "/account" : next); break;
         case "mfa": result = await request("mfa/login", values); window.location.assign(result.pending_deletion ? "/account" : next); break;
         case "forgot": await request("password/forgot", { ...values, turnstile_token: botToken }); setMessage("If that account exists, a recovery email has been queued. Check your inbox and spam folder."); break;
-        case "reset": await request("password/reset", { ...values, token: linkToken }); setLinkToken(""); setMessage("Your password has been changed. Sign in again to continue."); break;
+        case "reset": await request("password/reset", { ...values, token: linkToken }); forgetObs(); setLinkToken(""); setMessage("Your password has been changed. Sign in again to continue."); break;
         case "verify": result = await request("email/verify", { token: linkToken }); setLinkToken(""); setMessage(result.email_changed ? "Your email address is changed. Notices go there from now on." : "Your email is verified. You’re ready for your next chapter."); break;
       }
     });
