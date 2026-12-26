@@ -21,7 +21,7 @@ use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Duration, Utc};
 pub(crate) use community::{owner, remove, restore, snapshot, target};
 pub(crate) use engine::lock;
-pub use engine::tick;
+pub use engine::{pay_rewards, tick};
 pub(crate) use influence::{activity, chat, discord, raid, stream, watch};
 pub use influence::{support, watching};
 use serde::Deserialize;
