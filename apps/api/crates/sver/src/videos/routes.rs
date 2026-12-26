@@ -63,7 +63,8 @@ async fn mine(
     let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM videos WHERE owner_id=$1 AND kind='CLIP' AND approval='PENDING' AND status='READY'")
         .bind(&user.id).fetch_one(&mut *db).await?;
     let used:i64=sqlx::query_scalar("SELECT coalesce(sum(duration_ms),0)::bigint FROM videos WHERE owner_id=$1 AND kind='HIGHLIGHT' AND status NOT IN ('DELETED','EXPIRED','DELETING','FAILED')").bind(&user.id).fetch_one(&mut *db).await?;
-    let assigned:Vec<Video>=sqlx::query_as("SELECT v.* FROM videos v JOIN video_editors e ON e.owner_id=v.owner_id WHERE e.editor_id=$1 AND (v.kind<>'CLIP' OR v.approval='PENDING') AND v.status='READY' AND (v.expires_at IS NULL OR v.expires_at>now()) AND NOT EXISTS(SELECT 1 FROM video_holds WHERE video_id=v.id) ORDER BY v.created_at DESC LIMIT 100").bind(&user.id).fetch_all(&mut *db).await?;
+    // Up to 100 recordings, then up to 100 clips waiting for review: neither crowds out the other.
+    let assigned:Vec<Video>=sqlx::query_as("SELECT * FROM (SELECT v.*,row_number() OVER (PARTITION BY v.kind='CLIP' ORDER BY v.created_at DESC) AS nth FROM videos v JOIN video_editors e ON e.owner_id=v.owner_id WHERE e.editor_id=$1 AND (v.kind<>'CLIP' OR v.approval='PENDING') AND v.status='READY' AND (v.expires_at IS NULL OR v.expires_at>now()) AND NOT EXISTS(SELECT 1 FROM video_holds WHERE video_id=v.id)) v WHERE nth<=100 ORDER BY kind='CLIP',created_at DESC").bind(&user.id).fetch_all(&mut *db).await?;
     drop(db);
     let mut editing = Vec::new();
     for video in assigned {
