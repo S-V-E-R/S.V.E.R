@@ -21,7 +21,7 @@ function compile(file, dependencies = {}) {
   const source = ts.transpileModule(fs.readFileSync(file, "utf8"), { compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
   const compiled = { exports: {} };
   vm.runInThisContext(`(function(require,module,exports){${source}\n})`, { filename: file })(name => {
-    if (name === "next/link") return ({ href, children, ...props }) => React.createElement("a", { href, ...props }, children);
+    if (name === "next/link") return ({ href, children, prefetch, ...props }) => React.createElement("a", { href, ...props }, children);
     if (name === "next/navigation") return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push() {}, replace() {}, refresh() {} }) };
     if (name === "next/image") return ({ unoptimized, ...props }) => React.createElement("img", props);
     if (dependencies[name]) return dependencies[name];
@@ -43,6 +43,45 @@ async function checkScriptPolicy() {
     assert.ok(nonce(page.get("content-security-policy-report-only")));
     assert.equal(page.get("content-security-policy"), null);
   }
+}
+// Typing in the top-bar search lists channels by the start of their name, narrowing with each letter.
+async function checkSearch() {
+  const all = ["Raven", "RedFox", "Redwood"].map(username => ({ username, display_name: username, avatar: null, live: username === "Redwood" }));
+  const asked = [];
+  global.fetch = async url => {
+    const q = new URL(url, "http://localhost").searchParams.get("q");
+    asked.push(q);
+    return new Response(JSON.stringify({ query: q, channels: all.filter(c => c.username.toLowerCase().startsWith(q)) }));
+  };
+  dom.window.Element.prototype.scrollIntoView = () => {};
+  await render("/browse");
+  const input = () => document.getElementById("site-search");
+  const listed = () => [...document.querySelectorAll("#site-search-list [role=option]")].map(a => a.getAttribute("href"));
+  const type = text => act(async () => {
+    input().focus();
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(input(), text);
+    input().dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await new Promise(done => setTimeout(done, 200));
+  });
+  const press = key => act(async () => input().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+  await type("R");
+  assert.deepEqual(listed(), ["/Raven", "/RedFox", "/Redwood/live"], "one letter is enough; a live channel opens its stream");
+  await type("Re");
+  assert.deepEqual(listed(), ["/RedFox", "/Redwood/live"]);
+  await press("Escape");
+  assert.deepEqual(listed(), []);
+  assert.equal(input().value, "Re", "Escape closes the list and keeps the text");
+  await type("Rex");
+  assert.match(document.querySelector(".search-none").textContent, /No channel names start with “rex”/);
+  await type("Red");
+  await press("ArrowDown");
+  assert.equal(input().getAttribute("aria-activedescendant"), "site-search-0");
+  let opened;
+  document.addEventListener("click", event => { event.preventDefault(); opened = event.target.closest("a").getAttribute("href"); }, { once: true });
+  await press("Enter");
+  assert.equal(opened, "/RedFox");
+  assert.equal(input().value, "", "choosing a channel clears the field");
+  assert.deepEqual(asked, ["r", "re", "rex", "red"]);
 }
 const icons = compile("apps/web/components/shell/Icons.tsx");
 const chrome = compile("apps/web/components/shell/Chrome.tsx", { "./Icons": icons });
@@ -109,8 +148,9 @@ async function render(route, signedIn = false) {
     await act(async () => toggle().click());
     await render("/following", true);
     assert.equal(toggle().getAttribute("aria-expanded"), "false");
+    await checkSearch();
     await checkScriptPolicy();
-    console.log("Shell checks passed: script policy, public/auth/application layouts, shared footer, active links, drawer focus/Escape and navigation closure.");
+    console.log("Shell checks passed: script policy, public/auth/application layouts, shared footer, active links, drawer focus/Escape and navigation closure, channel suggestions in the search box.");
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

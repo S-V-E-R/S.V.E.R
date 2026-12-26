@@ -5,6 +5,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { CloseIcon, MenuIcon, SearchIcon } from "./Icons";
 import { Logo, type LogoStyle } from "../LogoStyle";
+import { SearchInput } from "./SearchInput";
 import { BottomNav } from "./SideNav";
 
 // Sign-in screens get no sidebar and a minimal top bar (docs/DESIGN.md "Pages": sign up, log in, …).
@@ -101,7 +102,3 @@ function SearchQuery({ path }: { path: string }) {
   const query = path === "/search" ? params.get("q") ?? "" : "";
   return <SearchInput key={query} query={query} />;
 }
-function SearchInput({ query }: { query: string }) {
-  return <input id="site-search" name="q" type="search" placeholder="Search channels, categories and Beacons" minLength={2} maxLength={50} autoComplete="off" defaultValue={query} />;
-}
-

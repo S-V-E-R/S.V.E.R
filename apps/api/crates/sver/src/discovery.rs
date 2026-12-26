@@ -562,6 +562,63 @@ fn like(text: &str) -> String {
     out.push('%');
     out
 }
+/// A search's trimmed text, if it has `min` to 50 characters.
+fn search_text(q: &str, min: usize) -> Option<&str> {
+    let q = q.trim();
+    ((min..=50).contains(&q.chars().count()) && !q.chars().any(char::is_control)).then_some(q)
+}
+/// Channels whose username or display name contains `q`, or with `starts` begins with it (then A to
+/// Z, for the search box's list). Live channels come first; leaves out blocks both ways and mature
+/// streams for viewers who can't see them.
+async fn search_channels(
+    app: &App,
+    db: &mut PgConnection,
+    viewer: Option<&str>,
+    q: &str,
+    starts: bool,
+) -> Res<Vec<Value>> {
+    let contains = like(q);
+    let pattern = if starts { &contains[1..] } else { &contains };
+    // ponytail: scans every channel; add a trigram index once the user table is large.
+    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT c.id FROM channel_users c WHERE c.eligible AND (c.username ILIKE $1 OR fold_accents(c.display_name) ILIKE fold_accents($1))
+         AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$2 AND k.blocked_id=c.id) OR (k.blocker_id=c.id AND k.blocked_id=$2))
+         ORDER BY {} DESC, lower(c.username)=lower($3) DESC, CASE WHEN $4 THEN 0 ELSE length(c.username) END, lower(c.username) LIMIT $5",
+        crate::playback::live_sql("c.id")
+    )))
+    .bind(pattern)
+    .bind(viewer.unwrap_or(""))
+    .bind(q)
+    .bind(starts)
+    .bind(if starts { 50_i64 } else { 20 })
+    .fetch_all(&mut *db)
+    .await?;
+    let users = profiles::public_channels(&mut *db, &ids).await?;
+    let mature = crate::streams::mature_hidden(&mut *db, viewer).await?;
+    let mut channels = Vec::new();
+    for id in ids.iter().filter(|id| !mature.contains(*id)) {
+        if let Some(u) = users.iter().find(|u| &u.id == id) {
+            let mut chip = profiles::chip(app, u);
+            chip["faction"] = json!(u.faction);
+            channels.push(chip);
+        }
+    }
+    Ok(channels)
+}
+/// GET /api/search/channels?q=: channels whose name starts with the query, from the first letter,
+/// for the list under the site's search box.
+async fn search_starts(
+    State(app): State<App>,
+    jar: CookieJar,
+    Query(input): Query<SearchQuery>,
+) -> Res<Json<Value>> {
+    let q = search_text(&input.q, 1).ok_or_else(|| Fail::bad("Search for 1–50 characters."))?;
+    let viewer = profiles::viewer(&app, &jar).await?;
+    let mut db = app.db.acquire().await?;
+    let id = viewer.as_ref().map(|v| v.id.as_str());
+    let channels = search_channels(&app, &mut db, id, q, true).await?;
+    Ok(Json(json!({"query":q,"channels":channels})))
+}
 /// GET /api/search?q=: channels (live first) and categories by name, and the tags on live streams
 /// that contain the query (each with how many streams carry it, for the Browse tag filter).
 async fn search(
@@ -569,45 +626,20 @@ async fn search(
     jar: CookieJar,
     Query(input): Query<SearchQuery>,
 ) -> Res<Json<Value>> {
-    let q = input.q.trim();
-    let len = q.chars().count();
-    if !(2..=50).contains(&len) || q.chars().any(char::is_control) {
-        return Err(Fail::bad("Search for 2–50 characters."));
-    }
+    let q = search_text(&input.q, 2).ok_or_else(|| Fail::bad("Search for 2–50 characters."))?;
     let viewer = profiles::viewer(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
+    let viewer_id = viewer.as_ref().map(|v| v.id.as_str());
+    let channels = search_channels(&app, &mut db, viewer_id, q, false).await?;
     let pattern = like(q);
-    // ponytail: substring scan over channels; add a trigram index once the user table is large.
-    let ids: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT c.id FROM channel_users c WHERE c.eligible AND (c.username ILIKE $1 OR fold_accents(c.display_name) ILIKE fold_accents($1))
-         AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$2 AND k.blocked_id=c.id) OR (k.blocker_id=c.id AND k.blocked_id=$2))
-         ORDER BY {} DESC, lower(c.username)=lower($3) DESC, length(c.username), lower(c.username) LIMIT 20",
-        crate::playback::live_sql("c.id")
-    )))
-    .bind(&pattern)
-    .bind(viewer.as_ref().map(|v| v.id.as_str()).unwrap_or(""))
-    .bind(q)
-    .fetch_all(&mut *db)
-    .await?;
-    let users = profiles::public_channels(&mut db, &ids).await?;
-    let mature =
-        crate::streams::mature_hidden(&mut db, viewer.as_ref().map(|v| v.id.as_str())).await?;
-    let mut channels = Vec::new();
-    for id in ids.iter().filter(|id| !mature.contains(*id)) {
-        if let Some(u) = users.iter().find(|u| &u.id == id) {
-            let mut chip = profiles::chip(&app, u);
-            chip["faction"] = json!(u.faction);
-            channels.push(chip);
-        }
-    }
     let categories: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'name',name,'genre',genre) FROM stream_categories WHERE active AND fold_accents(name) ILIKE fold_accents($1) ORDER BY lower(name)=lower($2) DESC, lower(name) LIMIT 10")
         .bind(&pattern)
         .bind(q)
         .fetch_all(&mut *db)
         .await?;
     let beacons = crate::beacons::search(&app, &mut db, viewer.as_ref(), &pattern).await?;
-    let mut unseen = mature.clone();
-    unseen.extend(hidden(&mut db, viewer.as_ref().map(|v| v.id.as_str())).await?);
+    let mut unseen = crate::streams::mature_hidden(&mut db, viewer_id).await?;
+    unseen.extend(hidden(&mut db, viewer_id).await?);
     let tags = live_tags(&live_streams(&mut db).await?, &unseen, q);
     Ok(Json(
         json!({"query":q,"channels":channels,"categories":categories,"tags":tags,"beacons":beacons}),
@@ -833,6 +865,7 @@ pub fn routes() -> Router<App> {
         .route("/api/discovery/sitemap", get(sitemap))
         .route("/api/discovery/thumbnails/{id}", get(thumbnail))
         .route("/api/search", get(search))
+        .route("/api/search/channels", get(search_starts))
         .route("/api/channels/{username}/suggestions", get(suggestions))
         .route("/api/admin/spotlights", get(admin_list).post(admin_create))
         .route("/api/admin/spotlights/{id}/end", post(admin_end))
