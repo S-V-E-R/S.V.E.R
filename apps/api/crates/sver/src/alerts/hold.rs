@@ -292,6 +292,9 @@ async fn release_email(app: &App) -> Res<()> {
     let due = format!(
         "((CASE WHEN {at}<={local} THEN {at} ELSE {at}-interval '1 day' END) AT TIME ZONE {ZONE})"
     );
+    // On the night the clocks go back, a repeated hour reads as its second pass. During the first,
+    // that is still ahead, and everything new would count as due.
+    let due = format!("({due}-CASE WHEN {due}>now() THEN interval '1 hour' ELSE interval '0' END)");
     let users: Vec<(String, String, bool, DateTime<Utc>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         // Fixed fragments from this file.
         "SELECT u.id,u.email,coalesce(s.digest,false),CASE WHEN s.digest THEN {due} ELSE now() END FROM users u LEFT JOIN notification_settings s ON s.user_id=u.id WHERE EXISTS(SELECT 1 FROM held_alerts h WHERE h.user_id=u.id AND h.medium='email' AND (NOT coalesce(s.digest,false) OR h.created_at<{due})) AND (coalesce(s.digest,false) OR NOT {}) LIMIT 200",
