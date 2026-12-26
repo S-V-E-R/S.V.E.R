@@ -187,7 +187,7 @@ Studio's Stop action closes the broadcast and revokes its key so OBS cannot inst
 - Web: moderator Delete/Timeout/Ban actions in the chat panel, plus inline quick tools (one-click delete, one-click 10-minute timeout, ban after one confirm, no reason asked: they wait for review, in shared co-stream chat too) and the owner's /mod, /unmod and Mod button, Studio → Chat for rules, moderators, active restrictions and the log, and the player's banned and no-playback states.
 - Covered by `tests/streams/moderation.rs` and a unit test for link and phrase matching.
 - Studio → Chat → Timeouts and bans also times out or bans by username, for someone who never chatted or whose messages scrolled away. Owners and moderators both see it; without a reason it waits for review like any other.
-- **Channels you moderate** (December 25, 2026): `GET /api/me/moderating` lists the channels the signed-in person was appointed to, live first, on the same conditions as the role check, so a removed moderator loses the entry at once. The web shows it in the sidebar and on `/following`; each entry opens the channel or its tools in Studio → Chat (`?channel=<name>`). The mobile app doesn't list them yet.
+- **Channels you moderate** (December 25, 2026): `GET /api/me/moderating` lists the channels the signed-in person was appointed to, live first, on the same conditions as the role check, so a removed moderator loses the entry at once. The web shows it in the sidebar and on `/following`; each entry opens the channel or its tools in Studio → Chat (`?channel=<name>`). The mobile app lists them on its Following tab ([MOBILE.md](MOBILE.md)).
 
 ## Chat core (phase 4a) — October 3
 

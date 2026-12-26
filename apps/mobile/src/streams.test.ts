@@ -4,7 +4,7 @@ import test from "node:test";
 import { liveFirst, rotationOrder } from "./streams.ts";
 import { palette, themeFor } from "./theme.ts";
 import { isStreamCard, type StreamCard } from "./types.ts";
-import { absolute, playbackKey, takeItDownUrl } from "./urls.ts";
+import { absolute, manageUrl, playbackKey, takeItDownUrl } from "./urls.ts";
 
 function card(username: string, viewers: number): StreamCard {
   return {
@@ -22,6 +22,10 @@ test("discovery order stays put when a later stream has more viewers", () => {
 test("following list puts live channels first and keeps follow order within each group", () => {
   const rows = [{ user: { name: "a" } }, { user: { name: "b", live: true } }, { user: { name: "c", live: false } }, { user: { name: "d", live: true } }];
   assert.deepEqual(liveFirst(rows).map(row => row.user.name), ["b", "d", "a", "c"]);
+});
+
+test("Manage opens that channel's chat tools on the website", () => {
+  assert.equal(manageUrl("Lantern_Forge"), "https://sver.tv/studio/chat?channel=Lantern_Forge");
 });
 
 test("faction accents match the web faction colors", () => {
