@@ -5,6 +5,7 @@ import { Uptime } from "../../components/PlayerSettings";
 import { send } from "../../lib/client-api";
 import { fromBrowser } from "../../lib/languages";
 import { activityText, onAir, type Activity } from "../../lib/obs";
+import { Reactions } from "./Reactions";
 
 type Settings = { title: string; category_id: string | null; revision: number; mature?: boolean; language?: string | null };
 type Health = { input_kbps?: number | null; codec_warning?: boolean; bitrate_warning?: boolean; keyframe_seconds?: number | null; keyframe_warning?: boolean; b_frames?: boolean | null };
@@ -15,7 +16,7 @@ const ALERTS = [["follow", "Follow"], ["sub", "Subscription"], ["tribute", "Trib
 const when = (iso: string) => { const d = new Date(iso); return d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
 const FILTERS = [["", "Everything"], ["follow", "Follows"], ["sub", "Subscriptions"], ["tribute", "Tributes"], ["skill", "Skills"], ["raid", "Raids"]] as const;
 
-/** The OBS dock: on-air state, viewers and input health, Activity with replays, title and category, a highlight marker and alert tests. */
+/** The OBS dock: on-air state, viewers and input health, Activity with replays, title and category, a highlight marker, reaction clips and alert tests. */
 export function Dock({ username }: { username: string }) {
   const [data, setData] = useState<Stream | null>(null);
   const [seenAt, setSeenAt] = useState(0);
@@ -90,6 +91,7 @@ export function Dock({ username }: { username: string }) {
       <GamePicker value={form.category_id ?? ""} disabled={busy || !data.eligible} onChange={(category_id, mature) => setForm({ ...form, category_id, mature: mature || form.mature })} />
       <div className="row wrap"><button className="small" disabled={busy || !data.eligible || count < 1 || count > 140}>Save</button><button type="button" className="small quiet" disabled={busy} onClick={() => { setForm(data.settings); setNote(""); }}>Undo changes</button></div>
     </form>
+    <Reactions username={username} live={air.live} />
     <section className="panel stack" aria-label="Actions">
       <button type="button" className="small" disabled={busy || !air.live} onClick={() => act(() => send("POST", `/api/channels/${encodeURIComponent(username)}/marker`, {}), "Highlight marked.")}>Mark a highlight</button>
       <form className="row wrap" onSubmit={e => { e.preventDefault(); const kind = new FormData(e.currentTarget).get("kind"); void act(() => send("POST", "/api/me/overlays/test", { kind }), "Test sent to your overlay."); }}>

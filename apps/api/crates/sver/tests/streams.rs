@@ -46,6 +46,8 @@ mod catalog;
 mod chat;
 #[path = "streams/chat_social.rs"]
 mod chat_social;
+#[path = "streams/clip_moments.rs"]
+mod clip_moments;
 #[path = "streams/clip_uploads.rs"]
 mod clip_uploads;
 #[path = "streams/commands.rs"]
@@ -1274,6 +1276,7 @@ async fn exercise(e: &Env) {
     boards::exercise(e).await;
     crowd::exercise(e).await;
     moments::exercise(e).await;
+    clip_moments::exercise(e).await;
     gateway::exercise(e).await;
     rest::exercise(e).await;
     restream::exercise(e).await;

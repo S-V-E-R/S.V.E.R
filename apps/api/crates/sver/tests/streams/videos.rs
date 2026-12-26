@@ -1445,7 +1445,7 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
     )
     .await;
     let mut tx = e.app.db.begin().await.unwrap();
-    sver::videos::spotlight(&mut tx, "stream-owner", "synthetic-spotlight")
+    sver::videos::spotlight(&mut tx, "stream-owner", "synthetic-spotlight", true)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1486,7 +1486,7 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
     assert_eq!(suggestion.1, "PENDING");
     // A second lane featuring the same moment doesn't suggest it again.
     let mut tx = e.app.db.begin().await.unwrap();
-    sver::videos::spotlight(&mut tx, "stream-owner", "second-lane-spotlight")
+    sver::videos::spotlight(&mut tx, "stream-owner", "second-lane-spotlight", true)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1525,17 +1525,20 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
                 .unwrap()
         }
     };
-    sver::videos::auto::moment(&e.app, &broadcast, "room", "Chat is going off")
-        .await
-        .unwrap();
+    let offer = async |kind: &str, title: &str| {
+        e.sql("DELETE FROM auto_moments").await;
+        sver::videos::auto::moment(&e.app, &broadcast, kind, title, None, None)
+            .await
+            .unwrap();
+        sver::videos::auto::decide(&e.app).await.unwrap();
+    };
+    offer("room", "Chat is going off").await;
     assert_eq!(auto(e).await, vec![], "the spotlight already covers it");
     // The recording is under a minute, so anything is within the 2-minute gap: set the spotlight
     // aside as if it were a viewer's clip.
     e.sql("UPDATE videos SET request_key='synthetic-set-aside' WHERE request_key='magnet:synthetic-spotlight'")
         .await;
-    sver::videos::auto::moment(&e.app, &broadcast, "room", "Chat is going off")
-        .await
-        .unwrap();
+    offer("room", "Chat is going off").await;
     assert_eq!(
         auto(e).await,
         vec![("Chat is going off".to_string(), "PENDING".to_string())]
@@ -1547,9 +1550,7 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
     .await;
     e.sql("UPDATE video_settings SET auto_clips=false WHERE owner_id='stream-owner'")
         .await;
-    sver::videos::auto::moment(&e.app, &broadcast, "loud", "Loud moment")
-        .await
-        .unwrap();
+    offer("loud", "Loud moment").await;
     assert_eq!(auto(e).await, vec![], "off means no new suggestions");
     e.sql("UPDATE video_settings SET auto_clips=true WHERE owner_id='stream-owner'")
         .await;
@@ -1647,7 +1648,7 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
     let stale=e.request("POST",&format!("/api/videos/{video}/cuts"),json!({"kind":"CLIP","title":"Stale moment","start_ms":122000,"end_ms":128000,"request_id":uuid::Uuid::new_v4().to_string()}),true,true,false).await;
     assert_eq!(stale.0, StatusCode::SERVICE_UNAVAILABLE);
     let mut tx = e.app.db.begin().await.unwrap();
-    sver::videos::spotlight(&mut tx, "stream-owner", "stalled-spotlight")
+    sver::videos::spotlight(&mut tx, "stream-owner", "stalled-spotlight", true)
         .await
         .unwrap();
     tx.commit().await.unwrap();
