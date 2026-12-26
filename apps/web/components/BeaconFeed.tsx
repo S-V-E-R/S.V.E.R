@@ -229,6 +229,7 @@ function BeaconPlayer({ item, sound, onUnmute, ageAck, signedIn, credit = null }
   return <article className="beacon" aria-roledescription="Beacon" aria-label={`${b.title} by ${c.display_name}`}>
     <div className="beacon-video">
       {item.playback
+        // eslint-disable-next-line jsx-a11y/media-has-caption -- Beacons have no caption files yet
         ? <video ref={video} src={hd ? item.playback.hd : item.playback.sd} poster={item.thumbnail ?? undefined} autoPlay muted={!sound} loop playsInline preload="auto" controlsList="nodownload nofullscreen" disablePictureInPicture
             onPlay={() => setPaused(false)} onPause={() => setPaused(true)} onClick={tap} aria-label={sound ? "Pause or play" : "Unmute"} />
         : <div className="beacon-gate"><p role="status">{b.status === "PROCESSING" ? "This Beacon is still processing." : "This Beacon isn't available."}</p></div>}
@@ -236,6 +237,7 @@ function BeaconPlayer({ item, sound, onUnmute, ageAck, signedIn, credit = null }
       {item.playback && sound && <button type="button" className="beacon-paused" aria-pressed={paused} onClick={tap}>{paused ? "Paused" : "Pause"}</button>}
       <div className="beacon-caption">
         <h2>{b.title}</h2>
+        {b.paid_promotion && <p><span className="badge">Paid promotion</span></p>}
         <p>{c.username ? <Link href={`/${c.username}`}>@{c.username}</Link> : c.display_name}{b.category && <> · {b.category}</>}</p>
         {item.clipper?.username && <p className="muted">Clipped by <Link href={`/${item.clipper.username}`}>{item.clipper.display_name}</Link></p>}
         {item.charity && <p className="beacon-shine"><span className="eyebrow">Shine</span> {item.charity.name}{item.charity.url && <> · <DonateLink url={item.charity.url}>Donate</DonateLink></>}</p>}

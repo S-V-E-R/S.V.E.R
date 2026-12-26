@@ -143,7 +143,9 @@ pub(super) async fn page(
     let management = if manage {
         let applications:Vec<Value>=sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT jsonb_build_object('id',a.id,'user',{},'message',a.message,'created_at',a.created_at) FROM guild_applications a JOIN channel_users c ON c.id=a.user_id WHERE a.guild_id=$1 AND a.status='OPEN' ORDER BY a.created_at,a.id",profiles::chip_sql("c"))))
             .bind(&g.id).fetch_all(&mut *db).await?;
-        let events:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'action',e.action,'actor',(SELECT username FROM channel_users WHERE id=e.actor_id AND deleted_at IS NULL),'subject',(SELECT username FROM channel_users WHERE id=e.subject_id AND deleted_at IS NULL),'created_at',e.created_at) FROM guild_events e WHERE e.guild_id=$1 ORDER BY e.id DESC LIMIT 100").bind(&g.id).fetch_all(&mut *db).await?;
+        // Staff actions (from /admin/guilds, and an offer cancelled by a staff reassignment in the
+        // same transaction) show "Staff", not who acted.
+        let events:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'action',e.action,'actor',CASE WHEN e.actor_id IS NOT NULL AND (e.action IN ('verify','decline_verification','unverify','approve_emblem','remove_emblem','disband','reset','rename','reassign_owner') OR e.action='transfer_cancelled' AND EXISTS(SELECT 1 FROM guild_events r WHERE r.guild_id=e.guild_id AND r.actor_id=e.actor_id AND r.action='reassign_owner' AND r.created_at=e.created_at)) THEN 'Staff' ELSE (SELECT username FROM channel_users WHERE id=e.actor_id AND deleted_at IS NULL) END,'subject',(SELECT username FROM channel_users WHERE id=e.subject_id AND deleted_at IS NULL),'created_at',e.created_at) FROM guild_events e WHERE e.guild_id=$1 ORDER BY e.id DESC LIMIT 100").bind(&g.id).fetch_all(&mut *db).await?;
         let blocks:Vec<String>=sqlx::query_scalar("SELECT c.username FROM guild_blocks b JOIN channel_users c ON c.id=b.user_id WHERE b.guild_id=$1 AND c.deleted_at IS NULL ORDER BY lower(c.username)").bind(&g.id).fetch_all(&mut *db).await?;
         let verification:Option<Value>=sqlx::query_scalar("SELECT jsonb_build_object('status',status,'note',note) FROM guild_verification WHERE guild_id=$1").bind(&g.id).fetch_optional(&mut *db).await?;
         let mut value = json!({"applications":applications,"events":events,"blocks":blocks,"verification":verification});
@@ -212,6 +214,9 @@ pub async fn followed_members(
     Ok(sqlx::query_as("SELECT m.user_id,max(f.created_at),jsonb_agg(jsonb_build_object('slug',g.slug,'name',g.name)) FROM guild_follows f JOIN guilds g ON g.id=f.guild_id AND g.status='ACTIVE' JOIN guild_members m ON m.guild_id=g.id WHERE f.user_id=$1 AND m.user_id<>$1 GROUP BY m.user_id")
         .bind(user).fetch_all(db).await?)
 }
+/// `notify_allowed` as a condition on a `notifications n` row, for queries over many rows: true when
+/// it has no guild. Keep the two in step.
+pub const NOTIFY_ALLOWED: &str = "(n.guild_id IS NULL OR (EXISTS(SELECT 1 FROM guilds g WHERE g.id=n.guild_id AND g.status='ACTIVE') AND NOT EXISTS(SELECT 1 FROM guild_mutes m WHERE m.guild_id=n.guild_id AND m.user_id=n.user_id)))";
 pub async fn notify_allowed(db: &mut PgConnection, guild: &str, user: &str) -> Res<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM guilds WHERE id=$1 AND status='ACTIVE') AND NOT EXISTS(SELECT 1 FROM guild_mutes WHERE guild_id=$1 AND user_id=$2)")
         .bind(guild).bind(user).fetch_one(db).await?)

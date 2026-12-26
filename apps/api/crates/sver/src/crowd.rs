@@ -39,14 +39,6 @@ struct Poll {
 }
 const POLL: &str = "SELECT id,kind,question,options,ends_at,status,winner FROM polls";
 
-async fn channel(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
-}
-
 /// A poll's public state with live results (vote counts, and pools for predictions).
 async fn poll_json(db: &mut PgConnection, id: &str) -> Res<Value> {
     // POLL is fixed SQL; the id is bound.
@@ -110,7 +102,7 @@ async fn state(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let viewer = profiles::viewer(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
     let mut out =
@@ -183,7 +175,7 @@ async fn start(
     Path(name): Path<String>,
     Json(input): Json<Start>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (actor, role) =
         moderation::actor_any(&app, &headers, &jar, &channel, "channel:run").await?;
     let prediction = match input.kind.as_str() {
@@ -278,7 +270,7 @@ async fn vote(
     Json(input): Json<Vote>,
 ) -> Res<Json<Value>> {
     let user = crate::devapps::viewer(&app, &headers, &jar).await?;
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     if channel == user.id {
         return Err(Fail::bad("You run this poll, so you can't vote in it."));
     }
@@ -342,7 +334,7 @@ async fn close(
     Path((name, id)): Path<(String, String)>,
     Json(input): Json<Close>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (actor, role) =
         moderation::actor_any(&app, &headers, &jar, &channel, "channel:run").await?;
     let mut tx = app.db.begin().await?;
@@ -651,7 +643,7 @@ async fn update(
     Path((name, id)): Path<(String, String)>,
     Json(input): Json<Update>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     moderation::actor(&app, &jar, &channel).await?;
     if !(-1_000_000_000..=1_000_000_000).contains(&input.amount) {
         return Err(Fail::field("amount", "That number is too large."));

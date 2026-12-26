@@ -8,6 +8,9 @@ export function merge(current: ChatMessage[], incoming: ChatMessage[]): ChatMess
   return [...byId.values()].sort((a, b) => a.seq - b.seq).slice(-100);
 }
 
+/** A chat that now begins later than it did: a new stream cleared it (docs/LIVE_STREAMS.md, "Fresh chat each stream"). */
+export const newStream = (before: number | null, now: number) => before !== null && now > before;
+
 /** Subscriber badge milestones: 1, 3, 6, 9 and 12 months, then each further year (docs/SUPPORT.md). */
 export function subBadge(months: number) {
   if (months >= 24) return `${Math.floor(months / 12)} years`;

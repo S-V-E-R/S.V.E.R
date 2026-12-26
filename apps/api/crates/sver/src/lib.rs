@@ -1,3 +1,6 @@
+//! The whole API crate. `Config`, `router` and `boundaries` (the request checks) are in this file;
+//! `main.rs` starts the background loops, and `jobs::tick` runs the maintenance pass every 30 seconds.
+//! Integration tests are in `tests/`; README.md's "Where to find a feature" maps features to modules.
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -18,6 +21,7 @@ pub mod ads;
 pub mod adserve;
 pub mod alerts;
 pub mod analytics;
+pub mod app_store;
 pub mod auth;
 pub mod bans;
 pub mod beacons;
@@ -44,6 +48,7 @@ pub mod jobs;
 pub mod ledger;
 pub mod lights;
 pub mod linked_chat;
+pub mod low_quality;
 pub mod magnet;
 pub mod media;
 pub mod moderation;
@@ -58,7 +63,6 @@ pub mod persona;
 pub mod playback;
 pub mod plays;
 pub mod probe;
-pub mod profile_import;
 pub mod profile_jobs;
 pub mod profiles;
 pub mod progression;
@@ -78,6 +82,7 @@ pub mod squads;
 pub mod staff_console;
 pub mod staff_push;
 pub mod staff_streams;
+pub mod store;
 pub mod streams;
 pub mod stripe;
 pub mod studio;
@@ -158,8 +163,12 @@ pub struct Config {
     /// Expo push service. Fixed; device tokens never choose the URL.
     pub expo_push_url: String,
     pub stripe: stripe::Config,
+    /// App Store and Google Play packs (app_store.rs).
+    pub app_store: app_store::Config,
     pub videos: videos::Config,
     pub beacons: beacons::Config,
+    /// ClamAV's clamd (`host:port`) for store uploads. Production refuses uploads without it.
+    pub store_clamd: Option<String>,
 }
 impl Config {
     pub fn from_env() -> std::result::Result<Self, String> {
@@ -246,8 +255,10 @@ impl Config {
             expo_access_token: env("EXPO_ACCESS_TOKEN"),
             expo_push_url: "https://exp.host/--/api/v2/push/send".into(),
             stripe: stripe::Config::from_env(production)?,
+            app_store: app_store::Config::from_env()?,
             videos: videos::Config::from_env(production)?,
             beacons: beacons::Config::from_env(production)?,
+            store_clamd: Some(env("STORE_CLAMD_ADDR")).filter(|a| !a.is_empty()),
             youtube_oembed_url: "https://www.youtube.com/oembed".into(),
             soundcloud_oembed_url: "https://soundcloud.com/oembed".into(),
             thumbnail_hosts: vec!["ytimg.com".into(), "sndcdn.com".into()],
@@ -274,6 +285,8 @@ pub struct App {
     pub chat: chat::Hub,
     /// Direct-message events (`dm:{user}`), apart from the busy chat bus.
     pub dms: chat::Hub,
+    /// Channels whose S.V.E.R Desktop has game control on, and the gateway sessions that said so.
+    pub game_control: gateway::GameControl,
 }
 impl App {
     pub async fn new(db: PgPool, config: Config) -> Result<Self> {
@@ -290,6 +303,7 @@ impl App {
             dummy_hash: Arc::new(security::hash_sync(&security::token())?),
             chat: chat::Hub::default(),
             dms: chat::Hub::default(),
+            game_control: Default::default(),
         })
     }
 }
@@ -401,6 +415,10 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
         && req.uri().path() != "/api/notifications/unsubscribe"
         // Stripe posts webhooks without an Origin; the signature is checked in support::webhook.
         && req.uri().path() != "/api/stripe/webhook"
+        // App Store and Google Play notifications post without an Origin; they sit behind a secret
+        // path segment, and app_store.rs only re-reads the purchase from the store's API.
+        && !req.uri().path().starts_with("/api/store/apple/notifications/")
+        && !req.uri().path().starts_with("/api/store/google/notifications/")
         // Twitch EventSub posts without an Origin; its HMAC signature is checked in linked_chat.
         && req.uri().path() != "/api/integrations/twitch/eventsub"
         // Kick posts chat webhooks without an Origin; its RSA signature is checked in linked_chat.
@@ -418,7 +436,7 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
     {
         return Error::denied("Invalid request origin.").into_response();
     }
-    // A banned account keeps only security, standing and appeal writes (bans::blocked_write).
+    // A banned account keeps only security, standing, appeal and cancel writes (bans::blocked_write).
     if !media_hook
         && !matches!(
             *req.method(),
@@ -432,7 +450,7 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
         .await
     {
         return Error::denied(
-            "Your account is banned. You can still manage account security, view your standing and appeal.",
+            "Your account is banned. You can still manage account security, view your standing, appeal and cancel subscriptions in your wallet.",
         )
         .into_response();
     }
@@ -532,6 +550,7 @@ pub fn router(app: App) -> Router {
             get(oauth::signup_details).post(oauth::finish_signup),
         )
         .route("/api/auth/oauth/{provider}/callback", get(oauth::callback))
+        .route("/api/auth/app-exchange", post(oauth::app_exchange))
         .route(
             "/api/auth/oauth/{provider}",
             axum::routing::delete(oauth::unlink),
@@ -557,6 +576,7 @@ pub fn router(app: App) -> Router {
         .merge(ravens_eye::routes())
         .merge(achievements::routes())
         .merge(lights::routes())
+        .merge(store::routes())
         .merge(username_claims::routes())
         .merge(ads::routes())
         .merge(alerts::routes())
@@ -572,6 +592,7 @@ pub fn router(app: App) -> Router {
         .merge(take_down::routes())
         .merge(staff_push::routes())
         .merge(support::routes())
+        .merge(app_store::routes())
         .merge(subs::routes())
         .merge(open_data::routes())
         .merge(progression::routes())

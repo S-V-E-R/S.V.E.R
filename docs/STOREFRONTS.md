@@ -7,7 +7,7 @@ Joe's plan of December 4, 2026, checked the same day against this repo, the lega
 - Uploads are scanned by ClamAV (`clamd`) running on the server beside the API.
 - Stripe Tax isn't set up on the live account yet, so store sales stay switched off until tax registration is done.
 
-**What it revives:** the Profiles triage archived the legacy shop and storefront tabs ([PROFILES_PARITY.md](PROFILES_PARITY.md)). Booths bring them back as their own feature. Module 2 stays closed.
+**What it revives:** the Profiles spec had archived the legacy shop and storefront tabs. Booths bring them back as their own feature. Module 2 stays closed.
 
 ## The shape
 
@@ -35,7 +35,7 @@ Fourthwall is the seller of record for merch, so S.V.E.R carries no shipping, re
 
 | Need | How |
 | --- | --- |
-| Storage | A private bucket or prefix with its own env vars, kept apart from public profile media. The S3 client in `media.rs` already does uploads (`presign_put`). |
+| Storage | The private recording store (the `videos` storage), kept apart from public profile media: uploads land in `store-uploads/`, files that pass the checks live under `store/{product}/`. The S3 client in `media.rs` does the uploads (`presign_put`). The upload link doesn't enforce the 100 MB limit: the server checks the size after the upload. |
 | Delivery | The ticket-and-stream pattern of `videos/delivery.rs`: the API mints a short-lived sealed ticket (`security::seal` with its own purpose, as `videos::ticket` does) and streams the file with HTTP Range support. The download limit is checked, and one `download_events` row written, when a ticket is minted, not on each file request, because Range turns one download into many requests. Delivery refuses a revoked entitlement and any version whose scan isn't clean. A Library page lists purchases and re-downloads. |
 | Upload checks | Size limits, SHA-256, magic-byte checks (pattern: `media::sniff`), a malware scan and zip inspection that rejects executables and scripts in overlay packs. The scanner, zip inspector and quarantine state are new work. Scanning runs in its own lease-based worker modeled on `videos/worker.rs` (its own `*_jobs` table, `FOR UPDATE SKIP LOCKED`, its own loop in `main.rs`), not in the 30-second `jobs::tick`. |
 | Stolen assets | An indexed SHA-256 across every seller's files blocks exact copies. Near-copies of images can use `media::frames::image_hash` on PNGs and previews, sent to staff review. That needs a policy decision, and it won't catch zips, fonts or cropped copies. |
@@ -102,6 +102,29 @@ S.V.E.R's own Fourthwall shop sells crest and faction merch and keeps the margin
 5. MERCH.md's rule stays: buying merch never changes faction influence, MAGNet, tiers or progression.
 
 Before launch: Joe signs Fourthwall's terms, and a lawyer updates the Terms of Service, privacy policy (addresses go to Fourthwall) and refund policy.
+
+## Phase 1 progress
+
+**Built (API):**
+- Booths: `GET`/`PUT /api/me/booth`. Opening one needs the earning rule (`support::can_earn`).
+- Listings, from draft to listed or unlisted: `/api/me/store/products`. Slugs are fixed, and up to 6 preview images are stored at setup-photo sizes.
+- File versions. Browsers upload to `store-uploads/{file}` in the private recording store; only a file that passes is copied to its own key under `store/{product}/`, so what's served is what was checked. A listing with an open report can't be deleted (it can be unlisted). Up to 20 versions per listing, not counting rejected ones.
+- The scan worker (`store::scan_one`, its own loop in `main.rs`). In order, it checks size (100 MB), file type and that the file name's extension matches it, a ZIP hidden after another type, and ZIP contents (programs, scripts including OBS Lua ones, disk images, nested archives, unsafe or mismatched names, a directory whose size, counts and offset disagree, encryption, ZIP64). Storage and clamd failures are retried 5 times, then the file is rejected. Then it sends the file to clamd with INSTREAM (`STORE_CLAMD_ADDR`), and last refuses exact copies of another booth's files.
+- Private objects are deleted through a queue (`store_file_deletions`, drained by `store::maintain` in the same loop): staged uploads, deleted listings and erased accounts. Take It Down removes a listing's preview image.
+- Public booth and item reads: `GET /api/store/{username}[/{slug}]`.
+- `store_product` reports, with staff removal and restore.
+- The "Store sales" switch, seeded off.
+
+**Built (web):**
+- Studio → Store (`/studio/store`, under Earnings): open or close the booth, create listings, edit them, add preview images, upload file versions with progress, watch the checks finish, and delete a listing.
+- The booth page `/store/{username}` and the item page `/store/{username}/{slug}`. Both wear the owner's faction, have share links and previews, and the item page has a report button. They say checkout isn't open yet.
+- `store` is in `STATIC` in `proxy.ts`, and a `store` branch sends old or miscased names to the current booth (302 during a rename hold, 308 for casing).
+
+**Next:** cart, Checkout and the ledger; Library downloads; line refunds; the official store link. The `/store` mall page and booth sitemap entries need their own API reads; product JSON-LD comes with Checkout, once there is an offer to describe.
+
+**Server setup before uploads open:** install ClamAV's `clamd` and `freshclam` on the API host, set these in `clamd.conf`, then set `STORE_CLAMD_ADDR=127.0.0.1:3310`: `TCPSocket 3310`, `TCPAddr 127.0.0.1`, `StreamMaxLength 100M`, `MaxFileSize 500M`, `MaxScanSize 1000M` and `AlertExceedsMax yes`. The last one is required: without it clamd skips what is past its limits and still answers OK, so a pack that unpacks too large would count as clean. With it, such a pack is refused. Until then, production refuses store uploads (503). On S3, add a bucket lifecycle rule that expires `store-uploads/` after 2 days, for uploads that were started and never finished. The API deletes a finished or refused upload itself, 20 minutes later, when its upload link has expired.
+
+**Not built yet:** checking that a seller is in the US. No seller country is stored today; Checkout will read it from the Stripe account. Booth reports (a booth has no text of its own yet).
 
 ## Booths, the mall and sharing
 
@@ -270,7 +293,7 @@ Migration numbers are picked at build time, above the ranges other branches hold
 
 ## Tax
 
-- **Who files 1099s:** our docs say Stripe handles streamers' tax forms ([SUPPORT.md](SUPPORT.md), [ADMIN.md](ADMIN.md), `/studio/payouts`). Stripe's Connect docs say Stripe files 1099-K only where it controls pricing; otherwise, as with our Express accounts, the platform files them. This already applies to subscriptions and tributes. Ask Stripe and an accountant.
+- **Who files 1099s:** Stripe's Connect docs say Stripe files 1099-K only where it controls pricing; otherwise, as with our Express accounts, the platform files them. This already applies to subscriptions and tributes ([SUPPORT.md](SUPPORT.md), "Taxes"). Ask Stripe and an accountant.
 - **Forms:** royalties go on 1099-MISC box 2 from $10. Services go on 1099-NEC from $2,000 for 2026. Commissions look like services; digital goods may be sales of copies rather than royalties. An accountant decides.
 - **International sellers:** withholding only applies to US-source royalties, and S.V.E.R would be the withholding agent filing 1042 and 1042-S itself, because Stripe doesn't. That reverses SUPPORT.md's "S.V.E.R doesn't withhold taxes". Launch with US sellers only.
 - **Sales tax:** many states make a marketplace facilitator collect sales tax on digital goods it sells, so S.V.E.R tracks thresholds from the first sale.

@@ -385,6 +385,69 @@ async fn growth(e: &Env) {
         !body.to_string().contains("VaOwner") && body.get("channels").is_none(),
         "{body}"
     );
+
+    // The split: staff and SVER Plays activity is in the totals but not in `community`.
+    let plays: Option<String> = sqlx::query_scalar("SELECT channel_id FROM plays_runtime")
+        .fetch_optional(&e.app.db)
+        .await
+        .unwrap();
+    match plays {
+        Some(_) => e.sql("UPDATE plays_runtime SET channel_id='va-rival'").await,
+        None => e.sql("INSERT INTO plays_runtime(channel_id,game,bridge_hash) VALUES('va-rival','Synthetic game',repeat('0',64))").await,
+    }
+    let read = || get("/api/growth", Some(format!("Bearer {token}")));
+    let before = read().await.1;
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,confirmed_live_at,publisher_started_at,startup_deadline,alert_state) VALUES('va-plays','va-rival','va-plays',1,'LIVE','s','v','c',now()-interval '2 hours',now()-interval '2 hours',now(),now(),'skipped')").await;
+    e.sql("INSERT INTO watch_visits(broadcast_id,channel_id,viewer_key,source,follower,started_at,last_at,seconds,counted) VALUES
+        ('va-live','va-owner','b:split-guest','home',false,now()-interval '60 minutes',now()-interval '30 minutes',1800,true),
+        ('va-live','va-owner','u:va-staff','home',false,now()-interval '60 minutes',now()-interval '30 minutes',1800,true),
+        ('va-plays','va-rival','b:split-plays','home',false,now()-interval '60 minutes',now()-interval '30 minutes',1800,true)").await;
+    e.sql("INSERT INTO chat_messages(id,channel_id,author_id,body) VALUES('va-m1','va-owner','va-fan','hi'),('va-m2','va-owner','va-staff','hi'),('va-m3','va-rival','va-fan','hi')").await;
+    e.sql("INSERT INTO follows(follower_id,following_id) VALUES('va-staff','va-owner'),('va-rival','va-owner')").await;
+    let after = read().await.1;
+    let added = |key: &str| {
+        let gain = |v: &Value, w: &Value| v[key].as_i64().unwrap() - w[key].as_i64().unwrap();
+        (
+            gain(&after, &before),
+            gain(&after["community"], &before["community"]),
+        )
+    };
+    for (key, expected) in [
+        ("viewers", (3, 1)),
+        ("visits", (3, 1)),
+        ("chat_messages", (3, 1)),
+        ("follows_total", (2, 0)),
+        ("streams_live", (1, 0)),
+        ("streams_started", (1, 0)),
+    ] {
+        assert_eq!(added(key), expected, "{key}: {after}");
+    }
+    assert_eq!(
+        (&after["plays"]["viewers"], &after["plays"]["live_hours"]),
+        (&json!(1), &json!(2.0)),
+        "{after}"
+    );
+    assert!(
+        after["accounts_total"].as_i64().unwrap()
+            >= after["community"]["accounts_total"].as_i64().unwrap() + 2,
+        "{after}"
+    );
+    e.sql("DELETE FROM follows WHERE follower_id IN ('va-staff','va-rival') AND following_id='va-owner'").await;
+    e.sql("DELETE FROM chat_messages WHERE id IN ('va-m1','va-m2','va-m3')")
+        .await;
+    e.sql("DELETE FROM watch_visits WHERE viewer_key IN ('b:split-guest','u:va-staff')")
+        .await;
+    e.sql("DELETE FROM broadcasts WHERE id='va-plays'").await;
+    match plays {
+        Some(id) => {
+            sqlx::query("UPDATE plays_runtime SET channel_id=$1")
+                .bind(id)
+                .execute(&e.app.db)
+                .await
+                .unwrap();
+        }
+        None => e.sql("DELETE FROM plays_runtime").await,
+    }
     unsafe { std::env::remove_var("GROWTH_TOKEN") };
 }
 
@@ -555,11 +618,10 @@ async fn depth(e: &Env) {
         series[164]
     );
     assert_eq!(series[363]["visits"], json!(1000));
-    assert!(
-        series[364]["visits"].as_i64().unwrap() >= 12,
-        "{}",
-        series[364]
-    );
+    // In the first hour after midnight UTC, the visits above belong to yesterday.
+    let today: i64 = sqlx::query_scalar("SELECT count(*) FROM watch_visits WHERE channel_id='va2-owner' AND counted AND started_at>=date_trunc('day',now())")
+        .fetch_one(&e.app.db).await.unwrap();
+    assert_eq!(series[364]["visits"], json!(today), "{}", series[364]);
     let current = &year["kpis"]["current"];
     assert!(
         current["watch_hours"].as_f64().unwrap() >= 2.0 + 6.0,
@@ -574,7 +636,7 @@ async fn depth(e: &Env) {
     // Going live opened its category span; name it.
     e.sql("UPDATE broadcast_categories SET name='Va2 Game' WHERE broadcast_id='va2-live'")
         .await;
-    e.sql("INSERT INTO integrity_snapshots(broadcast_id,taken_at,raw,counted,trusted,excluded,pending) VALUES('va2-live',now()-interval '30 minutes',8,5,1,2,0)").await;
+    e.sql("INSERT INTO integrity_snapshots(broadcast_id,taken_at,raw,counted,trusted,excluded,pending) VALUES('va2-live',now()-interval '30 minutes',8,6,1,2,0)").await;
     let (status, stream) = get(e, "/api/me/analytics/broadcasts/va2-live", &owner).await;
     assert_eq!(status, StatusCode::OK, "{stream}");
     let minutes = stream["minutes"].as_array().unwrap();

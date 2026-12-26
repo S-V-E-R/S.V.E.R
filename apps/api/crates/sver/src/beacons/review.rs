@@ -75,13 +75,32 @@ pub async fn hide(db: &mut PgConnection, id: &str) -> Res<Value> {
         .await?;
     Ok(json!({"previous": was.unwrap_or(true)}))
 }
+/// Ends one reason a Beacon is hidden: a removal request, a copyright removal or a frame match.
+/// Close that request, case or report first: the Beacon returns only when no other still holds it.
 pub async fn unhide(db: &mut PgConnection, id: &str, previous: &Value) -> Res<()> {
-    if previous["previous"] == false {
-        sqlx::query("UPDATE beacons SET hidden=false,revision=revision+1 WHERE id=$1 AND status NOT IN ('DELETING','DELETED')")
-            .bind(id)
-            .execute(db)
-            .await?;
+    let later: Option<bool> = sqlx::query_scalar("SELECT unhide_later FROM beacons WHERE id=$1 AND status NOT IN ('DELETING','DELETED') FOR UPDATE")
+        .bind(id)
+        .fetch_optional(&mut *db)
+        .await?;
+    let Some(later) = later else {
+        return Ok(());
+    };
+    if previous["previous"] != false && !later {
+        return Ok(());
     }
+    // A request that repeats one already dismissed never hides the Beacon (docs/TAKE_IT_DOWN.md), so
+    // it doesn't keep it hidden either. One that outlived its account or clip never returns.
+    let kept: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM copyright_cases WHERE beacon_id=$1 AND status IN ('REMOVED','COUNTER_PENDING','COUNTER','LITIGATION')) OR EXISTS(SELECT 1 FROM reports WHERE target_type='beacon' AND target_id=$1 AND reason='removal_match' AND status='OPEN') OR EXISTS(SELECT 1 FROM take_down_targets t JOIN take_down_requests r ON r.id=t.request_id WHERE t.kind='beacon' AND t.target_id=$1 AND r.status IN ('received','under_review') AND NOT EXISTS(SELECT 1 FROM take_down_targets p JOIN take_down_requests d ON d.id=p.request_id WHERE p.kind='beacon' AND p.target_id=$1 AND d.status='not_removed' AND d.resolved_at<r.received_at)) OR EXISTS(SELECT 1 FROM beacons b LEFT JOIN videos v ON v.id=b.clip_id WHERE b.id=$1 AND (b.owner_id IS NULL OR v.status IN ('DELETING','DELETED','EXPIRED')))")
+        .bind(id)
+        .fetch_one(&mut *db)
+        .await?;
+    sqlx::query(
+        "UPDATE beacons SET hidden=hidden AND $2,unhide_later=$2,revision=revision+1 WHERE id=$1",
+    )
+    .bind(id)
+    .bind(kept)
+    .execute(db)
+    .await?;
     Ok(())
 }
 /// A valid removal request: every copy goes and exact copies are blocked from publishing again.
@@ -120,7 +139,10 @@ async fn staff_hide(
     if matches!(beacon.status.as_str(), "DELETING" | "DELETED") {
         return Err(Fail::missing());
     }
-    sqlx::query("UPDATE beacons SET hidden=$2,revision=revision+1 WHERE id=$1")
+    // Hiding your own Beacon is fine; returning it is another admin's call when there is one.
+    let owners: Vec<String> = beacon.owner_id.into_iter().collect();
+    let self_review = !input.hidden && crate::safety::self_review(&mut tx, &owners, &actor).await?;
+    sqlx::query("UPDATE beacons SET hidden=$2,unhide_later=false,revision=revision+1 WHERE id=$1")
         .bind(&id)
         .bind(input.hidden)
         .execute(&mut *tx)
@@ -138,7 +160,7 @@ async fn staff_hide(
         &[],
         &reason,
         json!({}),
-        false,
+        self_review,
     )
     .await?;
     tx.commit().await?;

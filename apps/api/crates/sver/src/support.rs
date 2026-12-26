@@ -2,7 +2,7 @@
 //! Valor by Stripe Checkout, and the Stripe webhook that turns payments, refunds and disputes into
 //! ledger entries. Tributes are chat messages (chat::send_from) that spend Valor.
 use crate::{
-    App, ledger,
+    App, auth, ledger,
     profiles::{self, Fail, Res},
     security as sec, stripe,
 };
@@ -29,7 +29,7 @@ pub const PACKS: [(i64, i64); 7] = [
     (9_999, 11_500),
 ];
 /// Purchases by an account aged 13 to 17 are capped at $50 a calendar month.
-const MINOR_CAP_CENTS: i64 = 5_000;
+pub(crate) const MINOR_CAP_CENTS: i64 = 5_000;
 
 /// Age in whole years from the date of birth; None when it isn't on file.
 pub(crate) async fn age(db: &mut PgConnection, user: &str) -> Res<Option<i32>> {
@@ -41,25 +41,100 @@ pub(crate) async fn age(db: &mut PgConnection, user: &str) -> Res<Option<i32>> {
     .await?)
 }
 
-/// Who can earn: verified, authenticator 2FA, and Stripe onboarding (with the tax form) finished.
+/// Whether a suspension or restriction is running: nothing new is earned until it ends.
+pub(crate) async fn restricted(db: &mut PgConnection, user: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM profiles WHERE user_id=$1 AND restricted_until>now())",
+    )
+    .bind(user)
+    .fetch_one(db)
+    .await?)
+}
+/// Whether a restriction with no end date is running (a ban for good, or a restriction until
+/// further review): no card subscription renews from or to the account while it does.
+pub(crate) async fn restricted_for_good(db: &mut PgConnection, user: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM profiles WHERE user_id=$1 AND restricted_until>=$2)",
+    )
+    .bind(user)
+    .bind(crate::safety::indefinite())
+    .fetch_one(db)
+    .await?)
+}
+/// Refuses a renewal that `stop_restricted` (subs.rs, supporters.rs) would stop straight away.
+pub(crate) async fn ensure_can_renew(db: &mut PgConnection, user: &str) -> Res<()> {
+    if restricted_for_good(db, user).await? {
+        return Err(Fail::denied(
+            "A card subscription can't renew while your account is restricted. See Settings, Account standing.",
+        ));
+    }
+    Ok(())
+}
+/// Why a restricted member's own subscriptions stop, without saying what the restriction is for.
+pub(crate) fn standing_reason(app: &App) -> String {
+    format!(
+        "This follows a change to your account standing: see {}/settings/standing.",
+        app.config.origin
+    )
+}
+/// The one email about a card subscription that `stop_restricted` stopped. Nothing queues it again,
+/// so it is mail that a ban or a password change doesn't clear and that is retried for a week.
+pub(crate) async fn stopped_notice(
+    app: &App,
+    tx: &mut PgConnection,
+    user: &str,
+    what: &str,
+    why: &str,
+    paid_through: chrono::DateTime<chrono::Utc>,
+) -> Res<()> {
+    let last = if paid_through > chrono::Utc::now() {
+        format!(
+            "Your benefits last until {}.",
+            paid_through.format("%B %-d, %Y")
+        )
+    } else {
+        "The month you paid for has ended.".to_owned()
+    };
+    let subject = format!("{what} won't renew");
+    let body = format!(
+        "{subject}. {why}\n\nYou won't be charged again. {last}\n\nYour subscriptions are listed at {}/wallet.",
+        app.config.origin
+    );
+    let email: Option<String> = sqlx::query_scalar(
+        "SELECT email FROM users WHERE id=$1 AND email_verified AND deleted_at IS NULL",
+    )
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(email) = email {
+        crate::jobs::queue_address(app, tx, Some(user), &email, &subject, &body).await?;
+    }
+    Ok(())
+}
+/// Who can earn: verified, authenticator 2FA, Stripe onboarding finished, and
+/// not restricted.
 pub async fn can_earn(db: &mut PgConnection, owner: &str) -> Res<bool> {
+    if restricted(db, owner).await? {
+        return Ok(false);
+    }
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM payout_accounts p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1 AND p.details_submitted AND u.email_verified AND u.mfa_enabled AND u.deleted_at IS NULL)")
         .bind(owner).fetch_one(db).await?)
 }
 
 // ---- Wallet and Valor packs ----
 
-/// What an account spends by card this calendar month (UTC), for the under-18 cap: checkouts
-/// (open ones too, since they expire after 30 minutes, so two tabs can't pass the cap), renewals
-/// already charged, and renewals of card subscriptions still due before the month ends, so a
-/// purchase can't leave a later renewal over the cap.
-async fn month_cents(db: &mut PgConnection, user: &str) -> Res<i64> {
+/// What an account spends this calendar month (UTC), for the under-18 cap: checkouts (open ones
+/// too, since they expire after 30 minutes, so two tabs can't pass the cap), renewals already
+/// charged, renewals of card subscriptions still due before the month ends, so a purchase can't
+/// leave a later renewal over the cap, and App Store and Google Play packs (with purchases the
+/// pre-check let through in the last 30 minutes, like open checkouts).
+pub(crate) async fn month_cents(db: &mut PgConnection, user: &str) -> Res<i64> {
     Ok(sqlx::query_scalar("WITH m AS (SELECT date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS start) SELECT ( \
         (SELECT COALESCE(sum(amount_cents),0) FROM checkout_sessions, m WHERE user_id=$1 AND status IN ('open','paid') AND created_at>=m.start) \
         + (SELECT COALESCE(sum(amount_cents),0) FROM sub_invoices, m WHERE user_id=$1 AND renewal AND created_at>=m.start) \
         + (SELECT COALESCE(sum(amount_cents),0) FROM platform_invoices, m WHERE user_id=$1 AND renewal AND created_at>=m.start) \
         + (SELECT COALESCE(sum(($2::bigint[])[tier]),0) FROM channel_subs, m WHERE user_id=$1 AND stripe_subscription IS NOT NULL AND NOT cancel_at_period_end AND paid_through>=now() AND paid_through<m.start+interval '1 month') \
-        + (SELECT COALESCE(sum(($3::bigint[])[coalesce(pending_tier,tier)]),0) FROM platform_subscriptions, m WHERE user_id=$1 AND stripe_subscription IS NOT NULL AND NOT cancel_at_period_end AND paid_through>=now() AND paid_through<m.start+interval '1 month') \
+        + (SELECT COALESCE(sum(($3::bigint[])[coalesce(pending_tier,tier)]),0) FROM platform_subscriptions, m WHERE user_id=$1 AND stripe_subscription IS NOT NULL AND NOT cancel_at_period_end AND paid_through>=now() AND paid_through<m.start+interval '1 month')         + (SELECT COALESCE(sum(cents),0) FROM store_purchases, m WHERE user_id=$1 AND created_at>=m.start)         + (SELECT COALESCE(sum(cents),0) FROM store_intents, m WHERE user_id=$1 AND created_at>=m.start AND created_at>now()-interval '30 minutes') \
         )::bigint")
         .bind(user).bind(&crate::subs::PRICES[..]).bind(&crate::supporters::PRICES[..]).fetch_one(db).await?)
 }
@@ -85,7 +160,7 @@ async fn reconcile(app: &App, user: &str) -> Res<()> {
             session["status"].as_str(),
             session["payment_status"].as_str(),
         ) {
-            (_, Some("paid" | "no_payment_required")) => paid(&mut tx, &session).await?,
+            (_, Some("paid" | "no_payment_required")) => paid(app, &mut tx, &session).await?,
             (Some("expired"), _) => {
                 process(app, &mut tx, "checkout.session.expired", &session).await?
             }
@@ -122,6 +197,7 @@ pub async fn wallet(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> 
         "allow_gifts": allow_gifts,
         "month_cents": if minor { Some(spent) } else { None },
         "cap_cents": if minor { Some(MINOR_CAP_CENTS) } else { None },
+        "store": crate::app_store::catalog(&app.config.app_store),
     })))
 }
 
@@ -291,10 +367,24 @@ pub async fn payouts(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>>
     })))
 }
 
+#[derive(Deserialize)]
+pub struct Proof {
+    code: String,
+}
 /// Creates the Express account on first use, then returns a Stripe-hosted link: onboarding until
 /// it's finished, the Express dashboard after. A guardian onboards for a creator aged 13 to 17.
-pub async fn payout_setup(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
-    let user = profiles::signed_in(&app, &jar).await?;
+/// Both links can change where the money goes, so this needs a recent sign-in and a fresh code.
+pub async fn payout_setup(
+    State(app): State<App>,
+    jar: CookieJar,
+    Json(input): Json<Proof>,
+) -> Res<Json<Value>> {
+    if input.code.len() > 64 {
+        return Err(Fail::bad("Invalid authenticator/recovery code."));
+    }
+    let (tx, user, _) = auth::sensitive(&app, &jar, &input.code).await?;
+    // The code is spent, and nothing stays locked while Stripe answers.
+    tx.commit().await?;
     profiles::ensure_verified(&user, "Verify your email address to set up payouts.")?;
     if !user.mfa_enabled {
         return Err(Fail::denied(
@@ -455,7 +545,7 @@ async fn process(app: &App, tx: &mut PgConnection, kind: &str, object: &Value) -
                 Some("paid" | "no_payment_required")
             ) =>
         {
-            paid(tx, object).await
+            paid(app, tx, object).await
         }
         "checkout.session.expired" => {
             sqlx::query(
@@ -611,7 +701,7 @@ type CheckoutRow = (Option<String>, i32, Option<i32>, String, Value, String);
 
 /// A paid checkout: a Valor pack credits the buyer and a gift grants its recipients. A card
 /// subscription is credited by its invoices instead (subs::invoice_paid).
-async fn paid(tx: &mut PgConnection, object: &Value) -> Res<()> {
+async fn paid(app: &App, tx: &mut PgConnection, object: &Value) -> Res<()> {
     let id = object["id"].as_str().unwrap_or_default();
     let row: Option<CheckoutRow> = sqlx::query_as(
         "SELECT user_id,amount_cents,valor,kind,detail,status FROM checkout_sessions WHERE id=$1 FOR UPDATE",
@@ -620,7 +710,7 @@ async fn paid(tx: &mut PgConnection, object: &Value) -> Res<()> {
     .fetch_optional(&mut *tx)
     .await?;
     // Not one of ours (another integration on the same Stripe account), or already handled.
-    let Some((user, cents, valor, kind, detail, status)) = row else {
+    let Some((user, cents, valor, kind, mut detail, status)) = row else {
         return Ok(());
     };
     if status == "paid" {
@@ -645,6 +735,29 @@ async fn paid(tx: &mut PgConnection, object: &Value) -> Res<()> {
     }
     if kind == "gift" {
         crate::subs::grant_gifts(tx, &detail).await?;
+        // Shares were set as Checkout opened. A streamer restricted since then earns nothing from
+        // the gift, and the stored share says so, so a refund takes nothing from them.
+        if let Some(mut shares) = shares_from(&detail["shares"]) {
+            for (member, share) in &mut shares {
+                if restricted(tx, member).await? {
+                    *share = 0;
+                }
+            }
+            detail["share_tenths"] = json!(shares.iter().map(|s| s.1).sum::<i64>());
+            detail["shares"] = shares.iter().map(|(m, s)| json!([m, s])).collect();
+            sqlx::query("UPDATE checkout_sessions SET detail=$2 WHERE id=$1")
+                .bind(id)
+                .bind(&detail)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // Faction influence counts a gifter watching as Checkout opened (docs/FACTIONS.md).
+        if let Some(gifter) = &user {
+            let watched: Vec<String> =
+                serde_json::from_value(detail["watched"].clone()).unwrap_or_default();
+            let settled = format!("checkout:{id}");
+            crate::factions::support(app, tx, &watched, gifter, &settled).await?;
+        }
     }
     if kind == "wall" {
         crate::seats::paid(tx, id, &detail, intent).await?;
@@ -687,8 +800,9 @@ async fn payment_of(
     let Some(intent) = object["payment_intent"].as_str() else {
         return Ok(None);
     };
+    // The Valor wallet comes from the ledger: the checkout forgets its buyer once they are erased.
     let checkout: Option<CheckoutRow> = sqlx::query_as(
-        "SELECT user_id,amount_cents,valor,kind,detail,status FROM checkout_sessions WHERE payment_intent=$1",
+        "SELECT coalesce((SELECT substr(e.account,7) FROM ledger_transactions t JOIN ledger_entries e ON e.transaction_id=t.id WHERE t.reference='checkout:'||s.id AND e.unit='valor' AND e.amount>0),s.user_id),s.amount_cents,s.valor,s.kind,s.detail,s.status FROM checkout_sessions s WHERE s.payment_intent=$1",
     )
     .bind(intent)
     .fetch_optional(&mut *tx)
@@ -765,15 +879,27 @@ async fn refunded(app: &App, tx: &mut PgConnection, object: &Value) -> Res<()> {
     // reversed twice (`disputed` does the same the other way round).
     let room = cents - disputed_cents(tx, &intent).await?;
     let (now, was) = (refunded.min(room).max(0), before.min(room).max(0));
-    post_pairs(
+    // A Valor pack: its wallet stays locked against spending while the refund is posted.
+    let wallet = pairs
+        .iter()
+        .find(|p| p.2 == "valor")
+        .map(|p| (p.0.clone(), p.3 * now / cents - p.3 * was / cents));
+    if let Some((wallet, _)) = &wallet {
+        ledger::lock(tx, wallet).await?;
+    }
+    let step = format!("refund:{intent}:{refunded}");
+    let posted = post_pairs(
         tx,
         "refund",
-        &format!("refund:{intent}:{refunded}"),
+        &step,
         json!({"payment_intent": intent, "refunded_cents": refunded}),
         &pairs,
         |amount| -(amount * now / cents - amount * was / cents).max(0),
     )
     .await?;
+    if let (true, Some((wallet, valor))) = (posted, wallet) {
+        claw_back_spent(tx, &step, &intent, &wallet, valor, false).await?;
+    }
     // An ad campaign reacts to partial refunds too (adnet.rs tells its own refunds apart).
     crate::adnet::refunded(tx, &intent, refunded).await?;
     if refunded == cents {
@@ -790,12 +916,12 @@ async fn disputed_cents(tx: &mut PgConnection, intent: &str) -> Res<i64> {
         .bind(intent).fetch_one(tx).await?)
 }
 
-/// Disputed Valor that was already spent: what it paid creators (tributes, Valor months and gifts)
-/// is taken back, newest spend first, for as much Valor as the dispute left the wallet short. The
+/// Disputed or refunded Valor that was already spent: what it paid creators (tributes, Valor months
+/// and gifts) is taken back, newest spend first, for as much Valor as that left the wallet short. The
 /// buyer's balance stays negative, so spending stays locked; a creator's earnings may go negative
 /// and are recovered from later earnings. Winning the dispute posts the same amounts back. The
-/// caller holds the wallet's lock.
-async fn claw_back_spent(
+/// caller holds the wallet's lock. Store refunds (app_store.rs) use it too.
+pub(crate) async fn claw_back_spent(
     tx: &mut PgConnection,
     dispute: &str,
     intent: &str,

@@ -33,6 +33,7 @@ function matching(emotes: ChannelEmote[], query: string) {
 }
 
 function EmoteSearch({ query, onQuery }: { query: string; onQuery: (query: string) => void }) {
+  // eslint-disable-next-line jsx-a11y/no-autofocus -- focus moves into the emote panel the viewer just opened, not on page load
   return <input type="search" className="dock-message" aria-label="Search emotes" placeholder="Search emotes" value={query} maxLength={60} autoFocus onChange={e => onQuery(e.target.value)} />;
 }
 
@@ -58,6 +59,7 @@ export function ChatDock({ username, account, emotes, outside = [], onOutsideRep
   const tabs: [Tab, string][] = dm ? [["signature", "Signature"]] : shared ? (rewards ? [...base, ["rewards", "Rewards"]] : base) : [...base, ["rewards", "Rewards"], ["skills", "Skills"]];
   const insert = (code: string) => { onEmote(code); setTab(null); };
   return <div className="chat-dock">
+    {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape bubbles up from the controls inside; the rule itself allows key handlers on a <dialog> element */}
     {tab && <div ref={panel} className="chat-dock-panel panel" role="dialog" aria-label={tabs.find(t => t[0] === tab)?.[1]} onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
       <div className="chat-dock-head"><strong ref={head} tabIndex={-1}>{tabs.find(t => t[0] === tab)?.[1]}</strong>
         <button type="button" className="small quiet chat-dock-close" aria-label="Close" onClick={close}>×</button></div>

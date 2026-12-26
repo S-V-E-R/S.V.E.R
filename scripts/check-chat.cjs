@@ -40,6 +40,10 @@ class Socket {
   emit(value) { this.onmessage({ data: JSON.stringify(value) }); }
 }
 global.WebSocket = Socket;
+global.CustomEvent = window.CustomEvent;
+// jsdom lays nothing out: the test says when the list's height changed.
+let resized;
+global.ResizeObserver = class { constructor(fn) { resized = fn; } observe() {} disconnect() {} };
 window.prompt = () => "Synthetic reason";
 const message = (id, body, extra = {}) => ({ id, seq: Number(id), author: { username: "Writer", display_name: "Writer" }, body, created_at: "2026-10-04T12:00:00Z", role: null, mentions: [], reply: null, ...extra });
 const first = message("1", "<img src=x onerror=alert(1)> @Viewer @Unknown hi@Viewer @@Viewer", { role: "owner", mentions: ["Viewer"] });
@@ -87,6 +91,16 @@ async function draft(value) {
 (async () => {
   try {
     await act(async () => root.render(React.createElement(Chat, { username: "Streamer", account: "Viewer" })));
+    const list = document.querySelector(".chat-messages");
+    Object.defineProperties(list, { scrollHeight: { value: 900 }, clientHeight: { value: 200 } });
+    list.scrollTop = 0; resized();
+    assert.equal(list.scrollTop, 900, "A list that changes height stays at the newest message");
+    list.scrollTop = 100;
+    await act(async () => list.dispatchEvent(new window.Event("scroll", { bubbles: true })));
+    resized();
+    assert.equal(list.scrollTop, 100, "unless the reader scrolled up");
+    list.scrollTop = 900;
+    await act(async () => list.dispatchEvent(new window.Event("scroll", { bubbles: true })));
     const socket = sockets.at(-1);
     await act(async () => { socket.onopen(); socket.emit({ type: "snapshot", ...snapshot }); });
     assert.equal(document.querySelector("img"), null, "Message and quote markup stays text");
@@ -142,6 +156,11 @@ async function draft(value) {
     await click(document.querySelector('[aria-label="Insert Wave"]'));
     assert.equal(document.querySelector("textarea").value, "Wave ");
     assert.equal(document.activeElement, document.querySelector("textarea"));
+    // Board events, game control among them, go on to the board.
+    const boards = [];
+    window.addEventListener("sver:board", e => boards.push(e.detail));
+    await act(async () => live.emit({ type: "game_control", on: true }));
+    assert.deepEqual(boards, [{ channel: "streamer", event: { type: "game_control", on: true } }]);
     await act(async () => live.emit({ type: "emotes", emotes: [] }));
     assert.equal(document.querySelectorAll("img").length, 0, "Removal drops the catalog and renders original codes as text");
     assert.match(document.querySelector(".chat-body").textContent, /^Wave wave/);
@@ -160,7 +179,41 @@ async function draft(value) {
     assert.equal(document.querySelector(".chat-gif img").getAttribute("src"), gif.play, "A tap plays it");
     assert.equal(document.querySelector(".chat-gif").getAttribute("aria-label"), "Victory, playing");
     assert.ok([...document.querySelectorAll("button")].some(b => b.textContent === "GIF"), "GIF button with access");
-    console.log("Chat UI passed: mentions/replies/pins/badges, emote exact tokens/case/escaping, insertion, catalog removal, reconnect, HTTP fallback and GIF stills.");
+    // A new stream clears the chat, even for a reader who had scrolled up; an ordinary reload keeps their lines.
+    const old = [message("11", "old one"), message("12", "old two")];
+    const lines = () => [...document.querySelectorAll(".chat-body")].map(n => n.textContent);
+    for (const [how, clear] of [
+      ["as it starts", async ws => ws.emit({ type: "snapshot", starts_after: 20, messages: [], pinned: null })],
+      ["after a dropped connection", async ws => {
+        // Run the page's delayed reconnect now; the new socket opens with the server's snapshot.
+        const wait = global.setTimeout;
+        let reconnect;
+        global.setTimeout = fn => { reconnect = fn; };
+        try { ws.onclose({ code: 1006 }); } finally { global.setTimeout = wait; }
+        reconnect();
+        assert.notEqual(sockets.at(-1), ws);
+        sockets.at(-1).onopen();
+        sockets.at(-1).emit({ type: "snapshot", ...snapshot });
+      }],
+    ]) {
+      snapshot = { starts_after: 10, messages: old, pinned: null };
+      await act(async () => root.render(React.createElement(Chat, { key: how, username: "Streamer", account: null })));
+      const ws = sockets.at(-1);
+      await act(async () => { ws.onopen(); ws.emit({ type: "snapshot", ...snapshot }); });
+      const box = document.querySelector(".chat-messages");
+      Object.defineProperties(box, { scrollHeight: { value: 900 }, clientHeight: { value: 200 } });
+      box.scrollTop = 100;
+      await act(async () => box.dispatchEvent(new window.Event("scroll", { bubbles: true })));
+      await act(async () => ws.emit({ type: "message", message: message("13", "newest") }));
+      assert.ok(button("New messages below"), "Scrolled up, a button says there are newer messages");
+      await act(async () => ws.emit({ type: "snapshot", starts_after: 10, messages: [message("13", "newest")], pinned: null }));
+      assert.deepEqual(lines(), ["old one", "old two", "newest"], "The same stream reloaded keeps a scrolled-up reader's lines");
+      snapshot = { starts_after: 20, messages: [], pinned: null };
+      await act(async () => clear(ws));
+      assert.deepEqual(lines(), [], `A new stream clears the chat ${how}`);
+      assert.equal(button("New messages below"), undefined);
+    }
+    console.log("Chat UI passed: mentions/replies/pins/badges, emote exact tokens/case/escaping, insertion, catalog removal, reconnect, HTTP fallback, GIF stills and a fresh chat each stream.");
   } finally {
     await act(async () => root.unmount());
     dom.window.close();

@@ -20,9 +20,10 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 /// Each switch and the name shown to people while it's off.
-pub const SWITCHES: [(&str, &str); 14] = [
+pub const SWITCHES: [(&str, &str); 16] = [
     ("signups", "Sign-ups"),
     ("going_live", "Going live"),
+    ("low_quality", "480p option"),
     ("restreaming", "Restreaming"),
     ("linked_chat_twitch", "Linked chat from Twitch"),
     ("linked_chat_youtube", "Linked chat from YouTube"),
@@ -35,6 +36,7 @@ pub const SWITCHES: [(&str, &str); 14] = [
     ("wall_sales", "Wall sales"),
     ("supporter_sales", "Supporter sales"),
     ("ad_sales", "Ad sales"),
+    ("store_sales", "Store sales"),
 ];
 fn label(name: &str) -> &'static str {
     SWITCHES

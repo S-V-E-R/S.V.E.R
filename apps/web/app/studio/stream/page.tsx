@@ -12,7 +12,7 @@ import { StudioPreview } from "../../../components/StudioPreview";
 
 /** A new channel's language defaults to the browser's (then "other"). */
 const defaultLanguage = () => fromBrowser(typeof navigator === "undefined" ? [] : navigator.languages)[0] ?? "other";
-type Settings = { title: string; category_id: string | null; revision: number; mature?: boolean; mature_locked?: boolean; language?: string | null; tags?: string[]; edited_by?: string | null };
+type Settings = { title: string; category_id: string | null; revision: number; mature?: boolean; mature_locked?: boolean; paid_promotion?: boolean; paid_promotion_live?: boolean; language?: string | null; tags?: string[]; edited_by?: string | null };
 type Health = { video_codec?: string | null; audio_codec?: string | null; width?: number | null; height?: number | null; input_kbps?: number | null; codec_warning?: boolean; bitrate_warning?: boolean; keyframe_seconds?: number | null; keyframe_warning?: boolean; b_frames?: boolean | null; captions?: boolean };
 type Detection = { available: boolean; on: boolean; category: string | null; suggestion: { category_id: string; name: string; mature: boolean } | null };
 type Stream = {
@@ -179,6 +179,8 @@ export default function StreamStudio() {
         </select></label>
         <TagsField key={form.revision} value={form.tags ?? []} disabled={busy || !data.eligible} onChange={tags => setForm({ ...form, tags })} />
         <label className="checkbox"><input type="checkbox" checked={!!form.mature} disabled={busy || !data.eligible || (form.mature_locked && form.mature)} onChange={event => setForm({ ...form, mature: event.target.checked })} /> <span><strong>Mature</strong>: violent or horror games, strong language or mature themes. Viewers under 18 can&apos;t watch, and others see a warning first. It doesn&apos;t permit anything the <Link href="/guidelines">Community Guidelines</Link> ban. It stays on for your next streams until you turn it off.</span></label>
+        <label className="checkbox"><input type="checkbox" checked={!!form.paid_promotion} disabled={busy || !data.eligible} onChange={event => setForm({ ...form, paid_promotion: event.target.checked })} /> <span><strong>Paid promotion</strong>: this stream includes paid sponsorship, product placement or an endorsement. Viewers see a Paid promotion label, and this broadcast&apos;s recording, clips and Beacons keep it. It stays on for your next streams until you turn it off.</span></label>
+        {data.settings.paid_promotion_live && !form.paid_promotion && <p role="status">This broadcast stays labeled Paid promotion until it ends.</p>}
         {ratedMature && form.mature && <p role="status">This game has a mature age rating (ESRB M or AO, or PEGI 18), so Mature is switched on. You can turn it off.</p>}
         {form.edited_by && <p className="muted small">Edited by @{form.edited_by}</p>}
         {form.mature_locked && <p role="status">Staff labeled this broadcast mature, so the label stays on until it ends.</p>}
@@ -226,7 +228,7 @@ export default function StreamStudio() {
       {data.credential && !data.credential.revoked && <button type="button" className="quiet danger-text" disabled={busy} onClick={stop}>Stop stream and revoke key</button>}
     </Section>
     <Section title="OBS setup and input health" intro="Use H.264 video and AAC audio, turn B-frames off, and set a one-second keyframe interval.">
-      <p>Start testing at 6 Mbps video and 160 Kbps audio, up to 1080p60. The bitrate recommendation is provisional while delivery testing continues. Step-by-step OBS setup and fixes for common problems are in <Link href="/help#obs-setup">Help</Link>.</p>
+      <p>Start testing at 6 Mbps video and 160 Kbps audio, up to 1080p60. The bitrate recommendation is provisional while delivery testing continues. Step-by-step OBS setup and fixes for common problems are in <Link href="/help#obs-setup">Help</Link>; <Link href="/help#start-streaming">Start streaming on S.V.E.R</Link> also covers restreaming and alerts.</p>
       <p><strong>Studio inside OBS:</strong> choose View → Docks → Custom Browser Docks, name it S.V.E.R and paste <code>{`${location.origin}/dock`}</code>. It shows whether you&apos;re live, viewers and these readings, and lets you change the title and category, mark a highlight and test alerts. Sign in with email inside the dock.</p>
       <dl className="setup">
         <div><dt>Video / audio</dt><dd>{health.video_codec ?? "Not measured"} / {health.audio_codec ?? "Not measured"}</dd></div>
@@ -262,7 +264,7 @@ function Editors() {
     const r = await send<{ editors: Editor[] }>(method, method === "POST" ? "/api/me/editors" : `/api/me/editors/${encodeURIComponent(username)}`, method === "POST" ? { username } : undefined);
     if (r.ok) { setList(r.data.editors); setName(""); } else setNote(r.error);
   }
-  return <Section title="Editors" intro="Editors can change your title, category, language and tags from the watch page and switch the Mature label on. They can't see your stream key, start or stop the stream, see money or change settings. Appointing needs a recent sign-in.">
+  return <Section title="Editors" intro="Editors can change your title, category, language and tags from the watch page and switch the Mature and Paid promotion labels on. They can't see your stream key, start or stop the stream, see money or change settings. Appointing needs a recent sign-in.">
     {!list ? <p className="loading">{note || "Loading…"}</p> : <ul className="list">{list.length === 0 ? <li className="muted">No editors yet.</li> : list.map(ed => <li key={ed.username} className="row between"><span>{ed.display_name} <span className="muted">@{ed.username}</span></span><button type="button" className="small quiet" onClick={() => void change("DELETE", ed.username)}>Remove</button></li>)}</ul>}
     {list && list.length < 5 && <form className="row" onSubmit={e => { e.preventDefault(); void change("POST", name.trim()); }}>
       <label className="field"><span>Username</span><input value={name} maxLength={30} onChange={e => setName(e.target.value)} /></label>

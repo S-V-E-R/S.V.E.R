@@ -142,13 +142,14 @@ macro_rules! outside_json {
 }
 const OUTSIDE: &str = concat!("SELECT ", outside_json!(), " FROM outside_chat_messages");
 
-/// The latest outside messages for a channel's chat history (merged by `seq`).
-pub async fn recent(app: &App, channel: &str, limit: i64) -> Res<Vec<Value>> {
+/// The latest outside messages past `after` for a channel's chat history (merged by `seq`).
+pub async fn recent(app: &App, channel: &str, after: i64, limit: i64) -> Res<Vec<Value>> {
     let mut rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "{OUTSIDE} WHERE channel_id=$1 AND squad_id IS NULL AND hidden_at IS NULL AND expires_at>now() ORDER BY seq DESC LIMIT $2"
+        "{OUTSIDE} WHERE channel_id=$1 AND seq>$3 AND squad_id IS NULL AND hidden_at IS NULL AND expires_at>now() ORDER BY seq DESC LIMIT $2"
     )))
     .bind(channel)
     .bind(limit)
+    .bind(after)
     .fetch_all(&app.db)
     .await?;
     rows.reverse();
@@ -818,7 +819,7 @@ async fn view(app: &App, owner: &str) -> Res<Json<Value>> {
             'sver',jsonb_build_object(
                 'messages',(SELECT count(*) FROM chat_messages m WHERE m.channel_id=$1 AND m.author_id<>$1 AND m.origin IS NULL AND m.created_at>=b.started_at AND m.created_at<coalesce(b.ended_at,now())),
                 'chatters',(SELECT count(DISTINCT m.author_id) FROM chat_messages m WHERE m.channel_id=$1 AND m.author_id<>$1 AND m.origin IS NULL AND m.created_at>=b.started_at AND m.created_at<coalesce(b.ended_at,now())),
-                'peak_viewers',(SELECT coalesce(max(n),0) FROM (SELECT sum(s.counted+s.trusted) n FROM integrity_snapshots s WHERE s.broadcast_id=b.id GROUP BY date_trunc('minute',s.taken_at)) p)),
+                'peak_viewers',(SELECT coalesce(max(n),0) FROM (SELECT sum(s.counted) n FROM integrity_snapshots s WHERE s.broadcast_id=b.id GROUP BY date_trunc('minute',s.taken_at)) p)),
             'linked',(SELECT coalesce(jsonb_object_agg(platform,jsonb_build_object('messages',c,'chatters',d)),'{}') FROM (SELECT o.platform,count(*) c,count(DISTINCT o.sender_id) d FROM outside_chat_messages o
                 WHERE o.channel_id=$1 AND o.platform<>'bot' AND o.sender_role IS DISTINCT FROM 'broadcaster' AND o.created_at>=b.started_at AND o.created_at<coalesce(b.ended_at,now()) GROUP BY o.platform) x))
         FROM broadcasts b WHERE b.owner_id=$1 AND b.started_at>now()-interval '7 days' ORDER BY b.started_at DESC LIMIT 10")
@@ -1067,7 +1068,7 @@ async fn hide_message(
     jar: CookieJar,
     Path((name, id)): Path<(String, String)>,
 ) -> Res<Json<Value>> {
-    let channel = moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let (user, role) = moderation::actor(&app, &jar, &channel).await?;
     hide(&app, &channel, Hide::Message(&id)).await?;
     let mut tx = app.db.begin().await?;
@@ -1095,7 +1096,7 @@ async fn mute(
     Path(name): Path<String>,
     Json(input): Json<Mute>,
 ) -> Res<Json<Value>> {
-    let channel = moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let (user, role) = moderation::actor(&app, &jar, &channel).await?;
     if !PLATFORMS.contains(&input.platform.as_str())
         || input.sender_id.is_empty()
@@ -1146,7 +1147,7 @@ async fn unmute(
     jar: CookieJar,
     Path((name, platform, sender)): Path<(String, String, String)>,
 ) -> Res<Json<Value>> {
-    let channel = moderation::channel(&app, &name).await?;
+    let channel = crate::profiles::channel_id(&app, &name).await?;
     let (user, role): (auth::User, Role) = moderation::actor(&app, &jar, &channel).await?;
     sqlx::query(
         "DELETE FROM outside_chat_mutes WHERE channel_id=$1 AND platform=$2 AND sender_id=$3",

@@ -5,9 +5,9 @@
 //! if they asked, their S.V.E.R username as nickname. Only roles the sync gave (in
 //! `discord_home_grants`) are ever taken back. The owner can show their Discord rank on S.V.E.R.
 use super::{
-    call,
+    call, cannot_give,
     commands::{Interaction, MANAGE_GUILD, embed, private},
-    factions, home, levels, lists, quests, send,
+    factions, home, levels, quests, send, staff_roles,
 };
 use crate::{
     App,
@@ -77,10 +77,15 @@ async fn run(app: &App, only: Option<&str>) -> Res<()> {
         return Ok(());
     };
     let settings = home::settings(app).await;
-    let bands: Vec<(i32, String)> =
+    let mut bands: Vec<(i32, String)> =
         sqlx::query_as("SELECT level,role FROM discord_level_roles ORDER BY level")
             .fetch_all(&app.db)
             .await?;
+    // A band's role that carries staff permissions isn't given, and is taken back.
+    if !bands.is_empty() {
+        let staff = staff_roles(app, &guild).await?;
+        bands.retain(|b| !staff.contains(&b.1));
+    }
     let members: Vec<Linked> = sqlx::query_as("SELECT i.subject AS discord,u.id,u.username,f.faction,
             (SELECT p.tier FROM platform_subscriptions p WHERE p.user_id=u.id AND p.paid_through>now()) AS tier,
             EXISTS(SELECT 1 FROM founders x WHERE x.user_id=u.id) AS founder,
@@ -331,15 +336,11 @@ async fn levelroles(app: &App, i: &Interaction) -> Res<Value> {
             let Some(guild) = home::guild(app).await else {
                 return Ok(private("Pick the home server first."));
             };
-            let givable = lists(app, &guild)
-                .await?
-                .roles
-                .iter()
-                .any(|r| r["id"] == role && r["givable"] == true);
-            if !givable || !(1..=100).contains(&level) {
-                return Ok(private(
-                    "Pick a role below the bot's own role (Server Settings → Roles), and a level from 1 to 100.",
-                ));
+            if !(1..=100).contains(&level) {
+                return Ok(private("Pick a level from 1 to 100."));
+            }
+            if let Some(why) = cannot_give(app, &guild, i, role).await? {
+                return Ok(private(why));
             }
             let saved = sqlx::query("INSERT INTO discord_level_roles(level,role) VALUES($1,$2) ON CONFLICT(level) DO UPDATE SET role=$2")
                 .bind(level as i32).bind(role).execute(&app.db).await;

@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
 const config: NextConfig = {
   poweredByHeader: false,
+  // The root AGENTS.md is the one instruction file and points at Next's bundled docs.
+  agentRules: false,
+  // Also turns off Next's upgrade and security advisory reminders; Dependabot's weekly bumps bring upgrades.
+  experimental: { agentUpgrade: false },
   async redirects() { return [{ source: "/dev", destination: "/developers", permanent: true }]; },
   async rewrites() { return [{ source: "/api/:path*", destination: `${process.env.API_INTERNAL_ORIGIN || "http://127.0.0.1:8080"}/api/:path*` }]; },
   async headers() { return [{ source: "/:path*", headers: [

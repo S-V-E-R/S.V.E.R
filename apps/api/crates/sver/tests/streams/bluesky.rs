@@ -2,18 +2,37 @@
 //! linking with an app password, off until turned on, one post per broadcast under the go-live
 //! throttle, a revoked password pausing posts, and unlinking.
 use super::*;
+use axum::response::IntoResponse;
 
 #[derive(Default)]
 pub struct Fake {
     password: String,
     down: bool,
+    /// Extra bytes in the DID document and in a new session's answer.
+    padding: (usize, usize),
+    /// The answer that breaks off partway: "did", "session" or "post".
+    cut: &'static str,
     sessions: usize,
     posts: Vec<Value>,
 }
 type Shared = Arc<Mutex<Fake>>;
 
+/// A success whose connection fails before the body ends.
+fn cut_off() -> axum::response::Response {
+    use futures_util::StreamExt;
+    let parts = [Ok("{"), Err(std::io::Error::other("synthetic"))];
+    // A pause before the failure, so the headers and the first part really go out.
+    let parts = futures_util::stream::iter(parts).then(|part| async {
+        if part.is_err() {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        part
+    });
+    axum::body::Body::from_stream(parts).into_response()
+}
+
 fn fake(state: Shared, address: SocketAddr) -> Router {
-    let (a, b) = (state.clone(), state);
+    let (a, b, c) = (state.clone(), state.clone(), state);
     Router::new()
         .route(
             "/xrpc/com.atproto.identity.resolveHandle",
@@ -28,9 +47,14 @@ fn fake(state: Shared, address: SocketAddr) -> Router {
         .route(
             "/did:plc:streamer",
             get(move || async move {
-                Json(json!({"id": "did:plc:streamer", "service": [
+                let s = c.lock().unwrap();
+                if s.cut == "did" {
+                    return cut_off();
+                }
+                let padding = "x".repeat(s.padding.0);
+                Json(json!({"id": "did:plc:streamer", "padding": padding, "service": [
                     {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": format!("http://{address}/")}
-                ]}))
+                ]})).into_response()
             }),
         )
         .route(
@@ -38,10 +62,13 @@ fn fake(state: Shared, address: SocketAddr) -> Router {
             post(move |Json(body): Json<Value>| async move {
                 let mut s = a.lock().unwrap();
                 s.sessions += 1;
+                if s.cut == "session" {
+                    return cut_off();
+                }
                 if body["identifier"] == "did:plc:streamer" && body["password"] == s.password.as_str() {
-                    (StatusCode::OK, Json(json!({"did": "did:plc:streamer", "handle": "streamer.test", "accessJwt": "access-1", "refreshJwt": "refresh-1"})))
+                    (StatusCode::OK, Json(json!({"did": "did:plc:streamer", "handle": "streamer.test", "accessJwt": "access-1", "refreshJwt": "refresh-1", "padding": "x".repeat(s.padding.1)}))).into_response()
                 } else {
-                    (StatusCode::UNAUTHORIZED, Json(json!({"error": "AuthenticationRequired"})))
+                    (StatusCode::UNAUTHORIZED, Json(json!({"error": "AuthenticationRequired"}))).into_response()
                 }
             }),
         )
@@ -50,11 +77,14 @@ fn fake(state: Shared, address: SocketAddr) -> Router {
             post(move |headers: axum::http::HeaderMap, Json(body): Json<Value>| async move {
                 let mut s = b.lock().unwrap();
                 if s.down {
-                    return (StatusCode::SERVICE_UNAVAILABLE, Json(Value::Null));
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
                 assert_eq!(headers["authorization"], "Bearer access-1");
                 s.posts.push(body);
-                (StatusCode::OK, Json(json!({"uri": "at://did:plc:streamer/app.bsky.feed.post/1", "cid": "c1"})))
+                if s.cut == "post" {
+                    return cut_off();
+                }
+                Json(json!({"uri": "at://did:plc:streamer/app.bsky.feed.post/1", "cid": "c1"})).into_response()
             }),
         )
 }
@@ -114,6 +144,40 @@ pub async fn exercise(e: &Env) {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(answer["field"], field, "{body} {answer}");
     }
+    // The account picks the server that answers, so an oversized answer links nothing.
+    for padding in [(100_000, 0), (0, 100_000)] {
+        state.lock().unwrap().padding = padding;
+        let (status, answer) = e
+            .request(
+                "PUT",
+                "/api/me/bluesky",
+                json!({"handle": "streamer.test", "app_password": "abcd-efgh-ijkl-mnop"}),
+                true,
+                true,
+                false,
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{padding:?} {answer}");
+    }
+    state.lock().unwrap().padding = (0, 0);
+    e.sql("DELETE FROM rate_limits").await;
+    // An answer cut off partway is a network failure: try again, nothing is wrong with the password.
+    for cut in ["did", "session"] {
+        state.lock().unwrap().cut = cut;
+        let (status, answer) = e
+            .request(
+                "PUT",
+                "/api/me/bluesky",
+                json!({"handle": "streamer.test", "app_password": "abcd-efgh-ijkl-mnop"}),
+                true,
+                true,
+                false,
+            )
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{cut} {answer}");
+    }
+    state.lock().unwrap().cut = "";
+    e.sql("DELETE FROM rate_limits").await;
     // Linked, sealed, and off until the streamer turns it on.
     let linked = e
         .call(
@@ -189,6 +253,22 @@ pub async fn exercise(e: &Env) {
         .fetch_one(&e.app.db).await.unwrap();
     assert_eq!(retry, (1, true));
     state.lock().unwrap().down = false;
+    // A sign-in cut off partway is retried too. Once a post is accepted it's never sent again, even
+    // when that answer is cut off.
+    for (cut, posts) in [("session", 0), ("post", 1), ("", 1)] {
+        state.lock().unwrap().cut = cut;
+        e.sql("UPDATE bluesky_posts SET available_at=now() WHERE broadcast_id='bs-down' AND delivered_at IS NULL")
+            .await;
+        sver::bluesky::tick(&e.app).await.unwrap();
+        assert_eq!(state.lock().unwrap().posts.len(), posts, "{cut:?}");
+    }
+    state.lock().unwrap().posts.clear();
+    assert_eq!(
+        e.call("GET", "/api/me/bluesky", Value::Null).await["account"]["problem"],
+        Value::Null
+    );
+    e.sql("UPDATE bluesky_posts SET delivered_at=NULL WHERE broadcast_id='bs-down'")
+        .await;
     // A stream that ended before its post went out gets none.
     e.sql(
         "UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test' WHERE id='bs-down'",

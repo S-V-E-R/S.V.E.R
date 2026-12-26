@@ -1,5 +1,5 @@
 //! Module 7 CrowdSync, phase 1 (docs/CROWDSYNC.md "Boards"): streamer-built boards of controls
-//! under the player. A press by a verified viewer on a counted or trusted playback session spends
+//! beside the stream. A press by a verified viewer on a counted or trusted playback session spends
 //! the channel's Engagement Valor and is recorded, with its goal progress and webhook delivery, in
 //! one transaction; effects go out on the chat hub carrying stream time, so each player shows them
 //! when its own video reaches that moment. Webhooks leave through the Postgres outbox.
@@ -22,13 +22,14 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Utc};
+use futures_util::{StreamExt, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Preset on-stream effects (the S.V.E.R library). A control can instead play one of the
@@ -58,6 +59,8 @@ const MAX_CONTROLS: usize = 24;
 const MAX_TEXT: usize = 200;
 /// Webhook attempts before giving up (backoff doubles from 10 seconds).
 const MAX_ATTEMPTS: i32 = 8;
+/// The longest one webhook delivery may take, address lookup included.
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Saved boards per channel (**Proposed**).
 const MAX_LIBRARY: i64 = 20;
 /// What every change of the live board shares: a new version, with game-set state and groups
@@ -65,6 +68,10 @@ const MAX_LIBRARY: i64 = 20;
 const NEW_VERSION: &str = "version=version+1, published_at=now(), live_state='{}', groups='{}'";
 /// The live board is the streamer's own (no game's board is set).
 const OWN: &str = "set_by=NULL, set_by_app=false, set_by_name=NULL, set_session=NULL, set_seen_at=NULL, set_aside=NULL";
+/// The game left: "Starting…" ends, and the labels, unavailable controls and viewer groups it set
+/// go with it (nobody is left to change them back).
+pub(crate) const GAME_GONE: &str =
+    "game_session=NULL, game_seen_at=NULL, game_ready=false, live_state='{}', groups='{}'";
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(deny_unknown_fields)]
@@ -275,7 +282,12 @@ fn pressable(c: &Control) -> bool {
     c.kind != "label"
 }
 
-/// Starting points in the builder.
+/// The ready-made board Studio switches on in one click, also shown at /crowdsync. Two buttons are
+/// free, so a viewer can play before earning anything.
+pub fn starter() -> Board {
+    templates().swap_remove(0).1
+}
+/// Starting points in the builder; the starter board is first.
 pub fn templates() -> Vec<(&'static str, Board)> {
     let c = |id: &str, kind: &str, label: &str, cost: i32, effect: &str| Control {
         id: id.into(),
@@ -305,9 +317,38 @@ pub fn templates() -> Vec<(&'static str, Board)> {
     let mut goal = c("goal", "goal", "Fill the hype bar", 10, "fireworks");
     goal.target = Some(1000);
     goal.width = 4;
+    let mut fill = c(
+        "fill",
+        "goal",
+        "Fill the bar for fireworks",
+        10,
+        "fireworks",
+    );
+    fill.target = Some(500);
+    fill.width = 4;
+    let mut say = c("say", "text", "Say something on stream", 50, "spotlight");
+    say.width = 4;
+    let icon = |mut control: Control, icon: &str| {
+        control.icon = Some(icon.into());
+        control
+    };
     let mut stick = c("move", "joystick", "Move", 0, "none");
     stick.width = 2;
     vec![
+        (
+            "Starter board",
+            screen(
+                "Board",
+                vec![
+                    icon(c("hearts", "button", "Hearts", 0, "hearts"), "heart"),
+                    c("stars", "button", "Stars", 0, "stars"),
+                    c("confetti", "button", "Confetti", 25, "confetti"),
+                    c("shake", "button", "Shake", 50, "shake"),
+                    icon(say, "message"),
+                    fill,
+                ],
+            ),
+        ),
         (
             "Hype buttons",
             screen(
@@ -361,7 +402,7 @@ pub fn templates() -> Vec<(&'static str, Board)> {
     ]
 }
 
-/// Whether the channel has a published board (the channel page shows the panel's opener).
+/// Whether the channel has a published board (the watch page then opens with its panel and phone tab).
 pub async fn published(db: &mut sqlx::PgConnection, channel: &str) -> Res<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM boards WHERE channel_id=$1 AND published IS NOT NULL)",
@@ -411,13 +452,6 @@ async fn row(app: &App, channel: &str) -> Res<Option<Row>> {
     .bind(channel)
     .fetch_optional(&app.db)
     .await?)
-}
-async fn channel(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
 }
 /// The channel's live broadcast: (id, milliseconds since it started).
 pub(crate) async fn live(app: &App, channel: &str) -> Res<Option<(String, i64)>> {
@@ -766,6 +800,29 @@ async fn publish(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     .bind(&user.id)
     .execute(&mut *tx)
     .await?;
+    sqlx::query("DELETE FROM board_goals WHERE channel_id=$1")
+        .bind(&user.id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    went_live(&app, &user.id).await;
+    studio(&app, &user).await.map(Json)
+}
+/// DELETE /api/me/board/publish: the streamer's board comes off the channel; the draft stays.
+async fn unpublish(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
+    let user = profiles::signed_in(&app, &jar).await?;
+    let mut tx = app.db.begin().await?;
+    // A game's board isn't the streamer's to take down here: "Take it back" ends it.
+    let down = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE boards SET published=NULL, {NEW_VERSION} WHERE channel_id=$1 AND published IS NOT NULL AND set_session IS NULL"
+    )))
+    .bind(&user.id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if down == 0 {
+        return Err(Fail::conflict("None of your boards is on your channel."));
+    }
     sqlx::query("DELETE FROM board_goals WHERE channel_id=$1")
         .bind(&user.id)
         .execute(&mut *tx)
@@ -1168,7 +1225,7 @@ async fn panic(
     Path(name): Path<String>,
     Json(input): Json<Panic>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (actor, role) =
         moderation::actor_any(&app, &headers, &jar, &channel, "channel:run").await?;
     moderators_run(&app, &channel, role).await?;
@@ -1230,7 +1287,7 @@ async fn set_block(
     target: String,
     on: bool,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let (actor, role) = runner(&app, &jar, &channel).await?;
     let target: String = sqlx::query_scalar(
         "SELECT id FROM channel_users WHERE lower(username)=lower($1) AND deleted_at IS NULL",
@@ -1284,7 +1341,7 @@ async fn view(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let Some(row) = row(&app, &channel).await? else {
         return Ok(Json(json!({"board": null})));
     };
@@ -1314,7 +1371,8 @@ async fn view(
         if v.id != channel {
             balance = Some(sqlx::query_scalar::<_, i64>("SELECT coalesce((SELECT balance FROM engagement WHERE channel_id=$1 AND user_id=$2),0)")
                 .bind(&channel).bind(&v.id).fetch_one(&app.db).await?);
-            last = sqlx::query_scalar("SELECT coalesce(jsonb_object_agg(control_id,at),'{}') FROM (SELECT control_id,max(created_at) AS at FROM board_presses WHERE channel_id=$1 AND user_id=$2 GROUP BY 1) p")
+            // A released (refunded) press starts no cooldown, as in `press`.
+            last = sqlx::query_scalar("SELECT coalesce(jsonb_object_agg(control_id,at),'{}') FROM (SELECT control_id,max(created_at) AS at FROM board_presses WHERE channel_id=$1 AND user_id=$2 AND outcome IS DISTINCT FROM 'released' GROUP BY 1) p")
                 .bind(&channel).bind(&v.id).fetch_one(&app.db).await?;
         }
         screen = group_screen(&app, &row.groups, &v.id).await?;
@@ -1328,7 +1386,7 @@ async fn view(
     }
     Ok(Json(json!({
         "board": board.0, "version": row.version, "disabled": row.disabled, "live": live.is_some(), "state": row.live_state,
-        "overlay": row.overlay, "starting": row.starting, "screen": screen, "goals": goals, "used": used, "last_press": last,
+        "overlay": row.overlay, "starting": row.starting, "game_control": crate::gateway::game_control_on(&app, &channel), "screen": screen, "goals": goals, "used": used, "last_press": last,
         "balance": balance, "signed_in": viewer.is_some(), "can_run": can_run, "blocks": blocks,
     })))
 }
@@ -1353,7 +1411,7 @@ async fn press(
 ) -> Res<Json<Value>> {
     let user = crate::devapps::viewer(&app, &headers, &jar).await?;
     profiles::ensure_verified(&user, "Verify your email address to use the board.")?;
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     if channel == user.id {
         return Err(Fail::bad(
             "Use test mode in Creator Studio to try your own board.",
@@ -1429,13 +1487,9 @@ async fn press(
         return Ok(Json(json!({})));
     }
     let text = if control.kind == "text" {
-        let text = input.text.as_deref().map(str::trim).unwrap_or_default();
-        if !(1..=MAX_TEXT).contains(&text.chars().count()) {
-            return Err(Fail::field("text", "Enter 1–200 characters."));
-        }
-        text::filter(text, "text")?;
-        moderation::check_words(&app, &channel, &user, text).await?;
-        Some(text.to_string())
+        let text = text::viewer_line(input.text.as_deref().unwrap_or_default(), "text", MAX_TEXT)?;
+        moderation::check_words(&app, &channel, &user, &text).await?;
+        Some(text)
     } else {
         None
     };
@@ -1574,6 +1628,14 @@ pub(crate) async fn settle(app: &App, channel: &str, press: &str, capture: bool)
             .await?;
     }
     tx.commit().await?;
+    // The viewer's panel shows the result; games and bridges see auto-releases too. First, so a
+    // failed event below can't leave the viewer waiting on a press that is already settled.
+    app.chat.publish(
+        channel,
+        Some(&user),
+        0,
+        json!({"type": "board_result", "id": press, "control": control, "outcome": outcome}),
+    );
     crate::events::emit_after(
         app,
         channel,
@@ -1581,13 +1643,6 @@ pub(crate) async fn settle(app: &App, channel: &str, press: &str, capture: bool)
         json!({"type": "result", "id": press, "control": control, "outcome": outcome}),
     )
     .await?;
-    // The viewer's panel shows the result; games and bridges see auto-releases too.
-    app.chat.publish(
-        channel,
-        Some(&user),
-        0,
-        json!({"type": "board_result", "id": press, "control": control, "outcome": outcome}),
-    );
     Ok(())
 }
 /// The screen a viewer's group sees, if a game grouped them.
@@ -1685,16 +1740,30 @@ pub(crate) async fn set_groups(
 pub async fn tick(app: &App) -> Res<()> {
     let expired: Vec<(String, String)> = sqlx::query_as("SELECT id, channel_id FROM board_presses WHERE held_until<now() AND outcome IS NULL LIMIT 200")
         .fetch_all(&app.db).await?;
+    let mut released = Ok(());
     for (id, channel) in expired {
-        settle(app, &channel, &id, false).await?;
+        // One press that can't be released doesn't hold up the others, or the boards below.
+        if let Err(fail) = settle(app, &channel, &id, false).await {
+            released = Err(fail);
+        }
     }
-    // A game whose connection missed two 30-second checks is gone (a crash skips the goodbye).
+    // A game whose connection missed two 30-second checks is gone (a crash or an API restart
+    // skips the goodbye): what it set is cleared, as when it disconnects.
+    // GAME_GONE is fixed SQL.
+    let left: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "UPDATE boards SET {GAME_GONE} WHERE game_session IS NOT NULL AND game_seen_at<now()-interval '70 seconds' RETURNING channel_id"
+    )))
+    .fetch_all(&app.db)
+    .await?;
+    for channel in left {
+        changed(app, &channel);
+    }
     let gone: Vec<String> = sqlx::query_scalar("SELECT channel_id FROM boards WHERE set_session IS NOT NULL AND set_seen_at<now()-interval '70 seconds'")
         .fetch_all(&app.db).await?;
     for channel in gone {
         restore(app, &channel, None, "The game stopped responding").await?;
     }
-    Ok(())
+    released
 }
 /// The published board as integrations see it: definition, version, pause, game-set state and
 /// goal progress (null board when nothing is published).
@@ -2040,6 +2109,11 @@ pub fn public(ip: IpAddr) -> bool {
     }
 }
 pub(crate) async fn deliver(app: &App, url: &str, secret: &str, body: &[u8]) -> Result<(), String> {
+    tokio::time::timeout(DELIVERY_TIMEOUT, post_signed(app, url, secret, body))
+        .await
+        .unwrap_or_else(|_| Err("The webhook didn't respond.".into()))
+}
+async fn post_signed(app: &App, url: &str, secret: &str, body: &[u8]) -> Result<(), String> {
     let parsed = webhook_target(app, url).map_err(String::from)?;
     let host = parsed.host_str().ok_or("No host")?.to_string();
     let port = parsed.port_or_known_default().ok_or("No port")?;
@@ -2055,7 +2129,6 @@ pub(crate) async fn deliver(app: &App, url: &str, secret: &str, body: &[u8]) -> 
         return Err("The webhook's host points to a private address.".into());
     }
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .resolve(&host, addr)
         .user_agent("SVER-Webhooks/1")
@@ -2082,43 +2155,92 @@ pub(crate) async fn deliver(app: &App, url: &str, secret: &str, body: &[u8]) -> 
     }
 }
 
+/// One webhook pass over (owner, delivery) rows: an owner's rows go in order, different owners side
+/// by side, and an owner past the time limit waits for the next pass, so a slow endpoint costs the
+/// others seconds at most. A row that fails here is logged and tried again later.
+pub(crate) async fn fan_out<T, F>(rows: Vec<(String, T)>, send: impl Fn(T) -> F)
+where
+    F: Future<Output = Res<()>>,
+{
+    let mut owners: HashMap<String, Vec<T>> = HashMap::new();
+    for (owner, row) in rows {
+        owners.entry(owner).or_default().push(row);
+    }
+    let started = Instant::now();
+    let send = &send;
+    stream::iter(owners.into_values())
+        .for_each_concurrent(32, |rows| async move {
+            for row in rows {
+                if send(row).await.is_err() {
+                    eprintln!("webhooks_event=deliver outcome=retry");
+                }
+                if started.elapsed() >= DELIVERY_TIMEOUT {
+                    break;
+                }
+            }
+        })
+        .await;
+}
+
+type Due = (i64, String, Value, i32);
+/// Each channel's next due rows, everyone's first before anyone's second, so a backlog neither fills a
+/// pass nor gets read whole.
+pub const DUE: &str = "SELECT o.id,o.channel_id,o.payload,o.attempts FROM (SELECT id,n FROM
+            (SELECT q.id,row_number() OVER (PARTITION BY b.channel_id ORDER BY q.id) n FROM boards b CROSS JOIN LATERAL
+                (SELECT id FROM outbox WHERE channel_id=b.channel_id AND delivered_at IS NULL AND available_at<=now() ORDER BY available_at,id LIMIT 100) q) ranked
+            ORDER BY n,id LIMIT 500) d
+        JOIN outbox o ON o.id=d.id ORDER BY d.n,o.id";
+/// Deletes week-old deliveries, looking only at the oldest rows.
+pub const EXPIRE: &str = "DELETE FROM outbox WHERE id=ANY(ARRAY(SELECT id FROM outbox ORDER BY id LIMIT 5000)) AND created_at<now()-interval '7 days'";
 /// Sends due webhook deliveries; called every few seconds from its own loop. A failure retries
 /// with doubling backoff, up to MAX_ATTEMPTS.
 pub async fn deliver_due(app: &App) -> Res<()> {
-    let due: Vec<(i64, String, Value, i32)> = sqlx::query_as("SELECT id,channel_id,payload,attempts FROM outbox WHERE delivered_at IS NULL AND available_at<=now() ORDER BY id LIMIT 20")
-        .fetch_all(&app.db)
-        .await?;
-    for (id, channel, payload, attempts) in due {
-        let target: Option<(Option<String>, Option<String>)> =
-            sqlx::query_as("SELECT webhook_url,webhook_secret FROM boards WHERE channel_id=$1")
-                .bind(&channel)
-                .fetch_optional(&app.db)
-                .await?;
-        let Some((Some(url), Some(sealed))) = target else {
-            // The streamer removed the webhook; nothing to send.
-            sqlx::query("DELETE FROM outbox WHERE id=$1")
-                .bind(id)
-                .execute(&app.db)
-                .await?;
-            continue;
-        };
-        let secret = sec::unseal(app, "board-webhook", &sealed)?;
-        let body = serde_json::to_vec(&payload).map_err(|_| Fail::internal())?;
-        match deliver(app, &url, &secret, &body).await {
-            Ok(()) => {
-                sqlx::query("UPDATE outbox SET delivered_at=now(), attempts=attempts+1, error=NULL WHERE id=$1")
-                    .bind(id).execute(&app.db).await?;
-            }
-            Err(error) => {
-                sqlx::query("UPDATE outbox SET attempts=$2, error=$3, available_at=CASE WHEN $2>=$4 THEN 'infinity' ELSE now()+make_interval(secs=>10*power(2,$2-1)) END WHERE id=$1")
-                    .bind(id).bind(attempts + 1).bind(error).bind(MAX_ATTEMPTS)
-                    .execute(&app.db).await?;
-            }
+    let due: Vec<Due> = sqlx::query_as(DUE).fetch_all(&app.db).await?;
+    let due = due.into_iter().map(|row| (row.1.clone(), row)).collect();
+    fan_out(due, |row| deliver_one(app, row)).await;
+    sqlx::query(EXPIRE).execute(&app.db).await?;
+    Ok(())
+}
+async fn deliver_one(app: &App, (id, channel, payload, attempts): Due) -> Res<()> {
+    // Claimed just before sending, so another pass can't send it too; after a crash it's due again.
+    let claimed = sqlx::query("UPDATE outbox SET available_at=now()+interval '30 seconds' WHERE id=$1 AND delivered_at IS NULL AND available_at<=now()")
+        .bind(id)
+        .execute(&app.db)
+        .await?
+        .rows_affected();
+    if claimed == 0 {
+        return Ok(());
+    }
+    let target: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT webhook_url,webhook_secret FROM boards WHERE channel_id=$1")
+            .bind(&channel)
+            .fetch_optional(&app.db)
+            .await?;
+    let Some((Some(url), Some(sealed))) = target else {
+        // The streamer removed the webhook; nothing to send.
+        sqlx::query("DELETE FROM outbox WHERE id=$1")
+            .bind(id)
+            .execute(&app.db)
+            .await?;
+        return Ok(());
+    };
+    let secret = sec::unseal(app, "board-webhook", &sealed)?;
+    let body = serde_json::to_vec(&payload).map_err(|_| Fail::internal())?;
+    match deliver(app, &url, &secret, &body).await {
+        Ok(()) => {
+            sqlx::query(
+                "UPDATE outbox SET delivered_at=now(), attempts=attempts+1, error=NULL WHERE id=$1",
+            )
+            .bind(id)
+            .execute(&app.db)
+            .await?;
+        }
+        Err(error) => {
+            sqlx::query("UPDATE outbox SET attempts=$2, error=$3, available_at=CASE WHEN $2>=$4 THEN 'infinity' ELSE now()+make_interval(secs=>10*power(2,$2-1)) END WHERE id=$1")
+                .bind(id).bind(attempts + 1).bind(error).bind(MAX_ATTEMPTS)
+                .execute(&app.db).await?;
         }
     }
-    sqlx::query("DELETE FROM outbox WHERE created_at<now()-interval '7 days' AND (delivered_at IS NOT NULL OR available_at='infinity')")
-        .execute(&app.db)
-        .await?;
     Ok(())
 }
 
@@ -2129,7 +2251,7 @@ pub fn routes() -> Router<App> {
             "/api/me/board/draft",
             put(save).layer(DefaultBodyLimit::max(64 * 1024)),
         )
-        .route("/api/me/board/publish", post(publish))
+        .route("/api/me/board/publish", post(publish).delete(unpublish))
         .route(
             "/api/me/board/library",
             post(library_save).layer(DefaultBodyLimit::max(64 * 1024)),
@@ -2195,13 +2317,17 @@ mod tests {
         for (name, board) in templates() {
             validate(&board).unwrap_or_else(|e| panic!("{name}: {}", e.message));
         }
-        let mut board = templates()[0].1.clone();
+        let named = |name: &str| {
+            let found = templates().into_iter().find(|(n, _)| *n == name);
+            found.unwrap_or_else(|| panic!("no template {name}")).1
+        };
+        let mut board = named("Hype buttons");
         board.screens[0].controls[1].id = board.screens[0].controls[0].id.clone();
         assert!(validate(&board).is_err(), "duplicate IDs");
-        let mut board = templates()[3].1.clone();
+        let mut board = named("Arcade");
         board.screens[0].controls[0].cost = 5;
         assert!(validate(&board).is_err(), "joysticks are free");
-        let mut board = templates()[1].1.clone();
+        let mut board = named("Community goal");
         board.screens[0].controls[1].target = None;
         assert!(validate(&board).is_err(), "goals need a target");
         assert!(validate(&Board { screens: vec![] }).is_err());

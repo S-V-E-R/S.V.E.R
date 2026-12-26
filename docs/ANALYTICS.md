@@ -126,6 +126,16 @@ They are kept as long as the channel exists and deleted with its account (a Beac
 
 `report(None, from)` is the creator report with every channel included: totals across channels (new viewers are new to S.V.E.R within the 90 days kept), per-minute concurrent viewers summed across live channels, sources, click-through per surface, visit lengths, referring sites and days. The discovery comparison uses each channel's own Live Now and MAGNet windows against that channel's other live time, summed. Instead of one channel's broadcasts it lists the top 20 channels.
 
+Concurrent viewers come from the integrity snapshots' `counted`, which is the public count and already includes Trusted sessions. Until December 21, 2026 the analytics here, Raven's Eye and the linked chat recap added `trusted` to it, so Trusted viewers counted twice; migration 0218 corrected the stored days.
+
+## The growth feed
+
+`GET /api/growth?days=1..90` gives an outside growth tracker totals for the last `days` × 24 hours (1 by default), never a person or a creator's channel. It needs `Authorization: Bearer <GROWTH_TOKEN>` and is not found without it. Three views:
+
+- **Top level:** everything on S.V.E.R, staff and SVER Plays included.
+- **`community`** (added December 21, 2026): accounts, active users, streams, live hours, viewers (new and returning), visits, watch hours, follows and chat by people outside S.V.E.R, away from SVER Plays. It leaves out anything done by staff, internal accounts or the Plays account, streams by them included. Watching, following or chatting on a staff member's own channel still counts. New means no counted visit anywhere on S.V.E.R before the range; follows are the ones still standing. There is no peak here, because the snapshots don't say who was watching. Staff watching signed out look like any guest.
+- **`plays`:** the viewer totals for SVER Plays alone, whoever watched; null when there is no Plays channel.
+
 ## Open data
 
 Weekly, on `/open-data` and in `weekly.csv` (computed with the other figures, `open_data.rs`): hours watched, the percent of watch time from discovery, the average visit in minutes, the percent of homepage card views that led to a visit, the percent of MAGNet viewers who then opened the channel, and arrivals per hour while featured (on top of Live Now or on MAGNet) as a multiple of the rate the rest of the time. Like creators' hours, they're hidden until 10 channels had viewers that week, so no single channel's numbers show. Live Now turns are kept 90 days for these figures; Studio → MAGNet still shows 30.

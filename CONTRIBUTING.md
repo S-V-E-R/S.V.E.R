@@ -11,21 +11,11 @@ S.V.E.R was built one module at a time: Foundation, Login, Profiles, Live stream
 
 ## Set up
 
-Follow "Local development" in `README.md`. You need Docker, Rust (pinned by `rust-toolchain.toml`), Node 24 (pnpm through `corepack`), and FFmpeg with ffprobe for the API tests.
+Follow "Local development" in [README.md](README.md). "Where to find a feature" there points you to the code and spec for each part.
 
 ## Before you open a pull request
 
-Run the same checks CI runs, each line from the repository root. The API tests need the local configuration from `README.md` (`%USERPROFILE%\SVER-dev\login.env`) and its `sver_rebuild` database, so a bare `cargo test` fails. The dev script loads that file and starts the database:
-
-```powershell
-./scripts/dev.ps1 database   # start the local database
-./scripts/dev.ps1 test       # API integration and unit tests
-cd apps/api; cargo fmt --check; cargo clippy --all-targets -- -D warnings
-cd apps/web; corepack pnpm typecheck; corepack pnpm test; corepack pnpm lint; corepack pnpm build
-cd apps/mobile; corepack pnpm typecheck; corepack pnpm test; corepack pnpm lint; corepack pnpm bundle
-```
-
-CI also runs the integration kit tests, the `/credits` license check (after changing dependencies, regenerate it with `node scripts/credits.mjs`) and a secret scan; see `.github/workflows/ci.yml`.
+Run the checks for each app you touched, listed under "Checks" in [README.md](README.md). The API tests need your local settings file and database, so use `./scripts/dev.ps1 test`; a bare `cargo test` fails.
 
 Then:
 
@@ -36,7 +26,7 @@ Then:
 
 ## Contributor License Agreement
 
-The first time you open a pull request, a bot asks you to sign the CLA (`CLA.md`) by posting a comment. It takes a few seconds and covers all your future contributions. We can't merge a pull request until it's signed.
+The first time you open a pull request, a bot asks you to sign the CLA (`CLA.md`) by posting a comment. It takes a few seconds and covers all your future contributions. We can't merge a pull request until it's signed. The CLA check stays red after you sign until a maintainer re-runs it, so there's nothing more for you to do.
 
 ## Never commit
 

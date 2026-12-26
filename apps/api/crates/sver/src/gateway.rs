@@ -24,8 +24,9 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    collections::{HashMap, HashSet},
     net::SocketAddr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -302,6 +303,46 @@ async fn send(ws: &mut WebSocket, value: Value) -> bool {
 async fn board(app: &App, channel: &str) -> Res<Value> {
     boards::snapshot(&mut *app.db.acquire().await?, channel).await
 }
+/// Channel → its Desktop sessions with game control on (Desktop may be open on two PCs). In memory,
+/// like the sockets it follows: a restart ends those, and Desktop says it again when it reconnects.
+pub type GameControl = Arc<Mutex<HashMap<String, HashSet<String>>>>;
+/// Whether viewers' presses can reach the streamer's game through S.V.E.R Desktop right now.
+pub(crate) fn game_control_on(app: &App, channel: &str) -> bool {
+    app.game_control
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains_key(channel)
+}
+/// Turns game control on or off for this session, and tells open boards when that changes whether
+/// any of the channel's sessions has it on.
+fn set_game_control(app: &App, c: &Connection, on: bool) {
+    let mut channels = app.game_control.lock().unwrap_or_else(|e| e.into_inner());
+    let was = channels.contains_key(&c.channel);
+    if on {
+        let sessions = channels.entry(c.channel.clone()).or_default();
+        sessions.insert(c.session.clone());
+    } else if let Some(sessions) = channels.get_mut(&c.channel) {
+        sessions.remove(&c.session);
+        if sessions.is_empty() {
+            channels.remove(&c.channel);
+        }
+    }
+    if was != channels.contains_key(&c.channel) {
+        // Published under the lock, so two changes can't reach viewers in the wrong order.
+        app.chat.publish(
+            &c.channel,
+            None,
+            0,
+            json!({"type": "game_control", "on": on}),
+        );
+    }
+}
+impl Connection {
+    /// S.V.E.R Desktop, signed in as the streamer.
+    fn desktop(&self) -> bool {
+        self.app && self.id == crate::devapps::DESKTOP_APP
+    }
+}
 async fn session(app: App, c: Connection, ws: WebSocket) {
     if c.kind == "game" {
         // The board shows "Starting…" until this game says ready.
@@ -313,14 +354,11 @@ async fn session(app: App, c: Connection, ws: WebSocket) {
         .await;
     }
     run(&app, &c, ws).await;
+    if c.desktop() {
+        set_game_control(&app, &c, false);
+    }
     if c.kind == "game" {
-        game(
-            &app,
-            &c,
-            // Labels and disabled controls the game set go with it.
-            "game_session=NULL, game_seen_at=NULL, game_ready=false, live_state='{}'",
-        )
-        .await;
+        game(&app, &c, boards::GAME_GONE).await;
         // A board this session defined goes too: the streamer's own comes back.
         if boards::restore(&app, &c.channel, Some(&c.session), "The game disconnected")
             .await
@@ -362,6 +400,8 @@ async fn run(app: &App, c: &Connection, mut ws: WebSocket) {
     check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     check.tick().await;
     let (mut window, mut sent) = (Instant::now(), 0u32);
+    // Checks in a row with nothing heard from the client.
+    let mut silent = 0u8;
     loop {
         tokio::select! {
             _ = check.tick() => {
@@ -380,6 +420,13 @@ async fn run(app: &App, c: &Connection, mut ws: WebSocket) {
                     let _ = ws.send(Message::Close(Some(CloseFrame { code: 4001, reason: "revoked".into() }))).await;
                     return;
                 }
+                // A client that vanished without closing (a crash, sleep, a lost network) answers
+                // no ping: after two unanswered ones the session ends, so its "Starting…" and
+                // its board don't outlive it. The ping also keeps a quiet connection open.
+                if silent >= 2 || ws.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    return;
+                }
+                silent += 1;
                 if c.kind == "game" {
                     // Still here: "Starting…" and a board this session defined both expire
                     // without these.
@@ -408,19 +455,22 @@ async fn run(app: &App, c: &Connection, mut ws: WebSocket) {
             },
             incoming = ws.recv() => match incoming {
                 Some(Ok(Message::Text(text))) => {
+                    silent = 0;
                     if window.elapsed() >= Duration::from_secs(1) {
                         (window, sent) = (Instant::now(), 0);
                     }
                     sent += 1;
                     let reply = if sent > MESSAGES_PER_SECOND {
-                        json!({"type": "error", "message": "Too many messages. At most 10 a second."})
+                        // With the message's id, so the SDK's request fails instead of waiting.
+                        let id = serde_json::from_str::<Value>(&text).ok().and_then(|m| m.get("id").cloned());
+                        json!({"type": "error", "id": id, "message": "Too many messages. At most 10 a second."})
                     } else {
                         handle(app, c, &text).await
                     };
                     if !send(&mut ws, reply).await { return; }
                 }
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
-                Some(Ok(_)) => {}
+                Some(Ok(_)) => silent = 0,
             },
         }
     }
@@ -441,7 +491,7 @@ fn forward(e: &Arc<Event>) -> bool {
 /// the game is listening, and "cap" with the most inputs per second it wants (`per_second`); games
 /// and bridges both send "capture" or "release" for a held press (`press`); games set viewer
 /// "groups" (`by`, `screens`) and, when the streamer allows it, "define" the live board (`name`,
-/// `board`).
+/// `board`). S.V.E.R Desktop also says when "game_control" goes on or off (`on`).
 async fn handle(app: &App, c: &Connection, text: &str) -> Value {
     let Ok(message) = serde_json::from_str::<Value>(text) else {
         return json!({"type": "error", "message": "Send JSON."});
@@ -500,6 +550,16 @@ async fn handle(app: &App, c: &Connection, text: &str) -> Value {
                 Ok(_) => json!({"type": "ack", "id": id}),
                 Err(_) => json!({"type": "error", "id": id, "message": "Try again."}),
             }
+        }
+        Some("game_control") if c.desktop() => match message["on"].as_bool() {
+            Some(on) => {
+                set_game_control(app, c, on);
+                json!({"type": "ack", "id": id})
+            }
+            None => json!({"type": "error", "id": id, "message": "\"on\" is true or false."}),
+        },
+        Some("game_control") => {
+            json!({"type": "error", "id": id, "message": "Only S.V.E.R Desktop can send this."})
         }
         Some(kind @ ("capture" | "release")) => {
             let Some(press) = message["press"].as_str() else {

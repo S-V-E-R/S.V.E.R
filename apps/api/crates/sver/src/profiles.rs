@@ -293,6 +293,14 @@ pub async fn eligible_by_name(db: &mut PgConnection, name: &str) -> Res<Option<C
             .await?;
     with_faction(db, user).await
 }
+/// The channel's owner id; unknown, deleted and restricted channels get the same 404 as profiles.
+pub(crate) async fn channel_id(app: &App, name: &str) -> Res<String> {
+    let mut conn = app.db.acquire().await?;
+    Ok(eligible_by_name(&mut conn, name)
+        .await?
+        .ok_or_else(Fail::channel_missing)?
+        .id)
+}
 /// Public profile projection for stream lists; hidden accounts never enter discovery.
 pub async fn public_channels(db: &mut PgConnection, ids: &[String]) -> Res<Vec<ChannelUser>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -493,7 +501,7 @@ pub async fn channel(
         .fetch_optional(&mut *db)
         .await?;
     let (song, fan_art_enabled) = match &profile {
-        // Imported SoundCloud songs stay hidden until the post-import job finds the track ID.
+        // An imported SoundCloud song whose track ID was never found has an empty one: hidden.
         Some((Some(provider), Some(media), title, artist, thumb, volume, _, fan))
             if !media.is_empty() =>
         {

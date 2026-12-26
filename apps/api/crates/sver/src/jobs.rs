@@ -1,3 +1,5 @@
+//! Mail queuing and delivery, and `tick`: the pass `main.rs` runs every 30 seconds, which calls
+//! each module's maintenance and clears expired rows.
 use crate::{App, Result, auth::User, security as sec};
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
@@ -94,6 +96,9 @@ pub async fn tick(app: &App) -> Result<()> {
     if crate::adnet::tick(app).await.is_err() {
         eprintln!("adnet_event=maintenance outcome=retry");
     }
+    if crate::app_store::tick(app).await.is_err() {
+        eprintln!("store_event=maintenance outcome=retry");
+    }
     if crate::adserve::tick(app).await.is_err() {
         eprintln!("adserve_event=maintenance outcome=retry");
     }
@@ -123,32 +128,23 @@ pub async fn tick(app: &App) -> Result<()> {
     let _ = sqlx::query("DELETE FROM oauth_codes WHERE expires_at<now()")
         .execute(&app.db)
         .await;
+    let _ = sqlx::query("DELETE FROM oauth_app_codes WHERE expires_at<now()")
+        .execute(&app.db)
+        .await;
     if crate::events::prune(app).await.is_err() {
         eprintln!("events_event=prune outcome=retry");
     }
     if crate::dms::tick(app).await.is_err() {
         eprintln!("dm_event=expiry outcome=retry");
     }
-    // Renewals stopped for a deletion that was since cancelled come back. This never holds up the
-    // pass, and runs before the stop below so that one has the last word on a channel being erased.
-    if crate::subs::resume_restored(app).await.is_err() {
-        eprintln!("subs_event=resume_restored outcome=retry");
-    }
-    if crate::supporters::resume_restored(app).await.is_err() {
-        eprintln!("supporters_event=resume_restored outcome=retry");
-    }
     // Renewals a deleted account pays for stop before anything is erased; while Stripe can't be
     // reached, erasure waits for the next pass rather than orphan a subscription that still bills.
-    if crate::subs::stop_deleted(app).await.is_ok()
-        && crate::supporters::stop_deleted(app).await.is_ok()
-    {
+    if renewals(app).await {
         // Accounts are only ever removed through `erase` (50 a pass), which queues their media and
         // recordings for deletion; a larger backlog waits for the next passes.
         if crate::profile_jobs::tick(app).await.is_err() {
             eprintln!("profile_event=maintenance outcome=retry");
         }
-    } else {
-        eprintln!("subs_event=stop_deleted outcome=retry");
     }
     if crate::chat::expire(app).await.is_err() {
         eprintln!("chat_event=expiry outcome=retry");
@@ -182,6 +178,32 @@ pub async fn tick(app: &App) -> Result<()> {
         .await?;
     }
     Ok(())
+}
+
+/// The jobs pass's card renewal steps, in order: stop those of restricted accounts, bring back those
+/// of restored ones, stop those of deleted ones. False while a deleted account's still renew.
+pub async fn renewals(app: &App) -> bool {
+    // Card subscriptions from or to an account restricted with no end date stop, with one email.
+    if crate::subs::stop_restricted(app).await.is_err() {
+        eprintln!("subs_event=stop_restricted outcome=retry");
+    }
+    if crate::supporters::stop_restricted(app).await.is_err() {
+        eprintln!("supporters_event=stop_restricted outcome=retry");
+    }
+    // Renewals stopped for a deletion that was since cancelled come back. This never holds up the
+    // pass, and runs before the stop below so that one has the last word on a channel being erased.
+    if crate::subs::resume_restored(app).await.is_err() {
+        eprintln!("subs_event=resume_restored outcome=retry");
+    }
+    if crate::supporters::resume_restored(app).await.is_err() {
+        eprintln!("supporters_event=resume_restored outcome=retry");
+    }
+    let stopped = crate::subs::stop_deleted(app).await.is_ok()
+        && crate::supporters::stop_deleted(app).await.is_ok();
+    if !stopped {
+        eprintln!("subs_event=stop_deleted outcome=retry");
+    }
+    stopped
 }
 
 async fn deliver_mail(app: &App) -> Result<()> {

@@ -49,8 +49,9 @@ export default function SafetyPage() {
         <li><strong>Never by size.</strong> No list or score uses viewer count or follower count. A moment (a chat burst, a follow burst, a raid, a win) is measured against each stream&apos;s own normal level.</li>
         <li><strong>No money.</strong> Subscriptions, tributes and paid board presses never raise a stream&apos;s chances.</li>
         <li><strong>Only real people.</strong> Moments count only verified accounts and viewers who passed the checks above. Messages arriving from MAGNet itself don&apos;t count, so being featured can&apos;t keep a stream featured.</li>
-        <li><strong>Every turn comes.</strong> Moment switches alternate with fair turns for the stream that has waited longest, so every eligible stream is featured within a bounded time.</li>
-        <li><strong>Who can be featured:</strong> streams live for at least a minute in an allowed category, from channels that aren&apos;t restricted and have no open viewbot case. Any channel can opt out in Creator Studio.</li>
+        <li><strong>Every turn comes.</strong> After at most three moments in a row, or sooner if they run long, MAGNet gives a fair turn to the stream that has waited longest, so every eligible stream is featured within a bounded time.</li>
+        <li><strong>One stream can&apos;t hog it.</strong> On each MAGNet channel, a stream&apos;s moments are at least five minutes apart and stop once they add up to ten minutes in an hour. Its fair turns still come. A still picture of a game doesn&apos;t count as a moment.</li>
+        <li><strong>Who can be featured:</strong> streams live for at least a minute in an allowed category, from channels that aren&apos;t restricted and whose payouts staff aren&apos;t holding over a viewbot case. Bots someone sends at a channel don&apos;t take it out. Any channel can opt out in Creator Studio.</li>
       </ul>
       <p>Whether discovery works is public: <Link href="/open-data">Open data</Link> publishes homepage click-through, how many streams got a turn and how much watching came from discovery. Your own turns, features and the viewers they brought are in <Link href="/studio/analytics">Creator Studio → Analytics</Link>.</p>
     </section>

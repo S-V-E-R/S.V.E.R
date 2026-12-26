@@ -14,6 +14,7 @@ use axum_extra::extract::cookie::CookieJar;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 
 type Row = (
     String,
@@ -52,10 +53,10 @@ async fn list(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     {
         let (raw, counted, trusted, excluded, pending) =
             crate::integrity::counts(&mut db, &id).await?;
-        let mature: (bool, bool) = sqlx::query_as("SELECT coalesce((SELECT mature FROM stream_settings WHERE owner_id=b.owner_id),false),b.mature_locked FROM broadcasts b WHERE b.id=$1")
+        let mature: (bool, bool, bool) = sqlx::query_as("SELECT coalesce((SELECT mature FROM stream_settings WHERE owner_id=b.owner_id),false),b.mature_locked,b.paid_promotion FROM broadcasts b WHERE b.id=$1")
             .bind(&id).fetch_one(&mut *db).await?;
         items.push(json!({"id":id,"state":state,"started_at":started_at,"health":health,
-            "mature":mature.0,"mature_locked":mature.1,
+            "mature":mature.0,"mature_locked":mature.1,"paid_promotion":mature.2,
             "channel":{"username":username,"display_name":display_name},"title":title,"category":category,
             "open_reports":reports,"followers_only_until":followers_only,"playback_problems":problems,
             "counts":{"sessions":raw,"public":counted,"trusted":trusted,"excluded":excluded,"pending":pending}}));
@@ -104,6 +105,52 @@ async fn lock_mature(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"locked":true})))
+}
+/// Labels the broadcast something came from (itself, or a recording's, clip's or Beacon's) and
+/// returns its owner; None when there isn't one, as for an upload.
+pub(crate) async fn label_broadcast(
+    db: &mut PgConnection,
+    kind: &str,
+    id: &str,
+) -> Res<Option<String>> {
+    Ok(sqlx::query_scalar("UPDATE broadcasts SET paid_promotion=true WHERE id=CASE WHEN $1='live_stream' THEN $2 WHEN $1='beacon' THEN (SELECT broadcast_id FROM beacons WHERE id=$2) WHEN $1 IN ('vod','highlight','clip') THEN (SELECT broadcast_id FROM videos WHERE id=$2) END RETURNING owner_id")
+        .bind(kind)
+        .bind(id)
+        .fetch_optional(db)
+        .await?)
+}
+/// POST /api/admin/streams/{id}/paid-promotion: labels a broadcast paid promotion after a report
+/// shows undisclosed promotion (docs/CHANNEL_ADDITIONS.md "Paid promotion"). Any state, so an
+/// ended broadcast's recording, clips and Beacons get it too (migration 0233). Audited.
+async fn label_paid_promotion(
+    State(app): State<App>,
+    jar: CookieJar,
+    Path(id): Path<String>,
+    Json(input): Json<Stop>,
+) -> Res<Json<Value>> {
+    let staff = safety::staff_write(&app, &jar).await?;
+    let reason = input.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 500 {
+        return Err(Fail::field("reason", "Give a reason of 1–500 characters."));
+    }
+    let mut tx = app.db.begin().await?;
+    let owner = label_broadcast(&mut tx, "live_stream", &id)
+        .await?
+        .ok_or_else(Fail::missing)?;
+    safety::audit(
+        &mut tx,
+        Some(&staff.id),
+        "label_paid_promotion",
+        "live_stream",
+        &id,
+        &[],
+        reason,
+        json!({"owner": owner}),
+        false,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({"labeled":true})))
 }
 /// POST /api/admin/streams/{id}/stop: ends the broadcast and revokes the key (the owner makes a
 /// new one), exactly like a report's remove-content action. Audited; never undone.
@@ -360,6 +407,10 @@ pub fn routes() -> Router<App> {
         .route("/api/admin/streams", get(list))
         .route("/api/admin/streams/{id}/stop", post(stop))
         .route("/api/admin/streams/{id}/mature", post(lock_mature))
+        .route(
+            "/api/admin/streams/{id}/paid-promotion",
+            post(label_paid_promotion),
+        )
         .route("/api/admin/categories", get(categories).post(create))
         .route("/api/admin/categories/{id}", patch(edit))
         .route("/api/admin/categories/{id}/merge", post(merge_category))

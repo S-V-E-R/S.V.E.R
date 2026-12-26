@@ -23,7 +23,7 @@ const BACKFILL_DAYS: u64 = 90;
 /// One UTC day's numbers. Broadcast hours, streamers and categories count the part of each
 /// broadcast inside the day (24/7 channels included); `broadcasts` counts the ones started that day.
 /// Watch hours and the peak come from the viewer-integrity snapshots
-/// (about one a minute per live broadcast, Counted + Trusted sessions only).
+/// (about one a minute per live broadcast; `counted` is the public count, Trusted included).
 pub async fn compute(db: &mut PgConnection, day: NaiveDate) -> Res<Value> {
     Ok(sqlx::query_scalar(
         "WITH w AS (SELECT $1::date::timestamp AT TIME ZONE 'UTC' AS a, ($1::date+1)::timestamp AT TIME ZONE 'UTC' AS b)
@@ -38,8 +38,8 @@ pub async fn compute(db: &mut PgConnection, day: NaiveDate) -> Res<Value> {
             'broadcasts', (SELECT count(*) FROM broadcasts, w WHERE started_at>=a AND started_at<b),
             'streamers', (SELECT count(DISTINCT owner_id) FROM broadcasts, w WHERE started_at<b AND coalesce(ended_at,now())>a),
             'broadcast_hours', (SELECT round(coalesce(sum(extract(epoch FROM least(coalesce(ended_at,now()),b)-greatest(started_at,a))),0)::numeric/3600,1) FROM broadcasts, w WHERE started_at<b AND coalesce(ended_at,now())>a),
-            'watch_hours', (SELECT round(coalesce(sum(counted+trusted),0)::numeric/60,1) FROM integrity_snapshots, w WHERE taken_at>=a AND taken_at<b),
-            'peak_viewers', (SELECT coalesce(max(n),0) FROM (SELECT sum(counted+trusted) n FROM integrity_snapshots, w WHERE taken_at>=a AND taken_at<b GROUP BY date_trunc('minute',taken_at)) p),
+            'watch_hours', (SELECT round(coalesce(sum(counted),0)::numeric/60,1) FROM integrity_snapshots, w WHERE taken_at>=a AND taken_at<b),
+            'peak_viewers', (SELECT coalesce(max(n),0) FROM (SELECT sum(counted) n FROM integrity_snapshots, w WHERE taken_at>=a AND taken_at<b GROUP BY date_trunc('minute',taken_at)) p),
             'money', (SELECT coalesce(jsonb_object_agg(kind,jsonb_build_object('count',c,'valor',v,'usd_cents',u)),'{}') FROM (
                 SELECT t.kind,count(DISTINCT t.id) c,
                     coalesce(sum(e.amount) FILTER (WHERE e.unit='valor' AND e.amount>0),0) v,
@@ -47,7 +47,7 @@ pub async fn compute(db: &mut PgConnection, day: NaiveDate) -> Res<Value> {
                 FROM ledger_transactions t JOIN ledger_entries e ON e.transaction_id=t.id, w
                 WHERE t.created_at>=a AND t.created_at<b AND t.kind NOT LIKE 'adtest%' GROUP BY t.kind) m),
             'top_channels', (SELECT coalesce(jsonb_agg(jsonb_build_object('username',username,'watch_hours',round(minutes::numeric/60,1)) ORDER BY minutes DESC),'[]') FROM (
-                SELECT u.username,sum(s.counted+s.trusted) minutes FROM integrity_snapshots s JOIN broadcasts b ON b.id=s.broadcast_id JOIN users u ON u.id=b.owner_id, w
+                SELECT u.username,sum(s.counted) minutes FROM integrity_snapshots s JOIN broadcasts b ON b.id=s.broadcast_id JOIN users u ON u.id=b.owner_id, w
                 WHERE s.taken_at>=a AND s.taken_at<b GROUP BY u.username ORDER BY 2 DESC LIMIT 10) t),
             'top_categories', (SELECT coalesce(jsonb_agg(jsonb_build_object('category',category,'broadcast_hours',round(seconds::numeric/3600,1)) ORDER BY seconds DESC),'[]') FROM (
                 SELECT k.name category,sum(extract(epoch FROM least(coalesce(k.ended_at,now()),w.b)-greatest(k.started_at,w.a))) seconds
@@ -62,7 +62,7 @@ pub async fn compute(db: &mut PgConnection, day: NaiveDate) -> Res<Value> {
 
 /// Streams from `from` (UTC midnight) to now, by the category actually streamed
 /// (`broadcast_categories`): hours streamed, distinct streamers and broadcasts, watch hours and the
-/// peak (Counted + Trusted sessions), and the same as totals. Computed over the whole range, so a
+/// peak (the public count), and the same as totals. Computed over the whole range, so a
 /// streamer live on three days counts once. SVER Plays channels are left out unless `plays`.
 // ponytail: computed live from spans and minute snapshots; store weekly rollups if this gets slow.
 pub async fn streams(db: &mut PgConnection, from: NaiveDate, plays: bool) -> Res<Value> {
@@ -72,7 +72,7 @@ pub async fn streams(db: &mut PgConnection, from: NaiveDate, plays: bool) -> Res
             FROM broadcast_categories k JOIN broadcasts br ON br.id=k.broadcast_id, w
             WHERE k.started_at<w.b AND coalesce(k.ended_at,now())>w.a
             AND ($2 OR NOT EXISTS(SELECT 1 FROM plays_runtime p WHERE p.enabled AND p.channel_id=br.owner_id))),
-        watch AS (SELECT sp.name,date_trunc('minute',i.taken_at) m,sum(i.counted+i.trusted) n
+        watch AS (SELECT sp.name,date_trunc('minute',i.taken_at) m,sum(i.counted) n
             FROM spans sp JOIN integrity_snapshots i ON i.broadcast_id=sp.broadcast_id AND i.taken_at>=sp.s AND i.taken_at<sp.e GROUP BY 1,2),
         per AS (SELECT name,min(genre) genre,sum(extract(epoch FROM e-s)) seconds,count(DISTINCT owner_id) streamers,count(DISTINCT broadcast_id) broadcasts
             FROM spans WHERE e>s GROUP BY name)

@@ -20,7 +20,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::str::FromStr;
-#[path = "safety_take_down.rs"]
 pub mod take_down;
 
 pub const REASONS: &[&str] = &[
@@ -72,6 +71,7 @@ const TARGETS: &[&str] = &[
     "wall_tile",
     "outside_message",
     "light",
+    "store_product",
 ];
 pub const STANDING_MAIL: &str =
     "There's an update to your account standing. See sver.tv/settings/standing.";
@@ -210,6 +210,7 @@ async fn target(
         "beacon" => crate::beacons::review::target(db, id).await?,
         "wall_tile" => crate::seats::report_target(db, id).await?,
         "light" => crate::lights::report_target(db, id, reporter).await?,
+        "store_product" => crate::store::report_target(db, id, reporter).await?,
         "beacon_comment" => crate::beacons::comment_target(db, id, reporter).await?,
         "guild" | "guild_emblem" => crate::guilds::target(db,id,reporter,kind=="guild_emblem").await?,
         "faction_post" => crate::factions::target(db,id,reporter).await?,
@@ -314,6 +315,21 @@ pub async fn report(
     } else {
         None
     };
+    // Staff hear at once about the first open report someone files on a live stream or a private
+    // message. S.V.E.R's own match report doesn't count: it only pushes, so staff without push
+    // haven't heard. The lock makes two people reporting it together count as one.
+    let urgent = match crate::staff_push::urgent(&input.target_type) {
+        Some(thing) => {
+            lock_reports(&mut tx, &input.target_type, &target.target_id).await?;
+            let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM reports WHERE target_type=$1 AND target_id=$2 AND status='OPEN' AND reason<>'removal_match')")
+                .bind(&input.target_type)
+                .bind(&target.target_id)
+                .fetch_one(&mut *tx)
+                .await?;
+            (!open).then_some(thing)
+        }
+        None => None,
+    };
     // A repeat report on the same open target only updates the note.
     let report:String=sqlx::query_scalar("INSERT INTO reports(id,reporter_id,target_type,target_id,target_user_id,target_username,field,reason,note,snapshot) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (reporter_id,target_type,target_id) WHERE status='OPEN' DO UPDATE SET note=EXCLUDED.note RETURNING id")
         .bind(new_id())
@@ -330,6 +346,26 @@ pub async fn report(
         .await?;
     if crate::videos::review::is_video(&input.target_type) {
         crate::videos::review::hold(&mut tx, &target.target_id, "REPORT", &report, false).await?;
+    }
+    if let Some(thing) = urgent {
+        // A savepoint: an alert that can't be queued never loses the report, which the daily
+        // summary still counts.
+        let mut alert = sqlx::Connection::begin(&mut *tx).await?;
+        match crate::staff_push::reported(
+            &app,
+            &mut alert,
+            &input.target_type,
+            thing,
+            &target.owner_id,
+        )
+        .await
+        {
+            Ok(()) => alert.commit().await?,
+            Err(_) => {
+                alert.rollback().await?;
+                log("report_alert", "failed");
+            }
+        }
     }
     tx.commit().await?;
     log("report_filed", "ok");
@@ -985,6 +1021,9 @@ async fn remove_content(db: &mut PgConnection, kind: &str, id: &str) -> Res<Valu
     if kind == "light" {
         return crate::lights::remove(db, id).await;
     }
+    if kind == "store_product" {
+        return crate::store::remove_listing(db, id).await;
+    }
     if kind == "dm_message" {
         let visible = crate::dms::remove(db, id).await?;
         let previous = if visible { "VISIBLE" } else { "REMOVED" };
@@ -1080,6 +1119,7 @@ async fn owner_of(db: &mut PgConnection, kind: &str, id: &str) -> Res<String> {
                 .await?
         }
         "light" => crate::lights::owner(db, id).await?,
+        "store_product" => crate::store::owner(db, id).await?,
         "dm_message" => {
             sqlx::query_scalar("SELECT sender_id FROM dm_messages WHERE id=$1")
                 .bind(id)
@@ -1157,6 +1197,7 @@ async fn current_content(
         "guild" | "guild_emblem" => crate::guilds::snapshot(db, id).await?,
         "emote" => crate::emotes::current(db, id).await?,
         "light" => crate::lights::current(db, id).await?,
+        "store_product" => crate::store::current(db, id).await?,
         // Never decrypted here: staff open the sealed excerpt through /api/admin/dm-reports.
         "dm_message" => sqlx::query_scalar("SELECT jsonb_build_object('sealed',true,'deleted',deleted_at IS NOT NULL) FROM dm_messages WHERE id=$1").bind(id).fetch_optional(&mut *db).await?.unwrap_or(Value::Null),
         "profile" => match profile_snapshot(db, id, field).await {
@@ -1265,6 +1306,16 @@ pub struct ActionInput {
     interim_hours: Option<i64>,
     strike: Option<StrikeInput>,
 }
+/// Filing an urgent report and closing the reports on the same thing wait for each other, so a new
+/// report never counts one that is just closing as already open.
+async fn lock_reports(db: &mut PgConnection, kind: &str, id: &str) -> Res<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('report:'||$1||':'||$2,0))")
+        .bind(kind)
+        .bind(id)
+        .execute(db)
+        .await?;
+    Ok(())
+}
 /// POST /api/admin/reports/{target_type}/{target_id}/actions: closes every open report on the target.
 pub async fn admin_action(
     State(app): State<App>,
@@ -1284,6 +1335,7 @@ pub async fn admin_action(
     }
     let note = note(input.note.as_deref(), "note", true)?;
     let mut tx = app.db.begin().await?;
+    lock_reports(&mut tx, &kind, &id).await?;
     let reports: Vec<(String, Value)> = sqlx::query_as("SELECT id,snapshot FROM reports WHERE target_type=$1 AND target_id=$2 AND status='OPEN' ORDER BY created_at FOR UPDATE").bind(&kind).bind(&id).fetch_all(&mut *tx).await?;
     // Another staff member (or a double click) already handled these reports: striking again would
     // be a second strike for one violation. Strikes without a report go through the user page;
@@ -1329,6 +1381,21 @@ pub async fn admin_action(
             crate::videos::review::remove(&mut tx, &id, true, true).await?;
         }
         "remove_content" => removed = json!([remove_content(&mut tx, &kind, &id).await?]),
+        "label_paid_promotion" if copy_of_removed => {
+            return Err(Fail::bad(
+                "This may be a copy of removed media. Remove it or dismiss that report first.",
+            ));
+        }
+        "label_paid_promotion" => {
+            if crate::staff_streams::label_broadcast(&mut tx, &kind, &id)
+                .await?
+                .is_none()
+            {
+                return Err(Fail::bad(
+                    "Only a broadcast, or something recorded from one, can be labeled Paid promotion.",
+                ));
+            }
+        }
         "reset_field" => {
             if kind != "profile" {
                 return Err(Fail::bad("Reset field applies to channel reports."));
@@ -1368,14 +1435,6 @@ pub async fn admin_action(
     if crate::videos::review::is_video(&kind) {
         crate::videos::review::release(&mut tx, "REPORT", &report_ids).await?;
     }
-    // A dismissed frame match returns a Beacon it hid (docs/TAKE_IT_DOWN.md).
-    if kind == "beacon" && input.action == "dismiss" {
-        for (_, snapshot) in &reports {
-            if let Some(previous) = snapshot.get("hidden") {
-                crate::beacons::review::unhide(&mut tx, &id, previous).await?;
-            }
-        }
-    }
     if kind == "emote" && matches!(input.action.as_str(), "dismiss" | "remove_content") {
         crate::emotes::reviewed(&mut tx, &id).await?;
     }
@@ -1386,6 +1445,15 @@ pub async fn admin_action(
         .bind(actioned)
         .execute(&mut *tx)
         .await?;
+    // A frame match that staff dismiss, or answer by restricting the account only, returns a Beacon
+    // it hid (docs/TAKE_IT_DOWN.md).
+    if kind == "beacon" && matches!(input.action.as_str(), "dismiss" | "restrict") {
+        for (_, snapshot) in &reports {
+            if let Some(previous) = snapshot.get("hidden") {
+                crate::beacons::review::unhide(&mut tx, &id, previous).await?;
+            }
+        }
+    }
     audit(&mut tx, Some(&actor.id), &input.action, &kind, &id, &report_ids, &note, json!({"field": input.field, "item_id": input.item_id, "strike_id": strike_id, "removed": removed}), false).await?;
     tx.commit().await?;
     // Kept privately for an overturn, but its page leaves the CDN now.
@@ -1497,6 +1565,30 @@ fn not_self(user_id: &str, actor: &User) -> Res<()> {
         ));
     }
     Ok(())
+}
+/// For a decision that favors the people in `owners`. When the staff member is one of them, another
+/// admin with 2FA decides if one can act; otherwise the decision goes ahead, and the returned true
+/// marks its audit row as a self-review. Admins who are owners too don't count as another one, so
+/// a legal deadline always has someone who can meet it.
+pub(crate) async fn self_review(
+    db: &mut PgConnection,
+    owners: &[String],
+    actor: &User,
+) -> Res<bool> {
+    if !owners.contains(&actor.id) {
+        return Ok(false);
+    }
+    let other: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM staff_roles r JOIN users u ON u.id=r.user_id WHERE r.role='admin' AND u.mfa_enabled AND u.deleted_at IS NULL AND u.id<>ALL($1) AND NOT EXISTS(SELECT 1 FROM account_bans b WHERE b.user_id=u.id AND b.status='ACTIVE' AND (b.until IS NULL OR b.until>now())))")
+        .bind(owners)
+        .fetch_one(db)
+        .await?;
+    if other {
+        log("self_action", "denied");
+        return Err(Fail::denied(
+            "This decision is about your own account or content. Another admin must make it.",
+        ));
+    }
+    Ok(true)
 }
 pub(crate) async fn admin_target(db: &mut PgConnection, name: &str) -> Res<String> {
     sqlx::query_scalar("SELECT id FROM users WHERE lower(username)=lower($1)")
@@ -1773,6 +1865,10 @@ pub async fn decide(
                     crate::lights::restore(&mut tx, item_id, previous).await?;
                     continue;
                 }
+                "store_product" => {
+                    crate::store::restore(&mut tx, item_id, previous).await?;
+                    continue;
+                }
                 "wall_post" => "wall_posts",
                 "wall_reply" => "wall_replies",
                 "beacon_comment" => "beacon_comments",
@@ -1888,4 +1984,22 @@ pub async fn tick(app: &App) -> Res<()> {
     // per tick (channel_moderation_log_evidence finds them).
     sqlx::query("UPDATE channel_moderation_log SET detail=detail-'chat'-'clip' WHERE ctid IN (SELECT ctid FROM channel_moderation_log WHERE detail ? 'chat' AND created_at<=now()-interval '90 days' LIMIT 1000)").execute(&app.db).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_reports_queue_can_filter_every_kind_people_can_report() {
+        let page = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../web/app/admin/reports/queue.tsx"
+        ))
+        .unwrap();
+        for kind in super::TARGETS {
+            assert!(
+                page.contains(&format!("<option value=\"{kind}\">")),
+                "{kind}"
+            );
+        }
+    }
 }

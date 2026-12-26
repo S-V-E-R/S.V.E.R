@@ -67,15 +67,20 @@ async fn fixture(app: &App, n: usize, faction: Option<&str>) -> String {
     sqlx::query("INSERT INTO sessions(id,user_id,token_hash,auth_version,mfa_verified,user_agent) SELECT $1,id,$2,auth_version,true,'synthetic' FROM users WHERE id=$1")
         .bind(&id).bind(crate::security::digest(&token)).execute(&mut *tx).await.unwrap();
     if let Some(f) = faction {
-        import_membership(&mut tx, &id, f, Utc::now() - Duration::days(1))
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES($1,$2,$3,$3)",
+        )
+        .bind(&id)
+        .bind(f)
+        .bind(Utc::now() - Duration::days(1))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     }
     tx.commit().await.unwrap();
     token
 }
 async fn exercise(app: App) {
-    let start = app.config.factions.starts_at.unwrap();
     // Territory Spotlight picks a genre per day; pin today's to one no award uses, so the
     // influence numbers below don't depend on the date.
     sql(&app.db, "INSERT INTO faction_spotlights(day,genre) VALUES((now() AT TIME ZONE 'UTC')::date,'unused') ON CONFLICT(day) DO UPDATE SET genre='unused'").await;
@@ -230,14 +235,6 @@ async fn exercise(app: App) {
         .0,
         StatusCode::CONFLICT
     );
-    let mut tx = app.db.begin().await.unwrap();
-    assert!(
-        !import_membership(&mut tx, "faction-user-9", "glint", start)
-            .await
-            .unwrap(),
-        "An import cannot overwrite a later choice"
-    );
-    tx.commit().await.unwrap();
 
     // Private votes, no voter identifiers, and post/report visibility confined to members.
     for path in [
@@ -287,6 +284,36 @@ async fn exercise(app: App) {
     .1;
     assert_eq!(council["my_vote"], "art");
     assert!(!council.to_string().contains("faction-user"));
+    // In the season's last battle no week follows, so a vote is refused rather than thrown away.
+    let ends: DateTime<Utc> = sqlx::query_scalar("SELECT ends_at FROM faction_seasons")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    sql(
+        &app.db,
+        "UPDATE faction_seasons SET ends_at=(SELECT max(ends_at) FROM faction_weeks)",
+    )
+    .await;
+    for (path, vote) in [
+        ("council", json!({"genre":"music"})),
+        ("election", json!({"username":"Faction3"})),
+    ] {
+        let (code, body) = call(
+            &app,
+            "PUT",
+            &format!("/api/factions/aetheron/{path}"),
+            Some(&tokens[1]),
+            vote,
+        )
+        .await;
+        assert_eq!(code, StatusCode::CONFLICT, "{path}: {body}");
+        assert!(body.to_string().contains("last battle"), "{path}: {body}");
+    }
+    sqlx::query("UPDATE faction_seasons SET ends_at=$1")
+        .bind(ends)
+        .execute(&app.db)
+        .await
+        .unwrap();
     let post_id = profiles::new_id();
     let body = json!({"id":post_id,"body":"Let us build something together."});
     assert_eq!(
@@ -807,41 +834,33 @@ async fn exercise(app: App) {
         .unwrap(),
         0
     );
+    // Support counts where the supporter watches as a Trusted viewer, never a Counted one.
+    let channel = ["faction-user-0".to_string()];
+    let watched = watching(&mut tx, &channel, "faction-user-2").await.unwrap();
+    assert_eq!(watched, ["faction-live"]);
+    assert!(
+        watching(&mut tx, &channel, "faction-user-1")
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
-        support(
-            &app,
-            &mut tx,
-            "faction-live",
-            "faction-user-2",
-            "settled-one"
-        )
-        .await
-        .unwrap(),
+        support(&app, &mut tx, &watched, "faction-user-2", "settled-one")
+            .await
+            .unwrap(),
         2
     );
     assert_eq!(
-        support(
-            &app,
-            &mut tx,
-            "faction-live",
-            "faction-user-2",
-            "settled-two"
-        )
-        .await
-        .unwrap(),
+        support(&app, &mut tx, &watched, "faction-user-2", "settled-two")
+            .await
+            .unwrap(),
         0,
         "One distinct supporter per UTC day"
     );
     assert_eq!(
-        support(
-            &app,
-            &mut tx,
-            "faction-live",
-            "faction-user-2",
-            "settled-one"
-        )
-        .await
-        .unwrap(),
+        support(&app, &mut tx, &watched, "faction-user-2", "settled-one")
+            .await
+            .unwrap(),
         0,
         "Payment replay"
     );
@@ -1047,8 +1066,56 @@ async fn exercise(app: App) {
         .execute(&app.db).await.unwrap();
     sqlx::query("INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES('faction-late','myria',$1,$1)")
         .bind(season.ends_at - chrono::Duration::hours(1)).execute(&app.db).await.unwrap();
-    advance(&app, season.ends_at).await;
+    // A suspended member isn't told.
+    sqlx::query("INSERT INTO users(id,email,username,email_verified,date_of_birth) VALUES('faction-gone','faction-gone@example.test','FactionGone',true,'1990-01-01')")
+        .execute(&app.db).await.unwrap();
     let mut db = app.db.acquire().await.unwrap();
+    profiles::ensure_profile(&mut db, "faction-gone")
+        .await
+        .unwrap();
+    drop(db);
+    sql(&app.db, "INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES('faction-gone','myria',now(),now())").await;
+    sql(
+        &app.db,
+        "UPDATE profiles SET restricted_until=now()+interval '1 day' WHERE user_id='faction-gone'",
+    )
+    .await;
+    // The last battle: 30 Aetheron members score 300 on ground their side already holds.
+    let last_day = season.ends_at - Duration::hours(1);
+    advance(&app, last_day).await;
+    sql(&app.db, "INSERT INTO users(id,email,username,email_verified,date_of_birth) SELECT 'crowd-'||n,'crowd'||n||'@example.test','Crowd'||n,true,'1990-01-01' FROM generate_series(1,30) n").await;
+    sql(&app.db, "INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) SELECT 'crowd-'||n,'aetheron',now(),now() FROM generate_series(1,30) n").await;
+    let held: String = sqlx::query_scalar("SELECT genre FROM faction_territories WHERE season_id=$1 AND holder='aetheron' ORDER BY genre LIMIT 1")
+        .bind(season.id).fetch_one(&app.db).await.unwrap();
+    sqlx::query("INSERT INTO faction_influence(event_key,user_id,faction,week_id,genre,source,points,happened_at) SELECT 'crowd-'||n,'crowd-'||n,'aetheron',(SELECT id FROM faction_weeks WHERE completed_at IS NULL),$1,'stream',10,$2 FROM generate_series(1,30) n")
+        .bind(&held).bind(last_day).execute(&app.db).await.unwrap();
+    advance(&app, season.ends_at).await;
+    // Switching sides in the break doesn't rewrite how that battle ended.
+    sql(&app.db, "UPDATE faction_members SET faction='glint' WHERE user_id LIKE 'crowd-%' AND user_id>'crowd-2'").await;
+    let mut db = app.db.acquire().await.unwrap();
+    let war = read::war_data(&mut db, &app, season.ends_at + Duration::days(1))
+        .await
+        .unwrap();
+    let ground = war["genres"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == held.as_str())
+        .unwrap();
+    assert_eq!(ground["holder"], "aetheron");
+    assert_eq!(ground["scores"][1]["faction"], "aetheron");
+    assert_eq!(
+        ground["scores"][1]["score"],
+        json!(10.0),
+        "300 points over 30 members"
+    );
+    // Nor does the hub forget who earned influence in it.
+    let hub = call(&app, "GET", "/api/factions/aetheron", None, Value::Null)
+        .await
+        .1;
+    let leaders = hub["weekly_leaders"].as_array().unwrap();
+    assert_eq!(leaders.len(), 30, "everyone from the last battle");
+    assert!(leaders.iter().all(|l| l["influence"] == 10));
     let ended = engine::latest(&mut db).await.unwrap().unwrap();
     assert!(ended.finished_at.is_some());
     assert_eq!(
@@ -1062,6 +1129,51 @@ async fn exercise(app: App) {
             .unwrap()["can_choose"],
         true
     );
+    // Every member hears the result once: the badge only for those who earned it.
+    let notices: Vec<(String, String, String, bool, bool)> = sqlx::query_as("SELECT m.faction,n.payload->>'title',n.payload->>'body',r.user_id IS NOT NULL,n.user_id='faction-late' FROM notifications n JOIN faction_members m ON m.user_id=n.user_id LEFT JOIN faction_rewards r ON r.user_id=n.user_id WHERE n.kind='season'")
+        .fetch_all(&mut *db).await.unwrap();
+    let gone: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM notifications WHERE user_id='faction-gone'")
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+    assert_eq!(gone, 0, "a suspended member isn't told");
+    let told: i64 = sqlx::query_scalar("SELECT count(*) FROM faction_members m JOIN channel_users c ON c.id=m.user_id AND c.eligible")
+        .fetch_one(&mut *db).await.unwrap();
+    assert_eq!(notices.len() as i64, told);
+    for (faction, title, body, badge, _) in &notices {
+        assert_eq!(title, "Season 1 is over: Myria won");
+        let result = match (faction.as_str(), badge) {
+            (_, true) => "Your side won, and the Season 1 badge is on your profile.",
+            ("myria", false) => "Your side won.",
+            _ => "Next season, the map is redrawn.",
+        };
+        assert_eq!(
+            *body,
+            format!("{result} You can switch factions until Season 2 starts.")
+        );
+    }
+    assert!(notices.iter().any(|n| n.3), "a winner with the badge");
+    assert!(notices.iter().any(|n| n.4 && !n.3), "a winner without it");
+    assert!(notices.iter().any(|n| n.0 != "myria"), "the other sides");
+    // Between seasons the switching text gets the date switching closes, never a past one.
+    let switching = status(
+        &mut db,
+        "faction-user-2",
+        season.ends_at + Duration::days(1),
+    )
+    .await
+    .unwrap();
+    assert_eq!(switching["free_switch_until"], Value::Null);
+    assert_eq!(switching["switch_closes_at"], json!(season.next_starts_at));
+    // The Hill still shows in the break, because the final scoreboard counts it.
+    let hill: String = sqlx::query_scalar("UPDATE faction_seasons SET hill='art' RETURNING hill")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    let summary = skirmish::summary(&mut db, season.ends_at).await.unwrap();
+    assert_eq!(summary["hill"]["genre"], json!(hill));
+    assert_eq!(summary["hill"]["holder"], "myria");
     let reward_count: i64 = sqlx::query_scalar("SELECT count(*) FROM faction_rewards")
         .fetch_one(&mut *db)
         .await
@@ -1086,6 +1198,14 @@ async fn exercise(app: App) {
             .unwrap(),
         reward_count
     );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM notifications WHERE kind='season'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap(),
+        told,
+        "a replay tells nobody twice"
+    );
     advance(&app, season.next_starts_at).await;
     let mut db = app.db.acquire().await.unwrap();
     let new = engine::latest(&mut db).await.unwrap().unwrap();
@@ -1093,6 +1213,13 @@ async fn exercise(app: App) {
     let reset:bool=sqlx::query_scalar("SELECT bool_and(t.holder IS NOT DISTINCT FROM g.home) FROM faction_territories t JOIN faction_genres g ON g.id=t.genre WHERE t.season_id=$1").bind(new.id).fetch_one(&mut *db).await.unwrap();
     assert!(reset);
     drop(db);
+    // Down for longer than the next break: season 3 has already started, so nobody is told that
+    // switching is open.
+    advance(&app, new.next_starts_at).await;
+    let late: Vec<String> = sqlx::query_scalar("SELECT payload->>'body' FROM notifications WHERE kind='season' AND payload->>'title' LIKE 'Season 2 is over%'")
+        .fetch_all(&app.db).await.unwrap();
+    assert!(!late.is_empty());
+    assert!(late.iter().all(|b| !b.contains("switch")), "{late:?}");
     // Erasure removes attribution without rewriting season totals.
     sql(&app.db, "DELETE FROM users WHERE id='faction-user-2'").await;
     assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM faction_influence WHERE user_id IS NULL AND faction='glint')").fetch_one(&app.db).await.unwrap());

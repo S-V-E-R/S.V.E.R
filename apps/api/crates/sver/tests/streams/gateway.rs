@@ -4,7 +4,7 @@
 use super::Env;
 use super::chat::{call, id, next_json, person};
 use axum::http::StatusCode;
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
@@ -314,12 +314,19 @@ pub async fn exercise(e: &Env) {
     );
     let reply = say(&mut game, json!({"type": "release", "press": first})).await;
     assert_eq!(reply["type"], "error", "already captured");
+    let (_, before) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
     let (_, held, second) = e_press(e, &viewer, "boost").await;
     assert_eq!(held["balance"], 90);
     assert_eq!(
         say(&mut bridge, json!({"type": "release", "press": second})).await["type"],
         "ack",
         "bridges confirm too"
+    );
+    let (_, after) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
+    assert!(before["last_press"]["boost"].is_string(), "{before}");
+    assert_eq!(
+        after["last_press"]["boost"], before["last_press"]["boost"],
+        "a released press starts no cooldown in the viewer's panel"
     );
     assert_eq!(
         about(&mut game, "board_result", &second).await["outcome"],
@@ -481,17 +488,44 @@ pub async fn exercise(e: &Env) {
     assert_eq!(e_press(e, &viewer, "jump").await.0, StatusCode::OK);
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 
+    // ---- A game that vanishes without closing (a crash, an API restart) takes its state along ----
+    let stuck = json!({"type": "state", "controls": {"jump": {"disabled": true}}});
+    assert_eq!(say(&mut game, stuck).await["type"], "ack");
+    assert_eq!(
+        say(
+            &mut game,
+            groups(json!("users"), json!({"GwViewer": "Blue"}))
+        )
+        .await["type"],
+        "ack"
+    );
+    assert_eq!(e_press(e, &viewer, "jump").await.0, StatusCode::FORBIDDEN);
+    e.sql("UPDATE boards SET game_seen_at=now()-interval '2 minutes' WHERE channel_id='gw-owner'")
+        .await;
+    sver::boards::tick(&e.app).await.unwrap();
+    let (_, viewing) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
+    assert_eq!(
+        (&viewing["state"], &viewing["screen"]),
+        (&json!({}), &Value::Null),
+        "nothing the game set outlives it: {viewing}"
+    );
+    assert_eq!(e_press(e, &viewer, "jump").await.0, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
     // ---- At most 10 messages a second ----
-    for _ in 0..12 {
-        game.send(Message::Text(json!({"type": "ping"}).to_string().into()))
-            .await
-            .unwrap();
+    for n in 0..12 {
+        game.send(Message::Text(
+            json!({"type": "ping", "id": n}).to_string().into(),
+        ))
+        .await
+        .unwrap();
     }
     let (mut limited, mut replies) = (false, 0);
     while replies < 12 {
         let reply = next_json(&mut game).await;
         replies += usize::from(matches!(reply["type"].as_str(), Some("pong" | "error")));
-        limited |= reply["type"] == "error";
+        // The refusal names the message, so an SDK's request fails instead of waiting.
+        limited |= reply["type"] == "error" && reply["id"].is_number();
     }
     assert!(limited, "message rate limit");
 
@@ -587,6 +621,19 @@ pub async fn exercise(e: &Env) {
         limited["message"].as_str().unwrap().contains("10 seconds"),
         "{limited}"
     );
+    assert_eq!(
+        call(
+            e,
+            "DELETE",
+            "/api/me/board/publish",
+            Some(&owner),
+            Value::Null
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+        "a game's board ends with \"Take it back\""
+    );
     // "Take it back" restores the streamer's board as a new version, releases presses held on
     // the game's controls and switches the permission off.
     let (status, held, _) = e_press(e, &viewer, "hop").await;
@@ -671,15 +718,16 @@ pub async fn exercise(e: &Env) {
     for (token, grant) in [("gw-app-board", "gw-board"), ("gw-app-plain", "gw-plain")] {
         e.sql(sqlx::AssertSqlSafe(format!("INSERT INTO oauth_tokens(token_hash,grant_id,kind,expires_at) VALUES('{}','{grant}','access',now()+interval '1 hour')", sver::security::digest(token)))).await;
     }
-    let connect_app = |token: &'static str| async move {
+    let connect_as = |app: &'static str, token: &'static str| async move {
         let mut request = format!("ws://{address}/api/integrations/ws")
             .into_client_request()
             .unwrap();
         let headers = request.headers_mut();
         headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
-        headers.insert("sver-client-id", "sver-desktop".parse().unwrap());
+        headers.insert("sver-client-id", app.parse().unwrap());
         tokio_tungstenite::connect_async(request).await
     };
+    let connect_app = |token: &'static str| connect_as("sver-desktop", token);
     assert!(
         connect_app("gw-app-plain").await.is_err(),
         "needs board:control"
@@ -698,10 +746,79 @@ pub async fn exercise(e: &Env) {
         say(&mut desktop, json!({"type": "ping", "id": 9})).await["type"],
         "pong"
     );
+
+    // ---- S.V.E.R Desktop says when game control is on; open boards hear it, guests included ----
+    let shown =
+        || async { call(e, "GET", CHANNEL, None, Value::Null).await.1["game_control"].clone() };
+    let mut page = format!("ws://{address}/api/chat/ws?channel=gwowner")
+        .into_client_request()
+        .unwrap();
+    page.headers_mut()
+        .insert("origin", e.app.config.origin.parse().unwrap());
+    let (mut page, _) = tokio_tungstenite::connect_async(page).await.unwrap();
+    next(&mut page, "snapshot").await;
+    let on = json!({"type": "game_control", "id": 10, "on": true});
+    let off = json!({"type": "game_control", "id": 11, "on": false});
+    assert_eq!(shown().await, false);
+    let (mut other_bridge, _) = connect(Some(bridge_token.clone()), None).await.unwrap();
+    next(&mut other_bridge, "hello").await;
+    assert_eq!(
+        say(&mut other_bridge, on.clone()).await["type"],
+        "error",
+        "only S.V.E.R Desktop"
+    );
+    e.sql("INSERT INTO dev_apps(id,owner_id,name,redirect_uris) VALUES('gw-other-app','gw-owner','Other app',ARRAY['https://app.example.test/callback'])").await;
+    e.sql("INSERT INTO oauth_grants(id,app_id,user_id,scopes) VALUES('gw-other','gw-other-app','gw-owner','{board:control}')").await;
+    e.sql(sqlx::AssertSqlSafe(format!("INSERT INTO oauth_tokens(token_hash,grant_id,kind,expires_at) VALUES('{}','gw-other','access',now()+interval '1 hour')", sver::security::digest("gw-app-other")))).await;
+    let (mut other_app, _) = connect_as("gw-other-app", "gw-app-other").await.unwrap();
+    next(&mut other_app, "hello").await;
+    assert_eq!(
+        say(&mut other_app, on.clone()).await["type"],
+        "error",
+        "nor another app"
+    );
+    drop(other_app);
+    e.sql("DELETE FROM dev_apps WHERE id='gw-other-app'").await;
+    for wrong in [json!("yes"), Value::Null] {
+        let reply = say(&mut desktop, json!({"type": "game_control", "on": wrong})).await;
+        assert_eq!(reply["type"], "error");
+    }
+    assert_eq!(shown().await, false);
+    assert_eq!(say(&mut desktop, on.clone()).await["type"], "ack");
+    assert_eq!(next(&mut page, "game_control").await["on"], true);
+    assert_eq!(shown().await, true);
+    // Saying it again tells nobody twice: the next event is the "off".
+    assert_eq!(say(&mut desktop, on.clone()).await["type"], "ack");
+    assert_eq!(say(&mut desktop, off.clone()).await["type"], "ack");
+    assert_eq!(next(&mut page, "game_control").await["on"], false);
+    assert_eq!(shown().await, false);
+    // Desktop on two PCs: it is on while either says so, whatever the other one does.
+    say(&mut desktop, on.clone()).await;
+    assert_eq!(next(&mut page, "game_control").await["on"], true);
+    let (mut again, _) = connect_app("gw-app-board").await.unwrap();
+    next(&mut again, "hello").await;
+    assert_eq!(
+        shown().await,
+        true,
+        "the idle one connecting changes nothing"
+    );
+    assert_eq!(say(&mut again, on.clone()).await["type"], "ack");
+    assert_eq!(say(&mut again, off.clone()).await["type"], "ack");
+    assert_eq!(shown().await, true, "nor does turning its own off");
+    assert_eq!(say(&mut again, on.clone()).await["type"], "ack");
+    desktop.close(None).await.unwrap();
+    while let Some(Ok(_)) = desktop.next().await {}
+    assert_eq!(shown().await, true);
+    // Closed, or gone without a goodbye: it goes off by itself.
+    drop(again);
+    assert_eq!(next(&mut page, "game_control").await["on"], false);
+    assert_eq!(shown().await, false);
+    drop(page);
+    drop(other_bridge);
+
     e.sql("UPDATE oauth_grants SET revoked_at=now() WHERE id='gw-board'")
         .await;
     assert!(connect_app("gw-app-board").await.is_err(), "grant removed");
-    drop(desktop);
     drop(game);
     drop(bridge);
     server.abort();

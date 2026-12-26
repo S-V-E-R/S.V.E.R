@@ -7,7 +7,8 @@ import { FrontLine, holdsTheLight, seasonLine } from "./WarStanding";
 import { useChoreography } from "../lib/choreography";
 import { factions, factionInfo, type Faction } from "../lib/factions";
 import { yearAF } from "../lib/lore";
-import { type War, utcDate } from "../lib/war";
+import type { War } from "../lib/war";
+import { LocalTime } from "./Text";
 
 type Finished = NonNullable<War["season"]>;
 
@@ -85,7 +86,7 @@ export function SeasonReveal({ war, season, faction, signedIn }: { war: War; sea
     <h2 id="season-reveal-title" tabIndex={-1} data-play>{holdsTheLight(season.winners)}</h2>
     <div className="season-reveal-after" data-play>
       <p>{seasonLine(season.winners, faction)}{won && <> <Link href={`/factions/${faction}`}>See your faction hub</Link></>}</p>
-      <p className="muted">{war.previous_winners.length > 0 && <>Previous champions: {war.previous_winners.map(w => factionInfo(w).name).join(" and ")} · </>}Next season starts {utcDate(season.next_starts_at)}</p>
+      <p className="muted">{war.previous_winners.length > 0 && <>Previous champions: {war.previous_winners.map(w => factionInfo(w).name).join(" and ")} · </>}Next season starts <LocalTime iso={season.next_starts_at} /></p>
     </div>
     <button type="button" className="quiet small season-reveal-skip" onClick={skip}>Skip</button>
   </section>;

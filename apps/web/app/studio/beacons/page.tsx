@@ -4,7 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { Section } from "../../../components/Form";
 import { GamePicker } from "../../../components/GamePicker";
-import { send, useLoad } from "../../../lib/client-api";
+import { putFile, send, useLoad } from "../../../lib/client-api";
 import { beaconPath, compact, type BeaconItem } from "../../../lib/beacons";
 import type { Chip } from "../../../lib/types";
 import { duration } from "../../../lib/videos";
@@ -52,6 +52,7 @@ function CropTool({ src, crop, onChange }: { src: string; crop: Crop; onChange: 
   return <div>
     <div className="beacon-crop" ref={box} style={{ aspectRatio: String(aspect) }}>
       <video src={src} muted loop autoPlay playsInline onLoadedMetadata={e => { const v = e.currentTarget; if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight); }} aria-label="Clip preview" />
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions, jsx-a11y/no-noninteractive-tabindex -- ARIA has no role for a box you move in 2-D; it takes focus and the arrow keys move it */}
       <div className="beacon-crop-window" tabIndex={0} role="group" aria-label="9:16 crop window. Drag, or use the arrow keys to move it." onKeyDown={key}
         style={{ left: `${crop.x * 100}%`, top: `${crop.y * 100}%`, width: `${width * 100}%`, height: `${Math.min(1, height) * 100}%` }}
         onPointerDown={down} onPointerMove={moveTo} onPointerUp={() => { drag.current = null; }} onPointerCancel={() => { drag.current = null; }} />
@@ -62,18 +63,6 @@ function CropTool({ src, crop, onChange }: { src: string; crop: Crop; onChange: 
       {height < 0.999 && <label className="field"><span>Top to bottom</span><input type="range" min={0} max={1000} value={Math.round((crop.y / Math.max(0.0001, 1 - height)) * 1000) || 0} onChange={e => onChange(fit({ ...crop, y: (Number(e.target.value) / 1000) * (1 - height) }))} /></label>}
     </div>
   </div>;
-}
-
-/** PUT straight to the signed upload URL, with progress. */
-function upload(url: string, file: File, progress: (fraction: number) => void) {
-  return new Promise<boolean>(resolve => {
-    const request = new XMLHttpRequest();
-    request.open("PUT", url);
-    request.upload.onprogress = e => { if (e.lengthComputable) progress(e.loaded / e.total); };
-    request.onload = () => resolve(request.status >= 200 && request.status < 300);
-    request.onerror = () => resolve(false);
-    request.send(file);
-  });
 }
 
 function BeaconStudio() {
@@ -130,7 +119,7 @@ function BeaconStudio() {
     const created = await send<{ id: string; upload: { url: string } | null }>("POST", "/api/me/beacons", { source: "UPLOAD", title: uploadTitle, category_id: category, publish, request_id: crypto.randomUUID() });
     if (!created.ok || !created.data.upload) { setBusy(false); setMessage(created.ok ? "The upload couldn't start." : created.error); return; }
     setProgress(0);
-    const sent = await upload(created.data.upload.url, file, setProgress);
+    const sent = await putFile(created.data.upload.url, file, setProgress);
     setProgress(null);
     if (!sent) { setBusy(false); setMessage("The upload was interrupted. Try again."); await load(); return; }
     await act("POST", `/api/beacons/${created.data.id}/complete`, undefined, "Uploaded. We're checking and processing your video.");

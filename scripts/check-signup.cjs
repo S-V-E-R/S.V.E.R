@@ -99,6 +99,13 @@ async function settle() { await act(async () => { await pause(400); }); }
     await settle();
     assert.equal(document.querySelector(".notice.success").textContent, "Sent again. Use the link in the newest email; earlier links stop working.");
     assert.ok(button("Continue to your side"), "The step must offer the way on to /welcome");
+    // A failed provider sign-in shows a known sentence, never text from the address.
+    for (const [value, shown] of [["account_exists", /^You already have a S\.V\.E\.R account/], ["Your account is locked. Send us your code.", /^That sign-in didn't finish\. Please try again\.$/], ["constructor", /^That sign-in didn't finish\./]]) {
+      window.history.replaceState(null, "", `/login?${new URLSearchParams({ error: value })}`);
+      await act(async () => { root.render(React.createElement(compiled.exports.default, { screen: "login", key: value })); });
+      assert.match(document.querySelector('[role="alert"]').textContent, shown);
+      assert.equal(window.location.search, "");
+    }
     await act(async () => { root.render(React.createElement(compiled.exports.default, { screen: "oauth-signup", key: "completion" })); });
     assert.equal(document.querySelector('[name="email"]'), null);
     assert.equal(document.querySelector('[name="password"]'), null);

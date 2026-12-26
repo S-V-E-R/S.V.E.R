@@ -3,7 +3,7 @@ import type { Chip } from "./types";
 /** Module 9 (docs/BEACONS.md): short vertical videos that lead to creators and live streams. */
 export type Beacon = {
   id: string; source: "CLIP" | "UPLOAD"; status: "DRAFT" | "PROCESSING" | "READY" | "PUBLISHED" | "REMOVED" | "FAILED" | "DELETING" | "DELETED";
-  failure: string | null; publish: boolean; hidden: boolean; title: string; category: string | null; genre: string | null; mature: boolean;
+  failure: string | null; publish: boolean; hidden: boolean; title: string; category: string | null; genre: string | null; mature: boolean; paid_promotion: boolean;
   clip_id: string | null; duration_ms: number; views: number; likes: number; created_at: string; published_at: string | null;
 };
 export type BeaconItem = {

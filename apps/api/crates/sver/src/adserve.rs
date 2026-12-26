@@ -92,8 +92,14 @@ async fn ads_off(db: &mut PgConnection, user: &str) -> Res<bool> {
 }
 
 /// For /live: the running break, for anyone but the streamer, the channel's subscribers and
-/// viewers who turned ads off.
+/// viewers who turned ads off. A staff member's own test break comes first, whoever they are here.
 pub async fn for_live(app: &App, channel: &str, viewer: Option<&str>) -> Res<Value> {
+    if let Some(v) = viewer
+        && let Some((id, ends)) =
+            crate::ads::sample(&mut *app.db.acquire().await?, channel, v).await?
+    {
+        return Ok(json!({"id": id, "ends_at": ends, "sample": true}));
+    }
     if viewer == Some(channel) {
         return Ok(Value::Null);
     }

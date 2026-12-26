@@ -22,6 +22,20 @@ async fn week(db: &mut PgConnection, app: &App) -> Res<engine::Week> {
         .await?
         .ok_or_else(|| Fail::conflict("Voting opens when the season starts."))
 }
+/// The open week, for a vote that takes effect the week after. The season's last week has none, so
+/// a vote then would be thrown away.
+async fn voting_week(db: &mut PgConnection, app: &App) -> Res<engine::Week> {
+    let current = week(db, app).await?;
+    if engine::latest(db)
+        .await?
+        .is_some_and(|s| s.ends_at == current.ends_at)
+    {
+        return Err(Fail::conflict(
+            "This is the season's last battle. Voting opens again next season.",
+        ));
+    }
+    Ok(current)
+}
 pub async fn council(
     State(app): State<App>,
     jar: CookieJar,
@@ -64,7 +78,7 @@ pub async fn vote(
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     let mut tx = app.db.begin().await?;
-    let current = week(&mut tx, &app).await?;
+    let current = voting_week(&mut tx, &app).await?;
     member(&mut tx, &user.id, &faction, true).await?;
     if !sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM faction_territories WHERE season_id=$1 AND genre=$2)",
@@ -308,7 +322,7 @@ pub async fn election_vote(
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     let mut tx = app.db.begin().await?;
-    let current = week(&mut tx, &app).await?;
+    let current = voting_week(&mut tx, &app).await?;
     member(&mut tx, &user.id, &faction, true).await?;
     let candidate = profiles::eligible_by_name(&mut tx, &input.username)
         .await?

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { send } from "../../lib/client-api";
+import { linkPush } from "../../lib/push";
 import { FollowingIcon, SettingsIcon, ShieldIcon, StudioIcon, WalletIcon, HomeIcon } from "./Icons";
 
 /**
@@ -15,6 +16,7 @@ export function PlayerMenu({ username, chip }: { username: string; chip: React.R
   // Channels this person edits (docs/CHANNEL_ADDITIONS.md "Channel editors").
   const [editing, setEditing] = useState<{ username: string; display_name: string }[]>([]);
   useEffect(() => { void send<{ channels: { username: string; display_name: string }[] }>("GET", "/api/me/editing").then(r => { if (r.ok) setEditing(r.data.channels); }); }, []);
+  useEffect(() => { void linkPush(); }, []);
   useEffect(() => { if (menu.current) menu.current.open = false; }, [pathname]);
   useEffect(() => {
     const close = (event: MouseEvent | KeyboardEvent) => {

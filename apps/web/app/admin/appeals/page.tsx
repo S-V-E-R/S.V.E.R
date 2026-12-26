@@ -3,10 +3,10 @@ import Link from "next/link";
 import { FormEvent, useCallback, useState } from "react";
 import { Section, Status, type SaveState } from "../../../components/Form";
 import { send, useLoad } from "../../../lib/client-api";
+import { when } from "../../../lib/format";
 
 type Strike = { id: string; reason: string; severity: string; penalty: string; level: number; issued_at: string; issued_by: string | null; staff_note: string; content: { field: string | null; value: unknown }; status: string };
 type Appeal = { id: string; body: string; created_at: string; username: string; strike: Strike; reports: { reason: string; note: string }[]; history: Strike[] };
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
 function Decide({ appeal, onDone }: { appeal: Appeal; onDone: () => void }) {
   const [state, setState] = useState<SaveState>({});

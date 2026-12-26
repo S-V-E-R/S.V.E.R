@@ -9,7 +9,7 @@ const webRequire = createRequire(path.resolve('apps/web/package.json'));
 const { chromium } = require(process.argv[2] || 'playwright');
 const sides = ['myria', 'aetheron', 'glint'];
 const genreNames = ['FPS & battle royale','Fighting','Sports & racing','Speedrunning','Crafting & making','RTS & MOBA','Strategy & 4X','Card & board','Puzzle & simulation','Art','Education & coding','Community events','MMOs & RPGs','Co-op & party','Cozy & sandbox','Music'];
-const genres = genreNames.map((name,i) => ({ id: name.toLowerCase().replaceAll(' & ','_').replaceAll(' ','_'), name, position:i, home: sides[i<5 ? 0 : i<11 ? 1 : 2], holder: sides[i<5 ? 0 : i<11 ? 1 : 2], neighbors:[], scores: sides.map((faction,j)=>({ faction, influence: (i+1)*(j+1)*100, score:(i+1)*(j+1)*4 })) }));
+const genres = genreNames.map((name,i) => ({ id: name.toLowerCase().replaceAll(' & ','_').replaceAll(' ','_'), name, position:i, home: sides[i<5 ? 0 : i<11 ? 1 : 2], holder: sides[i<5 ? 0 : i<11 ? 1 : 2], neighbors:[], scores: sides.map((faction,j)=>({ faction, influence: (i+1)*(j+1)*100, score:(i+1)*(j+1)*142.2 })) }));
 const war = { season:{ number:1, starts_at:'2026-10-01T00:00:00Z', ends_at:'2027-01-01T00:00:00Z', next_starts_at:'2027-01-08T00:00:00Z', finished:false, winners:[] }, week:{ id:1, ends_at:'2026-10-12T00:00:00Z', completed:false }, genres, scoreboard:sides.map((faction,i)=>({faction,territories:i===1?6:5,genre_weeks:0})), previous_winners:[],history:[] };
 const chip = { username:'ExampleMaker', display_name:'Example Maker', avatar:null, linked:true, deleted:false, faction:'glint' };
 let choice = null, post = null, vote = null;
@@ -59,7 +59,7 @@ const server=http.createServer(async(req,res)=>{
     for(let i=0;i<80&&!output.includes('Ready in');i++) {assert.equal(next.exitCode,null,output);await new Promise(r=>setTimeout(r,250));}
     assert.match(output,/Ready in/);
     browser=await chromium.launch({headless:true,channel:'msedge'});
-    for(const width of [1440,1024,390,320]) {
+    for(const width of [1440,1024,600,390,320]) {
       const context=await browser.newContext({viewport:{width,height:900}}),page=await context.newPage(),errors=[];
       debugPage=page;page.on('pageerror',e=>{errors.push(e.message);console.error('Browser error:',e.message);});
       for(const route of ['/','/war-map','/factions/aetheron']) {
@@ -68,8 +68,11 @@ const server=http.createServer(async(req,res)=>{
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,`${width} ${route} overflow`);
         if(process.env.SVER_SCREENSHOTS && route==='/war-map' && [1440,390].includes(width)) await page.screenshot({path:`tmp/factions-map-${width}.png`,fullPage:true});
         if(route==='/war-map') {
-          if(width>=960) {const hex=page.getByRole('button',{name:/Art, held by/});await hex.focus();await page.keyboard.press('Enter');assert.equal(await hex.getAttribute('aria-pressed'),'true');await page.getByRole('button',{name:'Genre board',exact:true}).click();}
+          const rules=()=>page.getByRole('heading',{name:'How ground is taken'}).count();
+          assert.equal(await rules(),1,`${width} the rules show once, beside the map or on their own`);
+          if(width>=960) {const hex=page.getByRole('button',{name:/Art, held by/});await hex.focus();await page.keyboard.press('Enter');assert.equal(await hex.getAttribute('aria-pressed'),'true');await page.getByRole('button',{name:'Genre board',exact:true}).click();assert.equal(await rules(),1,'and once with the genre board');}
           assert.equal(await page.locator('.genre-card:visible').count(),16);
+          assert.equal(await page.locator('.genre-scores:visible').evaluateAll(rows=>rows.filter(r=>r.scrollWidth>r.clientWidth).length),0,`${width} long scores stay inside their card`);
         }
         if(route.includes('aetheron')) assert.equal(await page.getByRole('heading',{name:'Members’ quarters'}).count(),0);
       }
@@ -91,14 +94,14 @@ const server=http.createServer(async(req,res)=>{
     debugPage=page;
     await context.addCookies([{name:'sver_dev',value:'synthetic-new',url:'http://127.0.0.1:13001'}]);
     await page.goto('http://127.0.0.1:13001/account');await page.waitForURL('**/welcome');
-    await page.locator('input[value="aetheron"]').check();assert.equal(await page.locator('html').getAttribute('data-theme'),'aetheron');
-    await page.getByRole('button',{name:'Enlist in Aetheron'}).click();await page.getByRole('heading',{name:'Welcome to Aetheron'}).waitFor();
+    const pick=page.getByRole('radio',{name:/^Aetheron/});await pick.click();assert.equal(await pick.getAttribute('aria-checked'),'true');assert.equal(await page.locator('html').getAttribute('data-theme'),'neutral');
+    await page.getByRole('button',{name:'Enlist in Aetheron'}).click();await page.getByRole('heading',{name:'Welcome to Aetheron'}).waitFor();assert.equal(await page.locator('html').getAttribute('data-theme'),'aetheron');
     if(process.env.SVER_SCREENSHOTS) await page.screenshot({path:'tmp/factions-welcome-390.png',fullPage:true});
     assert.equal(choice,'aetheron');assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
     assert(!privateReads.some(r=>!r.member),'Visitors never request private faction payloads');
     await context.addCookies([{name:'sver_dev',value:'synthetic-restricted',url:'http://127.0.0.1:13001'}]);
     await page.goto('http://127.0.0.1:13001/account');
     await page.getByRole('heading',{name:'Account security',exact:true}).waitFor();assert(page.url().endsWith('/account'));
-    await context.close();console.log('Enrollment: required choice, theme preview, persisted choice, welcome, restricted-account security access; visitor privacy passed.');
+    await context.close();console.log('Enrollment: required choice, colors on enlisting, persisted choice, welcome, restricted-account security access; visitor privacy passed.');
   } catch(error) { if(debugPage&&!debugPage.isClosed()) console.error((await debugPage.locator('body').innerText({timeout:1000}).catch(()=>'' )).slice(-3000)); throw error; } finally {if(browser)await browser.close();if(next)next.kill();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 })().catch(e=>{console.error(e);process.exitCode=1;});
