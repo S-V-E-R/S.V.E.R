@@ -38,14 +38,18 @@ export function Chrome({ logo, actions, sidebar, footer, signedIn, children }: P
 
   useEffect(() => {
     if (!open) return;
-    drawer.current?.querySelector<HTMLElement>("a[href], button")?.focus();
+    const el = drawer.current;
+    el?.querySelector<HTMLElement>("a[href], button")?.focus();
+    // A link to this same page with another query (one moderated channel's tools to another's) keeps the path.
+    const onLink = (event: MouseEvent) => { if ((event.target as Element).closest("a[href]")) setOpenOn(null); };
+    el?.addEventListener("click", onLink);
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       setOpenOn(null);
       toggle.current?.focus();
     };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => { document.removeEventListener("keydown", onKey); el?.removeEventListener("click", onLink); };
   }, [open]);
 
   function close() {

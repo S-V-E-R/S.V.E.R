@@ -209,8 +209,9 @@ pub async fn confirm_email(app: &App, token: &str) -> Result<()> {
     Ok(())
 }
 
-/// Columns that identify the account holder in a row (the export reads rows keyed by these).
-const SUBJECT_COLUMNS: [&str; 10] = [
+/// Columns that name the account holder in a row (the export reads rows keyed by these): their own
+/// account, posts, acts and requests, and roles or results given to them.
+pub const SUBJECT_COLUMNS: [&str; 22] = [
     "user_id",
     "author_id",
     "follower_id",
@@ -221,10 +222,54 @@ const SUBJECT_COLUMNS: [&str; 10] = [
     "member_id",
     "actor_id",
     "voter_id",
+    "submitter_id",
+    "submitted_by",
+    "requested_by",
+    "requester_id",
+    "proposed_by",
+    "to_user_id",
+    "clipper_id",
+    "editor_id",
+    "host_id",
+    "leader_id",
+    "winner_id",
+    "from_id",
+];
+/// Columns that point at an account but don't make a row the account holder's: the other person
+/// (who they follow or block, who reacted to them, who referred them), a channel's records (its
+/// viewers, chatters, fan art and settings hold other people's data), and staff or channel tools
+/// acting on something (`*_by`). A new column that references users must go in one of these two
+/// lists, or its table in `EXCLUDED_TABLES`; `unexported_user_columns` and its test enforce it.
+pub const OTHER_PEOPLE_COLUMNS: [&str; 24] = [
+    "channel_id",
+    "ev_channel",
+    "following_id",
+    "blocked_id",
+    "muted_id",
+    "target_id",
+    "subject_id",
+    "candidate_id",
+    "holder_id",
+    "invited_by",
+    "referrer_id",
+    "to_id",
+    "wall_owner_id",
+    "costream_host_id",
+    "reviewed_by",
+    "reviewer_id",
+    "resolved_by",
+    "decided_by",
+    "changed_by",
+    "updated_by",
+    "edited_by",
+    "created_by",
+    "started_by",
+    "reported_by",
 ];
 /// Left out: credentials and sessions, anti-abuse signals, staff internals, and tables that hold
 /// other people's personal details (copyright claimants, guardians, Take It Down requesters).
-const EXCLUDED_TABLES: [&str; 19] = [
+/// Direct messages are exported on their own (`dms::export`), with readable bodies.
+const EXCLUDED_TABLES: [&str; 21] = [
     "challenges",
     "recovery_codes",
     "mail_jobs",
@@ -244,7 +289,26 @@ const EXCLUDED_TABLES: [&str; 19] = [
     "guardian_consents",
     "legacy_account_data",
     "staff_roles",
+    "dm_conversations",
+    "dm_messages",
 ];
+/// Foreign keys to `users` that the export neither reads nor deliberately leaves out, as
+/// `table.column`. Empty when every one is decided; the login test fails otherwise.
+pub async fn unexported_user_columns(db: &mut PgConnection) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT k.table_name::text||'.'||k.column_name::text
+        FROM information_schema.table_constraints c
+        JOIN information_schema.key_column_usage k ON k.constraint_schema=c.constraint_schema AND k.constraint_name=c.constraint_name
+        JOIN information_schema.constraint_column_usage u ON u.constraint_schema=c.constraint_schema AND u.constraint_name=c.constraint_name
+        WHERE c.constraint_type='FOREIGN KEY' AND c.table_schema=current_schema() AND u.table_name='users' AND u.column_name='id'
+          AND k.table_name<>ALL($1) AND k.column_name<>ALL($2) AND k.column_name<>ALL($3) ORDER BY 1",
+    )
+    .bind(&EXCLUDED_TABLES[..])
+    .bind(&SUBJECT_COLUMNS[..])
+    .bind(&OTHER_PEOPLE_COLUMNS[..])
+    .fetch_all(db)
+    .await
+}
 /// Column names never exported (secrets, keys, network data, and staff's internal notes and who
 /// acted: a strike or ban is exported with its reason and message, not `staff_note` or `issued_by`).
 /// A reporter never learns which action staff took (`closed_reason`), and a strike leaves out what
@@ -269,10 +333,10 @@ async fn export(State(app): State<App>, jar: CookieJar) -> Result<impl IntoRespo
     // The Discord bot's rows are keyed by the linked Discord account, not by this one.
     let mut data = crate::discord::personal::export(&mut db, &user.id).await?;
     for (table, column, hidden) in tables {
-        // ponytail: 10,000 rows per table and column; a background export job if anyone exceeds it.
-        // Identifiers come from information_schema and are quoted, never from the request.
+        // Every row, no cap. Identifiers come from information_schema and are quoted, never from the
+        // request.
         let rows: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT coalesce(jsonb_agg(to_jsonb(t) - $2::text[]),'[]') FROM (SELECT * FROM \"{}\" WHERE \"{}\"=$1 LIMIT 10000) t",
+            "SELECT coalesce(jsonb_agg(to_jsonb(t) - $2::text[]),'[]') FROM (SELECT * FROM \"{}\" WHERE \"{}\"=$1) t",
             table.replace('"', "\"\""),
             column.replace('"', "\"\"")
         )))
@@ -289,7 +353,21 @@ async fn export(State(app): State<App>, jar: CookieJar) -> Result<impl IntoRespo
             data.insert(key, rows);
         }
     }
-    let readme = "Your S.V.E.R data. \"account\" is your account record; \"data\" has one list per kind of record that belongs to you (for example profiles, follows, chat_messages, sessions for your sign-in history, ledger and payout records, subscriptions, strikes and appeals). Each row keeps the field names S.V.E.R uses. Passwords, security codes, keys and anti-abuse signals are left out, as are other people's personal details. Questions: see sver.tv/privacy.";
+    // Ledger accounts carry the user id in their name (crate::ledger): Purchased Valor, earnings
+    // owed, Ad Valor, and their ad-test twins. The transaction's detail stays out: it can name the
+    // other side of a payment.
+    let ledger: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('transaction',t.id,'kind',t.kind,'account',e.account,'unit',e.unit,'amount',e.amount,'created_at',t.created_at) ORDER BY t.created_at,e.id),'[]')
+        FROM ledger_entries e JOIN ledger_transactions t ON t.id=e.transaction_id
+        WHERE e.account IN ('valor:'||$1,'usd:earnings:'||$1,'usd:adv:'||$1,'adtest:usd:earnings:'||$1,'adtest:usd:adv:'||$1)")
+        .bind(&user.id).fetch_one(&mut *db).await?;
+    if ledger.as_array().is_some_and(|r| !r.is_empty()) {
+        data.insert("ledger".into(), ledger);
+    }
+    let messages = crate::dms::export(&app, &mut db, &user.id).await?;
+    if messages.as_array().is_some_and(|r| !r.is_empty()) {
+        data.insert("direct_messages".into(), messages);
+    }
+    let readme = "Your S.V.E.R data. \"account\" is your account record; \"data\" has one list per kind of record that belongs to you (for example profiles, follows, chat_messages, sessions for your sign-in history, subscriptions, strikes and appeals). In it, \"direct_messages\" has your conversations with the messages you can still see and every message you sent; private-mode messages are encrypted on your devices, so they come without their text. \"ledger\" has every Valor, Ad Valor and earnings entry on your accounts, and payout_runs your payouts. Each row keeps the field names S.V.E.R uses. Passwords, security codes, keys and anti-abuse signals are left out, as are other people's personal details. Questions: see sver.tv/privacy.";
     let file = json!({"readme": readme, "exported_at": chrono::Utc::now(), "account": account, "data": data});
     Ok((
         [

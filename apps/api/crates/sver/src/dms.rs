@@ -960,6 +960,47 @@ pub async fn tick(app: &App) -> Res<()> {
     Ok(())
 }
 
+/// The account's direct messages for the data export (GET /api/auth/export): one entry per
+/// conversation with the other person's username and the messages the account can still see
+/// there, plus every message it sent. Not included: messages deleted or past their expiry. A
+/// private-mode message has no readable body on the server, so it comes with `private` and no body.
+pub async fn export(app: &App, db: &mut PgConnection, user: &str) -> sqlx::Result<Value> {
+    type Exported = (
+        String,
+        Option<String>,
+        i64,
+        bool,
+        String,
+        bool,
+        DateTime<Utc>,
+    );
+    let rows: Vec<Exported> = sqlx::query_as(
+        "SELECT c.id,o.username,m.seq,m.sender_id=$1,m.body_sealed,m.envelope IS NOT NULL,m.created_at
+        FROM dm_conversations c JOIN dm_messages m ON m.conversation_id=c.id
+        LEFT JOIN dm_state s ON s.conversation_id=c.id AND s.user_id=$1
+        LEFT JOIN users o ON o.id=CASE WHEN c.user_a=$1 THEN c.user_b ELSE c.user_a END
+        WHERE (c.user_a=$1 OR c.user_b=$1) AND m.deleted_at IS NULL
+          AND (m.expires_at IS NULL OR m.expires_at>now())
+          AND (m.sender_id=$1 OR m.seq>coalesce(s.cleared_seq,0))
+        ORDER BY c.id,m.seq",
+    )
+    .bind(user)
+    .fetch_all(db)
+    .await?;
+    let mut out: Vec<Value> = Vec::new();
+    for (conversation, with, seq, mine, sealed, private, at) in rows {
+        if out.last().is_none_or(|c| c["id"] != conversation.as_str()) {
+            out.push(json!({"id": conversation, "with": with, "messages": []}));
+        }
+        let body = (!private).then(|| open(app, &sealed));
+        let line = json!({"seq": seq, "from": if mine { "you" } else { "them" }, "body": body, "private": private, "created_at": at});
+        if let Some(Value::Array(messages)) = out.last_mut().map(|c| &mut c["messages"]) {
+            messages.push(line);
+        }
+    }
+    Ok(Value::Array(out))
+}
+
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/dms", get(list))

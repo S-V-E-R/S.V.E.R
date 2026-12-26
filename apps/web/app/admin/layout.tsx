@@ -1,8 +1,16 @@
 import Link from "next/link";
+import { Fragment } from "react";
 import { notFound } from "next/navigation";
+import { SectionTitle } from "../../components/SideMenu";
 import { StaffStepUp } from "../../components/StepUp";
 import { apiGet } from "../../lib/server-api";
 import "../../styles/profiles.css";
+
+// Admin's menu, by section. It also names each page in the tab title.
+const MENU: [string, [string, string][]][] = [
+  ["MODERATION", [["/admin/take-it-down", "Take It Down"], ["/admin/reports", "Reports"], ["/admin/copyright", "Copyright"], ["/admin/appeals", "Appeals"], ["/admin/bans", "Bans"], ["/admin/streams", "Live streams"], ["/admin/magnet", "MAGNet"], ["/admin/categories", "Categories"], ["/admin/factions", "Factions"], ["/admin/guilds", "Guilds"], ["/admin/integrity", "Integrity"], ["/admin/shine", "Good Works"], ["/admin/usernames", "Username claims"], ["/admin/media", "Media review"], ["/admin/catalog", "CrowdSync catalog"], ["/admin/parts", "Setup parts"]]],
+  ["OPERATIONS", [["/admin/switches", "Switches and banner"], ["/admin/discord", "Discord bot"], ["/admin/money", "Money"], ["/admin/wall", "The Wall"], ["/admin/supporters", "Supporters"], ["/admin/ads/network", "Ad network"], ["/admin/ads", "Ads (test)"], ["/admin/ravens-eye", "Raven's Eye"], ["/admin/jobs", "Jobs"], ["/admin/audit", "Audit log"]]],
+];
 
 // Admin pages render only for staff with MFA; everyone else gets the site 404 (the API decides).
 export const metadata = { title: "Admin | S.V.E.R", robots: { index: false, follow: false } };
@@ -10,7 +18,8 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   const { status } = await apiGet("/api/admin/appeals");
   if (status !== 200) notFound();
   return <div className="settings-page">
-    <nav className="settings-nav" aria-label="Admin"><Link href="/admin">Home</Link><span className="eyebrow">MODERATION</span><Link href="/admin/take-it-down">Take It Down</Link><Link href="/admin/reports">Reports</Link><Link href="/admin/copyright">Copyright</Link><Link href="/admin/appeals">Appeals</Link><Link href="/admin/bans">Bans</Link><Link href="/admin/streams">Live streams</Link><Link href="/admin/magnet">MAGNet</Link><Link href="/admin/categories">Categories</Link><Link href="/admin/factions">Factions</Link><Link href="/admin/guilds">Guilds</Link><Link href="/admin/integrity">Integrity</Link><Link href="/admin/shine">Good Works</Link><Link href="/admin/usernames">Username claims</Link><Link href="/admin/media">Media review</Link><Link href="/admin/catalog">CrowdSync catalog</Link><Link href="/admin/parts">Setup parts</Link><span className="eyebrow">OPERATIONS</span><Link href="/admin/switches">Switches and banner</Link><Link href="/admin/discord">Discord bot</Link><Link href="/admin/money">Money</Link><Link href="/admin/wall">The Wall</Link><Link href="/admin/supporters">Supporters</Link><Link href="/admin/ads/network">Ad network</Link><Link href="/admin/ads">Ads (test)</Link><Link href="/admin/ravens-eye">Raven&apos;s Eye</Link><Link href="/admin/jobs">Jobs</Link><Link href="/admin/audit">Audit log</Link></nav>
+    <SectionTitle section="Admin" links={MENU.flatMap(([, links]) => links)} />
+    <nav className="settings-nav" aria-label="Admin"><Link href="/admin">Home</Link>{MENU.map(([section, links]) => <Fragment key={section}><span className="eyebrow">{section}</span>{links.map(([href, text]) => <Link key={href} href={href}>{text}</Link>)}</Fragment>)}</nav>
     <div className="settings-body">{children}</div>
     <StaffStepUp />
   </div>;

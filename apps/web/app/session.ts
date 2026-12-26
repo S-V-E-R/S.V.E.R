@@ -2,7 +2,8 @@ import { cache } from "react";
 import { isFaction, type Faction } from "../lib/factions";
 import { cookies, headers } from "next/headers";
 import type { LogoStyle } from "../components/LogoStyle";
-import { apiOrigin } from "../lib/server-api";
+import { apiGet, apiOrigin } from "../lib/server-api";
+import type { Chip } from "../lib/types";
 
 export const currentAccount = cache(async (): Promise<{ username: string; faction: Faction | null; email_verified: boolean; deletion_due: string | null; logo_style: LogoStyle } | null> => {
   const jar = await cookies();
@@ -35,6 +36,8 @@ export async function hasAlerts(): Promise<boolean> {
 export async function seesUrgentRemovals(): Promise<boolean> {
   return typeof (await meAlerts())?.urgent_take_down === "number";
 }
+/** Channels the viewer was appointed to moderate, live first: the sidebar and /following list them. */
+export const moderatedChannels = cache(async (): Promise<Chip[]> => (await apiGet<{ channels: Chip[] }>("/api/me/moderating")).data?.channels ?? []);
 /** Where a signed-in page sends a signed-out visitor: the login screen, told which page to come back to (proxy.ts sets the header). */
 export async function loginPath(): Promise<string> {
   const path = (await headers()).get("x-sver-path") ?? "";

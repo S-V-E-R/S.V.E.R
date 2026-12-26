@@ -263,6 +263,10 @@ a.nav-item:hover { color: var(--ink); background: var(--tint); text-decoration: 
 .side-empty { margin: 0; padding: 4px 12px; font-size: 14px; color: var(--ink-dim); }
 .side-channels a { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 8px 8px; color: var(--ink); }
 .side-channels a:hover { background: var(--tint); text-decoration: none; }
+.side-moderated { display: flex; align-items: center; }
+.side-moderated a:first-child { flex: 1; min-width: 0; }
+.side-channels a.side-manage { flex: none; min-height: 44px; font: 600 12px/1 var(--font-label); color: var(--ink-muted); }
+.side-channels a.side-manage:hover { color: var(--ink); }
 .side-channel-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .side-channel-name { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-channel-category { font-size: 12px; color: var(--ink-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

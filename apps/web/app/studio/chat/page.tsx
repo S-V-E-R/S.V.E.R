@@ -1,4 +1,6 @@
 "use client";
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { FormEvent, useCallback, useState } from "react";
 import { Section, Status, type SaveState } from "../../../components/Form";
 import { UserChip } from "../../../components/UserChip";
@@ -34,6 +36,11 @@ const time = (iso: string) => new Date(iso).toLocaleTimeString("en-US", { hour: 
 /** Chat rules, moderators, timeouts/bans, reviews and the log: the owner's channel, or `?channel=`
  * for a channel the viewer moderates. */
 export default function ChatStudio() {
+  const channel = useSearchParams().get("channel");
+  // Keyed, so going from one channel's tools to another's starts fresh and never saves to the wrong one.
+  return <ChatTools key={channel} channel={channel} />;
+}
+function ChatTools({ channel }: { channel: string | null }) {
   const [username, setUsername] = useState("");
   const [view, setView] = useState<View | null>(null);
   const [error, setError] = useState("");
@@ -48,7 +55,7 @@ export default function ChatStudio() {
   const base = username ? `/api/channels/${encodeURIComponent(username)}` : "";
 
   const load = useCallback(async () => {
-    let name = new URLSearchParams(location.search).get("channel");
+    let name = channel;
     if (!name) {
       const me = await send<{ username: string }>("GET", "/api/auth/me");
       if (!me.ok) return;
@@ -57,7 +64,7 @@ export default function ChatStudio() {
     setUsername(name);
     const r = await send<View>("GET", `/api/channels/${encodeURIComponent(name)}/chat/moderation`);
     if (r.ok) { setView(r.data); setWords(r.data.settings.banned_words.join("\n")); } else setError(r.error);
-  }, []);
+  }, [channel]);
   useLoad(load);
   if (!view) return error ? <p role="alert">{error}</p> : <p className="loading">Loading…</p>;
 
@@ -139,7 +146,7 @@ export default function ChatStudio() {
   }
 
   const s = view.settings;
-  return <><h1>Chat{view.role !== "owner" && <> · @{username}</>}</h1>
+  return <><h1>Chat{view.role !== "owner" && <> · <Link href={`/${username}`}>@{username}</Link></>}</h1>
     {view.reviews.length > 0 && <Section title={`Waiting for review (${view.reviews.length})`} intro="Timeouts and bans take effect right away. Give each one a reason to keep it, or undo it. Unreviewed bans stay in place.">
       <ul className="list">{view.reviews.map(r => <li key={r.id} className="stack">
         <span><strong>{r.action === "ban" ? "Ban" : "Timeout"}</strong> of @{r.target} · <span className="muted">{when(r.created_at)}</span>{r.theirs && <> · by @{r.actor} <span className="badge">No reason given</span></>}</span>
