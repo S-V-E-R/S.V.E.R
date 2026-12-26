@@ -118,7 +118,7 @@ struct Reaction {
     /// Whether the streamer just reacted, rather than only being listened to.
     reacted: bool,
 }
-/// From an app that hears the microphone apart from the game (S.V.E.R Desktop): about once a minute
+/// From an app that hears the microphone apart from the game (S.V.E.R Desktop, the OBS dock): about once a minute
 /// while it listens, and when the streamer reacts. A clip only ever waits for their approval.
 async fn reaction(
     State(app): State<App>,

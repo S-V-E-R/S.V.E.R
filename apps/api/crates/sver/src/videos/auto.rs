@@ -5,9 +5,9 @@
 //! - loud moments: a recorded segment's audio well above the stream's last 3 minutes;
 //! - MW4 wins: Call of Duty: Modern Warfare 4's own VICTORY and ROUND WIN screens, recognized with
 //!   the game detection model (CLIP) against labeled examples, so the clip is the fight that won it;
-//! - reactions: the streamer's own voice well above how they usually talk, sent by S.V.E.R Desktop,
-//!   which hears the microphone apart from the game. The recording is one mix, so while Desktop
-//!   listens, loud moments in it make no clips;
+//! - reactions: the streamer's own voice well above how they usually talk, sent by S.V.E.R Desktop
+//!   or the OBS dock, which hear the microphone apart from the game. The recording is one mix, so
+//!   while either listens, loud moments in it make no clips;
 //! - endgames: the last players (or squads) left in Fortnite, Warzone and Apex, one clip of how it
 //!   ended.
 //!
