@@ -426,6 +426,7 @@ pub fn loudest(pcm: &[u8]) -> Option<f32> {
 /// while copying is stalled: the recording's end is old then). One
 /// of a kind every 35 seconds: a win stays on screen and a loud fight goes on for many segments. An
 /// endgame moves along with its last count instead, so it is clipped once, when the count stops.
+/// A stronger reaction takes the place of a weaker one still waiting.
 /// `levels` are a loud moment's own and the stream's usual one, or a reaction's voice and game sound.
 pub async fn moment(
     app: &App,
@@ -448,13 +449,21 @@ pub async fn moment(
             return Ok(());
         }
     }
+    if let (Some((voice, game)), Some(at)) = (lift, at) {
+        let moved = sqlx::query("UPDATE auto_moments SET at_ms=$2,end_ms=$2+$3,voice_sd=$4,game_sd=$5,created_at=now() WHERE broadcast_id=$1 AND kind='reaction' AND outcome='PENDING' AND voice_sd<$4 AND abs(at_ms-$2)<$6")
+            .bind(broadcast).bind(at).bind(AFTER_MS).bind(voice).bind(game).bind(LENGTH_MS)
+            .execute(&app.db).await?.rows_affected();
+        if moved > 0 {
+            return Ok(());
+        }
+    }
     sqlx::query(
         "INSERT INTO auto_moments(broadcast_id,video_id,kind,title,at_ms,end_ms,level_db,usual_db,voice_sd,game_sd)
          SELECT v.broadcast_id,v.id,$2,$3,m.at,m.at+CASE WHEN $4::bigint IS NULL THEN 0 ELSE $5::bigint END,$6,$7,$9,$10
          FROM videos v LEFT JOIN video_settings s ON s.owner_id=v.owner_id,
          LATERAL (SELECT coalesce($4,(SELECT max(g.start_ms+g.duration_ms) FROM video_segments g JOIN video_objects o ON o.key=g.object_key WHERE g.video_id=v.id AND o.ready AND g.wall_start+make_interval(secs=>g.duration_ms/1000.0)>now()-interval '60 seconds')) AS at) m
          WHERE v.broadcast_id=$1 AND v.kind='VOD' AND v.status='RECORDING' AND coalesce(s.auto_clips,true) AND m.at IS NOT NULL
-         AND NOT EXISTS(SELECT 1 FROM auto_moments a WHERE a.video_id=v.id AND a.kind=$2 AND a.outcome<>'UNBACKED' AND abs(a.at_ms-m.at)<$8)",
+         AND NOT EXISTS(SELECT 1 FROM auto_moments a WHERE a.video_id=v.id AND a.kind=$2 AND a.outcome<>'UNBACKED' AND (a.voice_sd<$9) IS NOT TRUE AND abs(a.at_ms-m.at)<$8)",
     )
     .bind(broadcast)
     .bind(kind)
@@ -523,7 +532,7 @@ impl Context {
         if self.chat >= 3.0 && self.chat >= 2.0 * self.usual_chat {
             return Some("Reaction while chat goes off".into());
         }
-        (self.game >= 2.0).then(|| "Reaction to a loud moment".into())
+        (self.game >= 2.5).then(|| "Reaction to a loud moment".into())
     }
 }
 /// None for anything but a reaction whose app said how strong it was.

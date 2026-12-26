@@ -214,6 +214,47 @@ pub async fn exercise(e: &Env) {
     e.sql("DELETE FROM chat_messages WHERE channel_id='xm-owner'")
         .await;
 
+    // Through the endpoint: a yell takes the place of a raised voice still waiting, never the reverse,
+    // and after one that already has its clip it is still noted.
+    for (sent, kept) in [(2.4, 2.4), (500.0, 99.0), (3.0, 99.0)] {
+        let body = serde_json::json!({"reacted": true, "voice": sent, "game": 0.5});
+        let path = "/api/channels/XmOwner/reaction";
+        assert_eq!(
+            call(e, "POST", path, Some(&owner), body).await.0,
+            StatusCode::OK
+        );
+        let levels: Vec<(f32, f32)> =
+            sqlx::query_as("SELECT voice_sd,game_sd FROM auto_moments WHERE video_id='xm-v'")
+                .fetch_all(&app.db)
+                .await
+                .unwrap();
+        assert_eq!(levels, [(kept, 0.5)]);
+    }
+    e.sql("UPDATE videos SET voice_at=NULL WHERE id='xm-v'")
+        .await;
+    clear(e).await;
+    for (at, voice) in [(60_000, 3.5), (80_000, 6.0)] {
+        moment(
+            app,
+            "xm-b",
+            "reaction",
+            "Streamer reaction",
+            Some(at),
+            Some((voice, 0.0)),
+        )
+        .await
+        .unwrap();
+        decide(app).await.unwrap();
+    }
+    assert_eq!(
+        noted(e).await,
+        vec![
+            row("reaction", 60_000, "SUGGESTED"),
+            row("reaction", 80_000, "TOO_CLOSE")
+        ]
+    );
+    clear(e).await;
+
     // The counter can be hidden for a while: the endgame waits longer than its clip needs.
     moment(app, "xm-b", "endgame", "Endgame", Some(101_000), None)
         .await

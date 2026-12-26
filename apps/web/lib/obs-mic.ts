@@ -54,8 +54,9 @@ export class Voice {
   private games: number[] = [];
   private heardAt = -Infinity;
   private reactedAt = -Infinity;
+  private reacted = 0;
   private rising: { best: number; since: number } | null = null;
-  /** Takes one level of each; a reaction once its loudest second is known, at most one every 15 seconds. */
+  /** Takes one level of each; a reaction once its loudest second is known, at most one every 15 seconds unless it is clearly stronger. */
   level(peak: number, game: number, now: number): Reaction | null {
     if (peak >= 0.05) this.heardAt = now;
     const sound = this.sound.add(game, now), voice = this.voice.add(peak, now);
@@ -63,13 +64,14 @@ export class Voice {
     if (voice === undefined) return null;
     // shortcut: 2 deviations and 3 dB are first guesses; tune them on recordings with a separate mic track.
     const up = voice !== null && voice.sd >= 2 && voice.db >= 3;
-    if (up && !this.rising && now - this.reactedAt >= 15) this.rising = { best: 0, since: now };
+    if (up && !this.rising && (now - this.reactedAt >= 15 || voice.sd >= this.reacted + 1)) this.rising = { best: 0, since: now };
     if (!this.rising) return null;
     if (up) this.rising.best = Math.max(this.rising.best, voice.sd);
     if (up && now - this.rising.since < 4) return null;
     const { best } = this.rising;
     this.rising = null;
     this.reactedAt = now;
+    this.reacted = best;
     return { voice: best, game: Math.max(0, ...this.games) };
   }
   /** Whether the microphone is known to work: 30 seconds of talking heard, the last within 10 minutes. */

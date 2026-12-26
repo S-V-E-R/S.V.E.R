@@ -38,6 +38,17 @@ test("the game getting loud just before is part of the reaction, and none by its
   assert.ok(shout.game >= 2, JSON.stringify(shout));
 });
 
+test("a yell seconds after a raised voice still counts, and nothing does in the first 30 seconds", () => {
+  const voice = new Voice(), clock = { t: 0 };
+  feed(voice, clock, speech, 0.1, 20);
+  assert.equal(feed(voice, clock, 0.95, 0.1, 4).length, 0, "still learning");
+  feed(voice, clock, speech, 0.1, 300);
+  const raised = feed(voice, clock, 0.6, 0.1, 3).concat(feed(voice, clock, speech, 0.1, 5));
+  const yell = feed(voice, clock, 1, 0.1, 3).concat(feed(voice, clock, speech, 0.1, 5));
+  assert.deepEqual([raised.length, yell.length], [1, 1]);
+  assert.ok(yell[0].voice > raised[0].voice);
+});
+
 test("a muted source is not a quiet one", () => {
   const levels = peaks([{ inputName: "Mic", inputLevelsMul: [[0, 0, 0.4], [0, 0, 0.3]] }, { inputName: "Gated", inputLevelsMul: [[0, 0, 0]] }, { inputName: "Game", inputLevelsMul: [[0.1, 0.2, 0.4], [0.1, 0.3, 0.4]] }]);
   assert.deepEqual([...levels], [["Mic", null], ["Gated", 0], ["Game", 0.3]]);

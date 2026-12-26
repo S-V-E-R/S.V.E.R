@@ -45,7 +45,7 @@ impl Default for Tuning {
             auto_loud_floor_db: -30.0,
             auto_clips_per_hour: 6,
             auto_gap_seconds: 120,
-            auto_reaction_alone_sd: 3.0,
+            auto_reaction_alone_sd: 3.5,
         }
     }
 }
