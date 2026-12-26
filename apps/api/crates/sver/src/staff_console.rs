@@ -144,8 +144,8 @@ pub struct Retry {
 /// What a retry must also change for the worker to pick a job up again, the condition under which
 /// the worker would, and what staff are told when it wouldn't. Without these a retry could report
 /// "Retrying." and nothing would run: email gives up after 10 attempts unless the attempts are
-/// wound back, and expired email, webhooks that were turned off and Discord posts for an ended
-/// stream are never sent. Fixed SQL, never input.
+/// wound back, and expired email, webhooks that were turned off and Discord or Bluesky posts for an
+/// ended stream are never sent. Fixed SQL, never input.
 fn retry_rules(queue: &str) -> (&'static str, &'static str, &'static str) {
     match queue {
         "mail" => (
@@ -158,7 +158,7 @@ fn retry_rules(queue: &str) -> (&'static str, &'static str, &'static str) {
             "EXISTS(SELECT 1 FROM event_hooks h WHERE h.id=hook_id AND h.disabled_at IS NULL)",
             "That webhook is turned off, so nothing would send it.",
         ),
-        "discord" => (
+        "discord" | "bluesky" => (
             "",
             "created_at>=now()-interval '2 hours' AND NOT EXISTS(SELECT 1 FROM broadcasts b WHERE b.id=broadcast_id AND b.state='ENDED')",
             "That stream has ended, so the post won't go out.",

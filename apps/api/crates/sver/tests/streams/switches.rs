@@ -225,6 +225,27 @@ pub async fn exercise(e: &Env) {
     assert!(refused.to_string().contains("expired"), "{refused}");
     e.sql("DELETE FROM mail_jobs WHERE id IN ('sw-mail-tired','sw-mail-old')")
         .await;
+    // Go-live posts are dropped once the stream ends, so a retry for one is refused too.
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,ended_at) VALUES('sw-ended','stream-owner','sw-ended',1,'ENDED','s','v','c',now(),now(),now(),now())").await;
+    for (queue, table) in [("discord", "discord_posts"), ("bluesky", "bluesky_posts")] {
+        let post: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {table}(broadcast_id,channel_id,attempts,available_at) VALUES('sw-ended','stream-owner',1,'infinity') RETURNING id"
+        )))
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+        let (status, refused) = call(
+            e,
+            "POST",
+            &format!("/api/admin/jobs/{queue}/{post}/retry"),
+            Some(&admin),
+            json!({"note": "Try again"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{queue}: {refused}");
+        assert!(refused.to_string().contains("ended"), "{queue}: {refused}");
+    }
+    e.sql("DELETE FROM broadcasts WHERE id='sw-ended'").await;
 
     // Money: read-only views, a refund through Stripe, Valor adjustments with a reason.
     let (status, money) = call(e, "GET", "/api/admin/money", Some(&admin), Value::Null).await;
