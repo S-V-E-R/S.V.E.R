@@ -1,5 +1,10 @@
 /** Reaction clips from OBS: the dock reads the microphone's own level from OBS's WebSocket server, apart from the game. */
 
+/** Where the dock keeps the OBS password and the chosen microphone, in this browser only. */
+export const KEY = "sver-obs-mic";
+/** Signing out on this device also forgets them. */
+export function forgetObs() { try { localStorage.removeItem(KEY); } catch { /* storage blocked: nothing was kept */ } }
+
 /** OBS WebSocket v5: base64(sha256(base64(sha256(password + salt)) + challenge)). */
 export async function obsAuth(password: string, salt: string, challenge: string) {
   const hash = async (text: string) => btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))));
@@ -37,10 +42,16 @@ export class Voice {
 type Listener = {
   /** Connected: the microphone OBS itself calls "Mic/Aux", if it has one. */
   ready: (mic: string | null) => void;
-  /** About 20 times a second: every sound source's peak as streamed (0 while muted). */
-  levels: (levels: Map<string, number>) => void;
+  /** About 20 times a second: every sound source's peak as streamed, null while it's muted. */
+  levels: (levels: Map<string, number | null>) => void;
   closed: (wrongPassword: boolean) => void;
 };
+type Meter = { inputName: string; inputLevelsMul: number[][] };
+/** Each channel is [average, peak, peak before mute and volume]: sound only in the last is a muted source. */
+export function peaks(inputs: Meter[]) {
+  const top = (input: Meter, at: number) => Math.max(0, ...input.inputLevelsMul.map(channel => channel[at]));
+  return new Map(inputs.map(input => [input.inputName, top(input, 1) === 0 && top(input, 2) > 0 ? null : top(input, 1)]));
+}
 /** Listens to OBS's sound levels on this computer; returns a function that stops. */
 export function listenToObs(password: string, on: Listener, url = "ws://127.0.0.1:4455") {
   const socket = new WebSocket(url, "obswebsocket.json");
@@ -52,7 +63,7 @@ export function listenToObs(password: string, on: Listener, url = "ws://127.0.0.
       socket.send(JSON.stringify({ op: 1, d: { rpcVersion: 1, eventSubscriptions: 1 << 16, authentication } }));
     } else if (op === 2) socket.send(JSON.stringify({ op: 6, d: { requestType: "GetSpecialInputs", requestId: "mic" } }));
     else if (op === 7) on.ready(d.responseData?.mic1 ?? null);
-    else if (op === 5) on.levels(new Map(d.eventData.inputs.map((i: { inputName: string; inputLevelsMul: number[][] }) => [i.inputName, Math.max(0, ...i.inputLevelsMul.map(channel => channel[1]))])));
+    else if (op === 5) on.levels(peaks(d.eventData.inputs));
   };
   socket.onclose = event => on.closed(event.code === 4009);
   return () => { socket.onclose = null; socket.onmessage = null; socket.close(); };

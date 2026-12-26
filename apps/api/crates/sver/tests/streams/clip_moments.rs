@@ -115,6 +115,35 @@ pub async fn exercise(e: &Env) {
     assert_eq!(noted(e).await, vec![row("win", 30_000, "GAPPED")]);
     clear(e).await;
 
+    // A win gives way to a clip that already shows it or to another win, not to a loud moment before.
+    for (kind, at) in [
+        ("loud", 60_000),
+        ("win", 64_000),
+        ("win", 80_000),
+        ("win", 117_000),
+    ] {
+        // One of a kind every 35 seconds: the first win is made older for the second.
+        e.sql(
+            "UPDATE auto_moments SET at_ms=0 WHERE video_id='xm-v' AND kind='win' AND at_ms=64000",
+        )
+        .await;
+        moment(app, "xm-b", kind, "Synthetic", Some(at), None)
+            .await
+            .unwrap();
+        decide(app).await.unwrap();
+    }
+    let outcomes: Vec<String> = noted(e).await.into_iter().map(|row| row.2).collect();
+    assert_eq!(
+        outcomes,
+        ["SUGGESTED", "TOO_CLOSE", "SUGGESTED", "TOO_CLOSE"]
+    );
+    // Notes older than 30 days go without a new one arriving.
+    e.sql("UPDATE auto_moments SET created_at=now()-interval '31 days' WHERE video_id='xm-v'")
+        .await;
+    decide(app).await.unwrap();
+    assert_eq!(noted(e).await, vec![]);
+    clear(e).await;
+
     // Desktop hears the microphone apart from the game: a reaction makes a clip, loud gameplay none.
     let voice = async |who: &str, reacted: bool| {
         let body = serde_json::json!({ "reacted": reacted });
@@ -136,6 +165,14 @@ pub async fn exercise(e: &Env) {
     assert!((125_000..190_000).contains(&rows[1].1), "{rows:?}");
     e.sql("UPDATE videos SET voice_at=NULL WHERE id='xm-v'")
         .await;
+    clear(e).await;
+
+    // The counter can be hidden for a while: the endgame waits longer than its clip needs.
+    moment(app, "xm-b", "endgame", "Endgame", Some(101_000), None)
+        .await
+        .unwrap();
+    decide(app).await.unwrap();
+    assert_eq!(noted(e).await, vec![row("endgame", 101_000, "PENDING")]);
     clear(e).await;
 
     // An endgame is one clip, of how it ended: it waits while the count is still being read, however

@@ -1,10 +1,9 @@
 "use client";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { send } from "../../lib/client-api";
-import { listenToObs, Voice } from "../../lib/obs-mic";
+import { forgetObs, KEY, listenToObs, Voice } from "../../lib/obs-mic";
 
 type Saved = { password: string; mic: string };
-const KEY = "sver-obs-mic";
 
 /** Clips when the streamer reacts: listens to the microphone in OBS and tells S.V.E.R, which otherwise only hears the whole mix. */
 export function Reactions({ username, live }: { username: string; live: boolean }) {
@@ -12,6 +11,7 @@ export function Reactions({ username, live }: { username: string; live: boolean 
   const [connected, setConnected] = useState(false);
   const [names, setNames] = useState<string[]>([]);
   const [hearing, setHearing] = useState(false);
+  const [muted, setMuted] = useState(false);
   const [note, setNote] = useState("");
   // Read by the level events, which outlive a render.
   const now = useRef({ mic: "", live });
@@ -21,7 +21,7 @@ export function Reactions({ username, live }: { username: string; live: boolean 
     try { setSaved(JSON.parse(localStorage.getItem(KEY) ?? "null")); } catch { /* nothing usable saved */ }
   }, []);
   function keep(next: Saved | null) {
-    try { if (next) localStorage.setItem(KEY, JSON.stringify(next)); else localStorage.removeItem(KEY); } catch { /* works until the dock closes */ }
+    if (!next) forgetObs(); else try { localStorage.setItem(KEY, JSON.stringify(next)); } catch { /* works until the dock closes */ }
     setSaved(next);
   }
   const password = saved?.password, mic = saved?.mic;
@@ -38,8 +38,11 @@ export function Reactions({ username, live }: { username: string; live: boolean 
           const { mic, live } = now.current;
           if (mic !== listening) { listening = mic; voice = new Voice(); }
           const at = performance.now() / 1000;
-          const reacted = voice.level(levels.get(mic) ?? 0, at);
-          const hears = voice.hearing(at);
+          const peak = levels.get(mic) ?? null;
+          const reacted = voice.level(peak ?? 0, at);
+          // Muted or gone from OBS: S.V.E.R goes back to loud moments.
+          const hears = peak !== null && voice.hearing(at);
+          setMuted(peak === null);
           setHearing(hears);
           if (live && (reacted || (hears && at - reported >= 60))) {
             reported = at;
@@ -74,7 +77,7 @@ export function Reactions({ username, live }: { username: string; live: boolean 
         <option value="">Choose…</option>
         {[...new Set([...names, ...(mic ? [mic] : [])])].map(name => <option key={name}>{name}</option>)}
       </select></label>}
-      <p className="small-text" role="status">{!connected ? note || "Connecting to OBS…" : !mic ? "Choose the source that carries only your voice." : hearing ? "Hearing you. Clips follow your reactions." : "Talk normally for about 10 seconds so it learns your voice."}</p>
+      <p className="small-text" role="status">{!connected ? note || "Connecting to OBS…" : !mic ? "Choose the source that carries only your voice." : muted ? "Your microphone is muted in OBS." : hearing ? "Hearing you. Clips follow your reactions." : "Talk normally for about 10 seconds so it learns your voice."}</p>
       <button type="button" className="small quiet" onClick={() => { keep(null); setConnected(false); setNote(""); }}>Turn off</button>
     </>}
     {!saved && note && <p role="alert" className="form-message error">{note}</p>}

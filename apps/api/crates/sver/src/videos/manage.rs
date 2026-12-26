@@ -130,7 +130,9 @@ async fn reaction(
     let channel = profiles::eligible_by_name(&mut *app.db.acquire().await?, &name)
         .await?
         .ok_or_else(Fail::channel_missing)?;
-    moderation::actor_any(&app, &headers, &jar, &channel.id, "channel:run").await?;
+    let (user, _) = moderation::actor_any(&app, &headers, &jar, &channel.id, "channel:run").await?;
+    // An app sends two a minute at most.
+    profiles::rate(&app, format!("reaction:{}", user.id), 60, 600).await?;
     let live: Option<(String, Option<i64>)> = sqlx::query_as("UPDATE videos v SET voice_at=now() WHERE owner_id=$1 AND kind='VOD' AND status='RECORDING' AND ended_at IS NULL RETURNING broadcast_id,(SELECT g.start_ms+(extract(epoch FROM now()-g.wall_start)*1000)::bigint FROM video_segments g WHERE g.video_id=v.id AND g.wall_start>now()-interval '60 seconds' ORDER BY g.start_ms DESC LIMIT 1)")
         .bind(&channel.id)
         .fetch_optional(&app.db)
