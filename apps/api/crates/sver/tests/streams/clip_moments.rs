@@ -208,6 +208,37 @@ pub async fn exercise(e: &Env) {
     );
     clear(e).await;
 
+    // Whether another clip shows a win is about the win itself, even when the stream ends seconds
+    // after it: a loud clip ending just before it, ending on it, or starting after it.
+    for (from, to, outcome) in [
+        (90_000, 125_000, "SUGGESTED"),
+        (91_000, 126_000, "TOO_CLOSE"),
+        (127_000, 130_000, "SUGGESTED"),
+    ] {
+        moment(app, "xm-b", "loud", "Loud moment", Some(60_000), loud)
+            .await
+            .unwrap();
+        decide(app).await.unwrap();
+        sqlx::query("UPDATE videos SET source_start_ms=$1,source_end_ms=$2 WHERE parent_id='xm-v' AND request_key LIKE 'auto:loud:%'")
+            .bind(from)
+            .bind(to)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        moment(app, "xm-b", "win", "Victory", Some(126_000), None)
+            .await
+            .unwrap();
+        decide(app).await.unwrap();
+        assert_eq!(
+            noted(e).await,
+            vec![
+                row("loud", 60_000, "SUGGESTED"),
+                row("win", 126_000, outcome)
+            ]
+        );
+        clear(e).await;
+    }
+
     // Once copying stalls, the recording's end is no longer what the room is reacting to.
     e.sql("UPDATE videos SET ended_at=NULL WHERE id='xm-v'")
         .await;
