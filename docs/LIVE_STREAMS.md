@@ -493,6 +493,7 @@ Deployment verification (October 4): migration 20 was rehearsed on an isolated r
 - Per-channel opt-out: a bell next to the Follow button turns alerts off for that channel without unfollowing. Unfollowing removes alerts too.
 - Never sent to: the owner, users the owner blocked or banned, unverified or restricted accounts, or deleted accounts. Fan-out runs as Postgres-backed jobs, retried safely without duplicates.
 - Email has a one-click unsubscribe and respects the account's notification settings. Push subscriptions that fail permanently are removed.
+- Push and email wait during quiet hours, push has hourly and daily caps, and go-live emails can arrive as one daily digest ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Settings").
 - In-site notifications are kept 30 days.
 - Guild followers are alerted too (December 24, 2026, [GUILDS.md](GUILDS.md)): when a member of an active guild goes live, the guild's followers who don't follow that channel get one `guild_live` notice and push for the broadcast, under the same 6-hour limit and exclusions, plus guild mutes and blocks. No email.
 
