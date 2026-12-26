@@ -4,7 +4,9 @@
 //!   for every live stream rather than only when a lane features it;
 //! - loud moments: a recorded segment's audio well above the stream's last 3 minutes;
 //! - MW4 wins: Call of Duty: Modern Warfare 4's own VICTORY and ROUND WIN screens, recognized with
-//!   the game detection model (CLIP) against labeled examples, so the clip is the fight that won it.
+//!   the game detection model (CLIP) against labeled examples, so the clip is the fight that won it;
+//! - endgames: the last players (or squads) left in Fortnite, Warzone and Apex, one clip of how it
+//!   ended.
 //!
 //! Each is noted in `auto_moments`, then becomes a 35-second clip that waits for the streamer's
 //! approval, through the same path as MAGNet spotlights. A loud moment or a win waits for the 10
@@ -102,7 +104,10 @@ pub async fn segment(app: &App, video: &str, key: &str, bytes: &[u8]) -> Res<()>
                 let (left, checked) = endgame(counter, video, bytes, area.as_deref()).await;
                 if let Some(left) = left {
                     let title = format!("Endgame: {left} {} left", counter.unit);
-                    game(app, &broadcast, &title, bytes, area.as_deref()).await?;
+                    let moving = game(app, &broadcast, &title, bytes, area.as_deref()).await?;
+                    if moving && auto_clips {
+                        moment(app, &broadcast, "endgame", &title, end_ms, None).await?;
+                    }
                 }
                 if let Some((seconds, read)) = checked
                     && counter_checked(app, counter, &owner, seconds, read)
@@ -158,20 +163,21 @@ pub async fn segment(app: &App, video: &str, key: &str, bytes: &[u8]) -> Res<()>
 }
 
 /// Records what a detector read as a MAGNet moment, unless the picture isn't moving: a screenshot
-/// of a win or a final circle isn't one. Public so tests can check the guard is in the way.
+/// of a win or a final circle isn't one. Says whether it was moving. Public so tests can check the guard is in the way.
 pub async fn game(
     app: &App,
     broadcast: &str,
     title: &str,
     bytes: &[u8],
     area: Option<&[f32]>,
-) -> Res<()> {
+) -> Res<bool> {
     let area = within(area, [0.0, 0.0, 1.0, 1.0]);
     let share = crate::probe::moving(bytes.to_vec(), area).await;
-    if share.is_some_and(|s| s >= app.config.magnet.moving_share) {
+    let moving = share.is_some_and(|s| s >= app.config.magnet.moving_share);
+    if moving {
         crate::magnet::game_moment(app, broadcast, title).await?;
     }
-    Ok(())
+    Ok(moving)
 }
 
 const MW4: &str = "Call of Duty: Modern Warfare 4";
@@ -413,7 +419,8 @@ pub fn loudest(pcm: &[u8]) -> Option<f32> {
 /// Notes a moment on a recording whose streamer wants suggestions, for `decide` to clip: `at` is
 /// where it is in the recording, or None for one that shows in the 35 seconds up to now (never
 /// while copying is stalled: the recording's end is old then). One
-/// of a kind every 35 seconds: a win stays on screen and a loud fight goes on for many segments.
+/// of a kind every 35 seconds: a win stays on screen and a loud fight goes on for many segments. An
+/// endgame moves along with its last count instead, so it is clipped once, when the count stops.
 /// `levels` are a loud moment's own and the stream's usual one.
 pub async fn moment(
     app: &App,
@@ -423,6 +430,14 @@ pub async fn moment(
     at: Option<i64>,
     levels: Option<(f32, f32)>,
 ) -> Res<()> {
+    if kind == "endgame" {
+        let moved = sqlx::query("UPDATE auto_moments SET at_ms=$2,end_ms=$2+$3,title=$4,created_at=now() WHERE broadcast_id=$1 AND kind='endgame' AND outcome='PENDING' AND at_ms BETWEEN $2-$5 AND $2")
+            .bind(broadcast).bind(at).bind(AFTER_MS).bind(title).bind(LENGTH_MS)
+            .execute(&app.db).await?.rows_affected();
+        if moved > 0 {
+            return Ok(());
+        }
+    }
     sqlx::query(
         "WITH old AS (DELETE FROM auto_moments WHERE created_at<now()-interval '30 days')
          INSERT INTO auto_moments(broadcast_id,video_id,kind,title,at_ms,end_ms,level_db,usual_db)

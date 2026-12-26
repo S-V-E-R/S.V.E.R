@@ -110,6 +110,23 @@ pub async fn exercise(e: &Env) {
     assert_eq!(noted(e).await, vec![row("win", 30_000, "GAPPED")]);
     clear(e).await;
 
+    // An endgame is one clip, of how it ended: it waits while the count is still being read, however
+    // long ago it began.
+    for (left, at) in [(9, 60_000), (5, 90_000), (2, 119_000), (2, 123_000)] {
+        let title = format!("Endgame: {left} players left");
+        moment(app, "xm-b", "endgame", &title, Some(at), None)
+            .await
+            .unwrap();
+    }
+    decide(app).await.unwrap();
+    assert_eq!(noted(e).await, vec![row("endgame", 123_000, "PENDING")]);
+    let title: String = sqlx::query_scalar("SELECT title FROM auto_moments WHERE video_id='xm-v'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(title, "Endgame: 2 players left");
+    clear(e).await;
+
     // The seconds after a win aren't recorded yet; if the stream ends there, the clip does too.
     moment(app, "xm-b", "win", "Victory", Some(126_000), None)
         .await
