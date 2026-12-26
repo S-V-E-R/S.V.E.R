@@ -121,10 +121,8 @@ pub(crate) fn validate(input: &Subscription) -> Res<(PublicKey, Auth)> {
     let bytes = URL_SAFE_NO_PAD
         .decode(&input.keys.auth)
         .map_err(|_| Fail::bad("Invalid push secret."))?;
-    if bytes.len() != 16 {
-        return Err(Fail::bad("Invalid push secret."));
-    }
-    Ok((public, Auth::clone_from_slice(&bytes)))
+    let auth = Auth::try_from(&*bytes).map_err(|_| Fail::bad("Invalid push secret."))?;
+    Ok((public, auth))
 }
 async fn config(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let staff = safety::staff(&app, &jar).await?;
@@ -430,7 +428,7 @@ pub fn routes() -> Router<App> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToEncodedPoint};
+    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToSec1Point};
 
     #[test]
     fn push_rejects_arbitrary_endpoints_and_encrypts_alerts() {
@@ -439,7 +437,7 @@ mod tests {
         let mut subscription = Subscription {
             endpoint: "https://fcm.googleapis.com/synthetic-subscription".into(),
             keys: Keys {
-                p256dh: URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false)),
+                p256dh: URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false)),
                 auth: URL_SAFE_NO_PAD.encode([9; 16]),
             },
         };

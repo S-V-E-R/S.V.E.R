@@ -35,8 +35,8 @@ export function useChoreography(root: RefObject<HTMLElement | null>, sequence: (
     };
     const finish = () => {
       if (done) return;
+      // No stop() after this: on an animation still running, Motion 15 would then write the half-played frame.
       controls?.complete();
-      controls?.stop();
       clear();
       end.current();
     };
@@ -49,7 +49,7 @@ export function useChoreography(root: RefObject<HTMLElement | null>, sequence: (
       controls = playing;
       playing.then(finish, finish);
     }, finish);
-    return () => { controls?.stop(); clear(); };
+    return () => { if (!done) { controls?.stop(); clear(); } };
   }, [root, sequence]);
   return useCallback(() => skip.current(), []);
 }
