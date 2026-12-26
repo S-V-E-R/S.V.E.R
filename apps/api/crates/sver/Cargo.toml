@@ -36,13 +36,13 @@ sha1 = "0.11"
 totp-rs = { version = "6.0", features = ["otpauth"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
 url = "2"
-email_address = "0.3"
+email_address = { version = "0.3", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 unicode-normalization = "0.1"
 unicode-segmentation = "1"
 chrono-tz = "0.10"
 hmac = "0.13"
-# Kick's webhook signatures (RSA PKCS#1 v1.5, SHA-256); already built for Web Push.
+# Kick's webhook signatures and the app store checks (RSA PKCS#1 v1.5, SHA-256).
 rsa = { version = "0.9", features = ["sha2"] }
 web-push-native = { version = "0.6", default-features = false, features = ["vapid"] }
 futures-util = "0.3"

@@ -661,7 +661,7 @@ async fn text_restoration(e: &Env, staff: &Client) {
 
 async fn notification_delivery(e: &Env, staff: &Client) {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToEncodedPoint};
+    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToSec1Point};
     e.reset_limits().await;
     let (reset_id, _) = e.user("TidReset", true).await;
     let user: sver::auth::User = sqlx::query_as("SELECT * FROM users WHERE id=$1")
@@ -703,14 +703,14 @@ async fn notification_delivery(e: &Env, staff: &Client) {
         SecretKey::from_slice(&[8; 32])
             .unwrap()
             .public_key()
-            .to_encoded_point(false),
+            .to_sec1_point(false),
     );
     let push_app = App::new(e.app.db.clone(), config.clone()).await.unwrap();
     let push_staff = Client {
         app: sver::router(push_app),
         ..staff.clone()
     };
-    let mut subscription = json!({"endpoint":"https://fcm.googleapis.com/synthetic-tid-subscription","keys":{"p256dh":URL_SAFE_NO_PAD.encode(SecretKey::from_slice(&[7;32]).unwrap().public_key().to_encoded_point(false)),"auth":URL_SAFE_NO_PAD.encode([9;16])}});
+    let mut subscription = json!({"endpoint":"https://fcm.googleapis.com/synthetic-tid-subscription","keys":{"p256dh":URL_SAFE_NO_PAD.encode(SecretKey::from_slice(&[7;32]).unwrap().public_key().to_sec1_point(false)),"auth":URL_SAFE_NO_PAD.encode([9;16])}});
     assert_eq!(
         e.anon
             .status("POST", "/api/admin/push", subscription.clone())
