@@ -63,11 +63,16 @@ async fn mine(
     let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM videos WHERE owner_id=$1 AND kind='CLIP' AND approval='PENDING' AND status='READY'")
         .bind(&user.id).fetch_one(&mut *db).await?;
     let used:i64=sqlx::query_scalar("SELECT coalesce(sum(duration_ms),0)::bigint FROM videos WHERE owner_id=$1 AND kind='HIGHLIGHT' AND status NOT IN ('DELETED','EXPIRED','DELETING','FAILED')").bind(&user.id).fetch_one(&mut *db).await?;
-    let assigned:Vec<Video>=sqlx::query_as("SELECT v.* FROM videos v JOIN video_editors e ON e.owner_id=v.owner_id WHERE e.editor_id=$1 AND v.kind<>'CLIP' AND v.status='READY' AND (v.expires_at IS NULL OR v.expires_at>now()) AND NOT EXISTS(SELECT 1 FROM video_holds WHERE video_id=v.id) ORDER BY v.created_at DESC LIMIT 100").bind(&user.id).fetch_all(&mut *db).await?;
+    let assigned:Vec<Video>=sqlx::query_as("SELECT v.* FROM videos v JOIN video_editors e ON e.owner_id=v.owner_id WHERE e.editor_id=$1 AND (v.kind<>'CLIP' OR v.approval='PENDING') AND v.status='READY' AND (v.expires_at IS NULL OR v.expires_at>now()) AND NOT EXISTS(SELECT 1 FROM video_holds WHERE video_id=v.id) ORDER BY v.created_at DESC LIMIT 100").bind(&user.id).fetch_all(&mut *db).await?;
     drop(db);
     let mut editing = Vec::new();
     for video in assigned {
-        if downloadable(&app, &video, &user).await.is_ok() {
+        let shared = if video.kind == "CLIP" {
+            accessible(&app, &video, Some(&user), true).await
+        } else {
+            downloadable(&app, &video, &user).await
+        };
+        if shared.is_ok() {
             editing.push(video);
         }
     }
@@ -115,7 +120,7 @@ async fn page(
     let chapters:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'offset_ms',offset_ms,'label',label,'source',source) FROM video_chapters WHERE video_id=$1 ORDER BY offset_ms,id").bind(&id).fetch_all(&mut *db).await?;
     let settings = settings(&mut db, owner).await?;
     let can_manage = match &user {
-        Some(user) => moderation::role_of(&app, owner, user).await?.is_some(),
+        Some(user) => reviewer(&app, owner, user).await?,
         None => false,
     };
     let can_download = match &user {
@@ -259,6 +264,7 @@ async fn cut(
     let title = title(&input.title, if input.kind == "CLIP" { 100 } else { 140 })?;
     moderation::check_clip(&app, channel, &user, &title).await?;
     let privileged = moderation::role_of(&app, channel, &user).await?.is_some();
+    let reviews = reviewer(&app, channel, &user).await?;
     let mut tx = app.db.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,81))")
         .bind(channel)
@@ -401,7 +407,7 @@ async fn cut(
     }
     let new_id = profiles::new_id();
     sqlx::query("INSERT INTO videos(id,owner_id,clipper_id,broadcast_id,parent_id,kind,status,approval,visibility,mature,title,category_id,category,genre,faction,started_at,ended_at,duration_ms,source_start_ms,source_end_ms,request_key) VALUES($1,$2,$3,$4,$5,$6,'PROCESSING',$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)")
-        .bind(&new_id).bind(channel).bind(&user.id).bind(&source.broadcast_id).bind(&id).bind(&input.kind).bind(if input.kind=="CLIP"&&settings.clip_approval&&!privileged{"PENDING"}else{"APPROVED"}).bind(&source.visibility).bind(source.mature).bind(title).bind(&source.category_id).bind(&source.category).bind(&source.genre).bind(&source.faction).bind(source.started_at+chrono::Duration::milliseconds(first)).bind(source.started_at+chrono::Duration::milliseconds(end)).bind(duration).bind(first).bind(end).bind(input.request_id).execute(&mut *tx).await?;
+        .bind(&new_id).bind(channel).bind(&user.id).bind(&source.broadcast_id).bind(&id).bind(&input.kind).bind(if input.kind=="CLIP"&&settings.clip_approval&&!reviews{"PENDING"}else{"APPROVED"}).bind(&source.visibility).bind(source.mature).bind(title).bind(&source.category_id).bind(&source.category).bind(&source.genre).bind(&source.faction).bind(source.started_at+chrono::Duration::milliseconds(first)).bind(source.started_at+chrono::Duration::milliseconds(end)).bind(duration).bind(first).bind(end).bind(input.request_id).execute(&mut *tx).await?;
     for (position, segment) in segments.iter().enumerate() {
         sqlx::query(
             "INSERT INTO video_copy_sources(video_id,position,segment_id) VALUES($1,$2,$3)",
@@ -520,10 +526,9 @@ async fn approve(
     let user = owner(&app, &jar).await?;
     let video = load(&mut *app.db.acquire().await?, &id).await?;
     let channel = video.owner_id.as_deref().ok_or_else(Fail::missing)?;
-    let role = moderation::role_of(&app, channel, &user).await?;
-    let Some(role) = role.filter(|_| video.kind == "CLIP") else {
+    if video.kind != "CLIP" || !reviewer(&app, channel, &user).await? {
         return Err(Fail::denied("You can't review this clip."));
-    };
+    }
     let reason = crate::text::clean(&input.reason, "reason", false)?;
     if reason.is_empty() || reason.len() > 500 {
         return Err(Fail::bad("Give a review reason of up to 500 characters."));
@@ -561,21 +566,6 @@ async fn approve(
         false,
     )
     .await?;
-    // The channel's team sees what platform staff decided there.
-    if role == moderation::Role::Staff {
-        moderation::log(
-            &mut tx,
-            channel,
-            &user.id,
-            role,
-            action,
-            video.clipper_id.as_deref(),
-            None,
-            json!({"clip": id}),
-            &reason,
-        )
-        .await?;
-    }
     if !input.approve {
         request_delete(&mut tx, &id, false).await?;
     }

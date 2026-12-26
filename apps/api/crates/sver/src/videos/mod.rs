@@ -121,6 +121,19 @@ pub async fn editor(app: &App, owner: &str, user: &auth::User) -> Res<bool> {
     .fetch_one(&app.db)
     .await?)
 }
+/// Whether the person may approve or deny this channel's waiting clips: the streamer, a moderator
+/// they appointed or one of their recording editors. Staff only watch them; they act on reports.
+pub async fn reviewer(app: &App, owner: &str, user: &auth::User) -> Res<bool> {
+    if matches!(
+        moderation::role_of(app, owner, user).await?,
+        Some(moderation::Role::Owner | moderation::Role::Moderator)
+    ) {
+        return Ok(true);
+    }
+    Ok(editor(app, owner, user).await?
+        && !profiles::blocked_between(&mut *app.db.acquire().await?, owner, &user.id).await?
+        && !moderation::banned(app, owner, &user.id).await?)
+}
 pub async fn held(db: &mut PgConnection, id: &str) -> Res<bool> {
     Ok(
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM video_holds WHERE video_id=$1)")
@@ -207,7 +220,12 @@ async fn access(
     }
     let privileged = download
         || match user {
-            Some(user) => moderation::role_of(app, owner, user).await?.is_some(),
+            Some(user) => {
+                moderation::role_of(app, owner, user).await?.is_some()
+                    || (video.kind == "CLIP"
+                        && video.approval == "PENDING"
+                        && reviewer(app, owner, user).await?)
+            }
             None => false,
         };
     if let Some(user) = user
