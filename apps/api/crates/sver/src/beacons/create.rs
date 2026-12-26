@@ -310,7 +310,7 @@ async fn from_clip(tx: &mut PgConnection, b: ClipBeacon<'_>) -> Res<()> {
         return Err(Fail::bad("Only public clips can become Beacons."));
     }
     let charity: Option<(String, String)> = sqlx::query_as(
-        "SELECT cs.charity_name,cs.donate_url FROM charity_streams cs WHERE cs.broadcast_id=$1 AND EXISTS(SELECT 1 FROM charity_links k WHERE k.url=cs.donate_url AND k.status='approved') LIMIT 1",
+        "SELECT k.charity_name,cs.donate_url FROM charity_streams cs JOIN charity_links k ON k.url=cs.donate_url AND k.status='approved' WHERE cs.broadcast_id=$1 LIMIT 1",
     )
     .bind(&clip.broadcast_id)
     .fetch_optional(&mut *tx)
@@ -582,11 +582,17 @@ async fn remove(
         return Err(Fail::denied("You can't delete this Beacon."));
     }
     let mut tx = app.db.begin().await?;
-    sqlx::query("SELECT id FROM beacons WHERE id=$1 FOR UPDATE")
+    let status: String = sqlx::query_scalar("SELECT status FROM beacons WHERE id=$1 FOR UPDATE")
         .bind(&id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
-    request_delete(&mut tx, &id, false).await?;
+    if held(&mut tx, &id).await? {
+        return Err(Fail::denied("This Beacon is held for a review."));
+    }
+    // Already going: queueing it again could turn a legal removal into an ordinary one.
+    if !matches!(status.as_str(), "DELETING" | "DELETED") {
+        request_delete(&mut tx, &id, false).await?;
+    }
     tx.commit().await?;
     Ok(Json(json!({"queued":true})))
 }

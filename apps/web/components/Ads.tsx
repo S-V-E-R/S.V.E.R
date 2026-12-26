@@ -22,6 +22,10 @@ export async function turnAdsOff(signedIn: boolean): Promise<string | null> {
 /** What turning ads off costs, said before it happens. */
 export const ADS_OFF_WARNING = "You won't see ads anywhere on S.V.E.R, and you won't earn Ad Valor, your share of the ads you watch. Streamers still earn from everyone else.";
 
+/** What a staff test break shows, to the person who started it and nobody else (docs/ADS.md). It
+ * has no ticket, so it's never reported or counted. */
+const SAMPLE_AD: ServedAd = { ticket: "", kind: "image", src: "/icons/og-default.png", poster: "", title: "Sample ad", advertiser: "Sample", click: "/admin/ads", min_ms: 0, duration_ms: null };
+
 export async function fetchAd(placement: "break" | "feed" | "site", channel?: string): Promise<ServedAd | null> {
   if (adsOffHere()) return null;
   const r = await send<{ ad: ServedAd | null }>("POST", "/api/ads/serve", { placement, channel, browser_id: browserId() });
@@ -33,7 +37,7 @@ export async function fetchAd(placement: "break" | "feed" | "site", channel?: st
 function useImpression(ad: ServedAd, box: RefObject<HTMLElement | null>, media: RefObject<HTMLVideoElement | null>) {
   useEffect(() => {
     const element = box.current;
-    if (!element) return;
+    if (!element || !ad.ticket) return;
     let inView = false;
     let seen = 0;
     let last = performance.now();
@@ -88,7 +92,7 @@ export function AdFrame({ ad, className = "", muted = true, onEnd }: { ad: Serve
  * hides: it moves to the top-left of the player, muted with captions on, and the ad plays in the
  * corner beside it. Chat, rallies and the board keep working; anyone can turn ads off from here.
  */
-export function AdBreak({ username, endsAt, muted, signedIn, captioned, onActive }: { username: string; endsAt: string; muted: boolean; signedIn: boolean; captioned: boolean; onActive: (on: boolean) => void }) {
+export function AdBreak({ username, endsAt, sample, muted, signedIn, captioned, onActive }: { username: string; endsAt: string; sample: boolean; muted: boolean; signedIn: boolean; captioned: boolean; onActive: (on: boolean) => void }) {
   const [ad, setAd] = useState<ServedAd | null>(null);
   const [left, setLeft] = useState(() => Math.max(0, Math.round((Date.parse(endsAt) - Date.now()) / 1000)));
   const [done, setDone] = useState(false);
@@ -96,13 +100,13 @@ export function AdBreak({ username, endsAt, muted, signedIn, captioned, onActive
   const [note, setNote] = useState("");
   useEffect(() => {
     let stopped = false;
-    void fetchAd("break", username).then(served => {
+    void (sample ? Promise.resolve(SAMPLE_AD) : fetchAd("break", username)).then(served => {
       if (stopped) return;
       setAd(served);
       onActive(!!served);
     });
     return () => { stopped = true; onActive(false); };
-  }, [username, endsAt, onActive]);
+  }, [username, endsAt, sample, onActive]);
   useEffect(() => {
     const timer = setInterval(() => {
       const seconds = Math.max(0, Math.round((Date.parse(endsAt) - Date.now()) / 1000));
@@ -112,6 +116,7 @@ export function AdBreak({ username, endsAt, muted, signedIn, captioned, onActive
     return () => clearInterval(timer);
   }, [endsAt, onActive]);
   async function off() {
+    if (sample) { setNote("This is a sample, so your ad setting didn't change."); setAsking(false); return; }
     const error = await turnAdsOff(signedIn);
     if (error) { setNote(error); return; }
     setDone(true); onActive(false);
@@ -120,7 +125,7 @@ export function AdBreak({ username, endsAt, muted, signedIn, captioned, onActive
   return <>
     <AdFrame ad={ad} className="ad-break" muted={muted} onEnd={() => { setDone(true); onActive(false); }} />
     <div className="ad-break-note" role="status">
-      <p><strong>Ad break</strong> · <span aria-hidden="true">back to full size in {left} s.</span><span className="sr-only">back to full size when the ad ends.</span> {captioned ? "The stream keeps going, muted, with captions on." : "The stream keeps going, muted."}</p>
+      <p><strong>{sample ? "Test break, only for you" : "Ad break"}</strong> · <span aria-hidden="true">back to full size in {left} s.</span><span className="sr-only">back to full size when the ad ends.</span> {captioned ? "The stream keeps going, muted, with captions on." : "The stream keeps going, muted."}</p>
       {asking
         ? <p className="ad-off-ask">{ADS_OFF_WARNING} <button type="button" className="small" onClick={() => void off()}>Turn off ads</button> <button type="button" className="small quiet" onClick={() => setAsking(false)}>Keep them</button></p>
         : <button type="button" className="link-button" onClick={() => setAsking(true)}>Turn off ads</button>}

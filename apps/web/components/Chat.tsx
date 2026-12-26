@@ -24,11 +24,12 @@ export type Message = { id: string; seq: number; author: Chip; body: string; cre
 type Outside = { platform: string; sender_id: string; name: string; login: string; role: string | null; url: string | null; channel?: string };
 const PLATFORM_NAMES: Record<string, string> = { twitch: "Twitch", youtube: "YouTube", kick: "Kick" };
 /** `now`: the server's time, so backlog lines keep their real ages (the overlay fade never uses the PC clock). */
-type Snapshot = { now?: string; messages: Message[]; pinned: Message | null; emotes: ChannelEmote[]; followers_only_until?: string | null; subs_only?: boolean; allow_signatures?: boolean; gifs?: GifAccess; credit?: string | null };
+// `fresh`: a new stream started, so the chat begins again (docs/LIVE_STREAMS.md, "Fresh chat each stream").
+type Snapshot = { starts_after?: number; now?: string; messages: Message[]; pinned: Message | null; emotes: ChannelEmote[]; followers_only_until?: string | null; subs_only?: boolean; allow_signatures?: boolean; gifs?: GifAccess; credit?: string | null };
 /** Another channel's signature emote, written username/Code (docs/CHANNEL_ADDITIONS.md "Signature emote"). */
 export const SIGNATURE = /(?<!\S)[A-Za-z0-9_]{3,25}\/[A-Za-z0-9]{3,20}(?!\S)/g;
-const BOARD_EVENTS = new Set(["board_effect", "board_input", "board", "poll", "counters", "rally", "surge", "board_state", "board_result"]);
-type BoardEvent = { type: "board_effect" | "board_input" | "board" | "poll" | "counters" | "rally" | "surge" | "board_state" | "board_result"; source?: string };
+const BOARD_EVENTS = new Set(["board_effect", "board_input", "board", "poll", "counters", "rally", "surge", "board_state", "board_result", "game_control"]);
+type BoardEvent = { type: "board_effect" | "board_input" | "board" | "poll" | "counters" | "rally" | "surge" | "board_state" | "board_result" | "game_control"; source?: string };
 // `outside`: the channel's 7TV/BTTV/FFZ set changed too. `source`: a co-stream member's own event, named by its channel.
 type Event = ({ type: "snapshot" } & Snapshot) | { type: "emotes"; emotes?: ChannelEmote[]; outside?: boolean; allow_signatures?: boolean } | { type: "pin"; pinned: Message | null } | { type: "message"; message: Message } | { type: "ack"; id: string; message: Message } | { type: "error"; id?: string; message: string; retry?: number } | { type: "delete"; id: string } | { type: "raid"; raid: unknown; source?: string } | { type: "raid_cancelled"; id: string; source?: string } | { type: "system"; text: string } | { type: "stream_info" } | { type: "protect"; until: string | null } | { type: "subs_only"; on: boolean } | { type: "room"; squad: string | null } | BoardEvent;
 
@@ -252,6 +253,14 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
   // The backlog loads silently; the list announces new messages only after the first load.
   const loaded = useRef(false);
   const [live, setLive] = useState(false);
+  // Scrolled up: a button says newer messages arrived below instead of pulling the reader down.
+  const [behind, setBehind] = useState(false);
+  // Where the chat begins (its latest stream). A later start is a new stream: even a scrolled-up reader's lines go.
+  const start = useRef<number | null>(null);
+  const begin = useCallback((at = 0) => {
+    if (start.current !== null && at > start.current) { follow.current = true; setBehind(false); }
+    start.current = at;
+  }, []);
   const input = useRef<HTMLTextAreaElement>(null);
   const path = squad ? `/api/squads/${encodeURIComponent(squad)}/chat` : `/api/channels/${encodeURIComponent(username)}/chat`;
   const host = squad ? username : undefined;
@@ -355,7 +364,7 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
     let poll: ReturnType<typeof setInterval> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const settleIn = (list: Message[]) => { const s = sending.current; if (s && list.some(m => m.id === s.id)) ack(s.id); };
-    const load = async () => { const r = await send<Snapshot>("GET", path); if (!closed && r.ok) { merge(r.data.messages, true, r.data.now); settleIn(r.data.messages); setPinned(r.data.pinned); setEmotes(r.data.emotes ?? []); setFollowersOnly(r.data.followers_only_until ?? null); setSubsOnly(!!r.data.subs_only); setAllowSignatures(r.data.allow_signatures ?? true); setGifs(r.data.gifs ?? null); setCredit(r.data.credit ?? null); setError(""); } else if (!closed && !r.ok) { setError(r.error); if (squad) merge([], true); } };
+    const load = async () => { const r = await send<Snapshot>("GET", path); if (!closed && r.ok) { begin(r.data.starts_after); merge(r.data.messages, true, r.data.now); settleIn(r.data.messages); setPinned(r.data.pinned); setEmotes(r.data.emotes ?? []); setFollowersOnly(r.data.followers_only_until ?? null); setSubsOnly(!!r.data.subs_only); setAllowSignatures(r.data.allow_signatures ?? true); setGifs(r.data.gifs ?? null); setCredit(r.data.credit ?? null); setError(""); } else if (!closed && !r.ok) { setError(r.error); if (squad) merge([], true); } };
     // Polling covers only the time the socket is down; the socket's snapshot takes over again.
     const startPoll = () => {
       if (closed || poll) return;
@@ -375,7 +384,7 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
         const data = JSON.parse(event.data) as Event;
         // A co-stream member's CrowdSync and raid events name their own channel.
         const channel = ("source" in data && data.source ? data.source : username).toLowerCase();
-        if (data.type === "snapshot") { attempt = 0; merge(data.messages, true, data.now); settleIn(data.messages); setPinned(data.pinned); setEmotes(data.emotes ?? []); setFollowersOnly(data.followers_only_until ?? null); setSubsOnly(!!data.subs_only); setAllowSignatures(data.allow_signatures ?? true); setGifs(data.gifs ?? null); setCredit(data.credit ?? null); }
+        if (data.type === "snapshot") { attempt = 0; begin(data.starts_after); merge(data.messages, true, data.now); settleIn(data.messages); setPinned(data.pinned); setEmotes(data.emotes ?? []); setFollowersOnly(data.followers_only_until ?? null); setSubsOnly(!!data.subs_only); setAllowSignatures(data.allow_signatures ?? true); setGifs(data.gifs ?? null); setCredit(data.credit ?? null); }
         else if (data.type === "protect") setFollowersOnly(data.until);
         else if (data.type === "subs_only") setSubsOnly(data.on);
         else if (data.type === "emotes") {
@@ -424,12 +433,10 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
     };
     open();
     return () => { closed = true; clearInterval(poll); clearTimeout(retry); socket.current?.close(); };
-  }, [path, username, squad, merge, remove, ack, pending, startWait, refreshSignatures, onRoom]);
+  }, [path, username, squad, begin, merge, remove, ack, pending, startWait, refreshSignatures, onRoom]);
 
   // New messages are followed only while the reader is at the bottom (see the list's onScroll);
   // scrolling the list itself never moves the page.
-  // Scrolled up: a button says newer messages arrived below instead of pulling the reader down.
-  const [behind, setBehind] = useState(false);
   useEffect(() => {
     const el = list.current;
     const newest = messages.at(-1)?.seq ?? 0;
@@ -437,6 +444,14 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
     else if (loaded.current && newest > newestSeen.current) setBehind(true);
     if (loaded.current) setLive(true);
   }, [messages]);
+  // The list changes height as the board above it grows or chat is shown again: stay at the newest.
+  useEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const resized = new ResizeObserver(() => { if (follow.current) el.scrollTop = el.scrollHeight; });
+    resized.observe(el);
+    return () => resized.disconnect();
+  }, []);
   // Back at the bottom: drop the extra scrollback again.
   const atBottom = () => { follow.current = true; setBehind(false); newestSeen.current = messages.at(-1)?.seq ?? 0; setMessages(m => m.length > 100 ? m.slice(-100) : m); };
   const toNewest = () => { const el = list.current; if (el) el.scrollTop = el.scrollHeight; atBottom(); };

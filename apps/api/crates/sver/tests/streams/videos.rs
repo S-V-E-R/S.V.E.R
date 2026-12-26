@@ -182,7 +182,24 @@ async fn recordings_retry_privacy_cuts_and_retention() {
         StatusCode::OK
     );
     let public = key.split('?').next().unwrap();
+    let mut link = (String::new(), StatusCode::OK);
     for n in 0..8 {
+        // Mid-stream the broadcast is labeled Paid promotion while this recording misses it.
+        if n == 4 {
+            let id: String = sqlx::query_scalar("SELECT id FROM videos")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+            let page = e
+                .call("GET", &format!("/api/videos/{id}"), Value::Null)
+                .await;
+            link.0 = page["playback"].as_str().unwrap().to_string();
+            link.1 = bytes(&e.app, &link.0, Some(&e.cookie)).await.0;
+            assert_ne!(link.1, StatusCode::FORBIDDEN);
+            e.sql("UPDATE broadcasts SET paid_promotion=true").await;
+            assert_eq!(bytes(&e.app, &link.0, Some(&e.cookie)).await.0, link.1);
+            e.sql("UPDATE videos SET paid_promotion=false").await;
+        }
         let payload = json!({"action":"on_hls","server_id":"test-server","client_id":"record-client","vhost":"__defaultVhost__","app":"rebuild","stream":public,"url":format!("rebuild/{public}-123456-{n}.ts"),"duration":1.0,"seq_no":n});
         if n == 0 {
             assert_eq!(
@@ -236,6 +253,15 @@ async fn recordings_retry_privacy_cuts_and_retention() {
         .await
         .unwrap();
     assert_eq!(count, 8);
+    // The next segment caught the label up, and nobody watching was cut off: the label changes
+    // nothing about who may watch, so links handed out before it still work.
+    assert!(
+        sqlx::query_scalar::<_, bool>("SELECT paid_promotion FROM videos")
+            .fetch_one(&db)
+            .await
+            .unwrap()
+    );
+    assert_eq!(bytes(&e.app, &link.0, Some(&e.cookie)).await.0, link.1);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT duration_ms FROM videos")
             .fetch_one(&db)
@@ -1043,12 +1069,72 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
         .0,
         StatusCode::OK
     );
-    e.call(
+    // Staff reviewing it as staff is also in the channel's own log; the streamer's review isn't.
+    let approval = format!("/api/videos/{queued}/approval");
+    let approve = json!({"approve":true,"reason":"Suitable clip"});
+    let (status, body) = call(e, "POST", &approval, Some(&staff), approve.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE videos SET approval='PENDING' WHERE id=$1")
+        .bind(queued)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    e.call("POST", &approval, approve).await;
+    let logged: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT action,actor_id FROM channel_moderation_log WHERE detail->>'clip'=$1",
+    )
+    .bind(queued)
+    .fetch_all(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        logged,
+        [("approve_clip".into(), Some("video-staff".into()))]
+    );
+    // Moderators review clips but never delete one: not directly, and not by rejecting a clip
+    // that was already approved.
+    let moderator = person(e, "video-mod", "VideoMod", true).await;
+    e.sql("INSERT INTO channel_moderators(channel_id,user_id) VALUES('stream-owner','video-mod')")
+        .await;
+    let one = format!("/api/videos/{queued}");
+    let page = call(e, "GET", &one, Some(&moderator), Value::Null).await.1;
+    assert_eq!(
+        (&page["can_manage"], &page["can_delete"]),
+        (&json!(true), &json!(false))
+    );
+    let deleted = call(e, "DELETE", &one, Some(&moderator), Value::Null).await;
+    assert_eq!(deleted.0, StatusCode::FORBIDDEN);
+    let rejected = call(
+        e,
         "POST",
-        &format!("/api/videos/{queued}/approval"),
-        json!({"approve":true,"reason":"Suitable clip"}),
+        &format!("{one}/approval"),
+        Some(&moderator),
+        json!({"approve":false,"reason":"Not suitable"}),
     )
     .await;
+    assert_eq!(rejected.0, StatusCode::CONFLICT);
+    // The clip saved with a timeout or ban stays for its 90 days, whoever asks.
+    let request_key: String = sqlx::query_scalar("SELECT request_key FROM videos WHERE id=$1")
+        .bind(queued)
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    for key in ["evidence:synthetic", &request_key] {
+        sqlx::query("UPDATE videos SET request_key=$2 WHERE id=$1")
+            .bind(queued)
+            .bind(key)
+            .execute(&e.app.db)
+            .await
+            .unwrap();
+        let page = e.call("GET", &one, Value::Null).await;
+        assert_eq!(page["can_delete"], key == request_key);
+        if key != request_key {
+            for person in [&e.cookie, &viewer, &moderator] {
+                let deleted = call(e, "DELETE", &one, Some(person), Value::Null).await;
+                assert_eq!(deleted.0, StatusCode::FORBIDDEN);
+            }
+        }
+    }
     assert_eq!(
         call(
             e,
@@ -1180,12 +1266,53 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
     sver::videos::review::remove(&mut tx, highlight, true, true)
         .await
         .unwrap();
+    // A recording too long to read in time goes on with the frames it has, read once however many
+    // batches its files take to delete.
+    let source = format!("video:{highlight}");
+    sver::media::frames::forget(&mut tx, &source).await.unwrap();
+    sqlx::query("INSERT INTO video_objects(key,video_id,content_type) SELECT $1||'/synthetic-'||n||'.ts',$1,'video/mp2t' FROM generate_series(1,150) n")
+        .bind(highlight)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE video_jobs SET available_at=now()-interval '1 minute' WHERE video_id=$1 AND kind='DELETE'")
+        .bind(highlight)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
+    sqlx::query("WITH r AS (INSERT INTO take_down_requests(number,email_hash,details) VALUES('TID-LONG','synthetic','') RETURNING id) INSERT INTO take_down_targets(request_id,kind,target_id,owner_id,snapshot) SELECT id,'highlight',$1,'stream-owner','' FROM r")
+        .bind(highlight)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    let short = short_turns(e);
+    assert!(sver::videos::worker::run_one(&short, false).await.unwrap());
+    let told: i64 = sqlx::query_scalar("SELECT count(*) FROM take_down_events v JOIN take_down_requests r ON r.id=v.request_id WHERE r.number='TID-LONG' AND v.action='frames_not_all_read'")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(told, 1, "staff are told to look for copies by hand");
+    let read = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM removed_frames WHERE source=$1")
+            .bind(&source)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap()
+    };
+    assert_eq!(read().await, 1);
+    assert!(
+        sver::media::frames::indexed(&mut e.app.db.acquire().await.unwrap(), &source)
+            .await
+            .unwrap(),
+        "the next batch doesn't read them again"
+    );
     for _ in 0..10 {
-        if !sver::videos::worker::run_one(&e.app, false).await.unwrap() {
+        if !sver::videos::worker::run_one(&short, false).await.unwrap() {
             break;
         }
     }
+    assert_eq!(read().await, 1);
     assert!(
         sver::videos::review::removed(&mut e.app.db.acquire().await.unwrap(), highlight)
             .await
@@ -1255,6 +1382,46 @@ async fn frame_matching(e: &Env, highlight: &str, clip: &str) {
         .await
         .unwrap();
     tx.commit().await.unwrap();
+
+    // A recording that takes long to read is read in turns, and other jobs run in between.
+    let short = short_turns(e);
+    let source = format!("video:{highlight}");
+    let mut db = e.app.db.acquire().await.unwrap();
+    sver::media::frames::skipped(&mut db, &source, 0)
+        .await
+        .unwrap();
+    sver::videos::enqueue(&mut db, highlight, "FRAMES", Some(&source), json!({}))
+        .await
+        .unwrap();
+    for from in [1000, 2000] {
+        assert!(sver::videos::worker::run_one(&short, false).await.unwrap());
+        let next: Option<i64> = sqlx::query_scalar("SELECT (input->>'from')::bigint FROM video_jobs WHERE kind='FRAMES' AND video_id=$1 AND lease_until IS NULL")
+            .bind(highlight)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+        assert_eq!(next, Some(from));
+        assert!(
+            !sver::media::frames::indexed(&mut db, &source)
+                .await
+                .unwrap()
+        );
+    }
+    while sver::videos::worker::run_one(&short, false).await.unwrap() {}
+    assert!(
+        sver::media::frames::indexed(&mut db, &source)
+            .await
+            .unwrap()
+    );
+    assert!(frames(highlight).await.unwrap().len() > saved.len());
+}
+/// Every turn at a recording's frames reads one segment.
+fn short_turns(e: &Env) -> App {
+    let mut app = e.app.clone();
+    let tuning = &mut Arc::make_mut(&mut app.config).videos.tuning;
+    tuning.frame_every_ms = 1000;
+    tuning.frame_turn_seconds = 0;
+    app
 }
 
 async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
@@ -1703,6 +1870,58 @@ async fn copyright_flow(e: &Env, video: &str, staff: &str) {
         StatusCode::OK
     );
 
+    // Staff can't clear a case about their own content while another admin can; with none, it goes
+    // ahead marked as a self-review. Taking your own content down is never refused.
+    super::bans::staff(e, "cr-other", "CopyrightOther").await;
+    for (own, status) in [("cr-own-1", "OPEN"), ("cr-own-2", "COUNTER_PENDING")] {
+        sqlx::query("INSERT INTO copyright_cases(id,video_id,owner_id,status,notice,contact_hash,counter_notice,counter_received_at) SELECT $1,video_id,'video-staff',$2,notice,contact_hash,counter_notice,now() FROM copyright_cases WHERE id=$3")
+            .bind(own).bind(status).bind(id).execute(&e.app.db).await.unwrap();
+    }
+    let own = |case: &'static str, action: &'static str| async move {
+        call(
+            e,
+            "POST",
+            &format!("/api/admin/copyright/{case}"),
+            Some(staff),
+            json!({"action": action, "reason": "Synthetic own-case decision"}),
+        )
+        .await
+        .0
+    };
+    let clearing = [
+        ("cr-own-1", "reject"),
+        ("cr-own-2", "accept_counter"),
+        ("cr-own-2", "restore"),
+    ];
+    for (case, action) in clearing {
+        assert_eq!(own(case, action).await, StatusCode::FORBIDDEN, "{action}");
+    }
+    let others: Vec<String> = sqlx::query_scalar("UPDATE users SET mfa_enabled=false WHERE id<>'video-staff' AND mfa_enabled AND id IN (SELECT user_id FROM staff_roles) RETURNING id")
+        .fetch_all(&e.app.db)
+        .await
+        .unwrap();
+    for (case, action) in clearing {
+        if action == "restore" {
+            sqlx::query("UPDATE copyright_cases SET restore_after=now()-interval '1 second',forward_state='accepted' WHERE id=$1")
+                .bind(case).execute(&e.app.db).await.unwrap();
+        }
+        assert_eq!(own(case, action).await, StatusCode::OK, "{action}");
+    }
+    let marked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM moderation_actions WHERE target_id LIKE 'cr-own-%' AND self_review",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(marked, 3);
+    sqlx::query("UPDATE users SET mfa_enabled=true WHERE id=ANY($1)")
+        .bind(&others)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    e.sql("DELETE FROM staff_roles WHERE user_id='cr-other'")
+        .await;
+
     // An uploaded Beacon gets its own case: upheld, it leaves the feeds; a forwarded counter-notice
     // brings it back. A Beacon made from a clip names the clip's case instead.
     let beacon = uuid::Uuid::new_v4().to_string();
@@ -1750,7 +1969,16 @@ async fn copyright_flow(e: &Env, video: &str, staff: &str) {
         .0
     };
     assert!(!hidden().await);
+    // A removal request already hid it. Once that ends, the upheld notice alone keeps it down.
+    let mut tx = e.app.db.begin().await.unwrap();
+    let before = sver::beacons::review::hide(&mut tx, &beacon).await.unwrap();
+    tx.commit().await.unwrap();
     assert_eq!(decide("remove").await, StatusCode::OK);
+    let mut tx = e.app.db.begin().await.unwrap();
+    sver::beacons::review::unhide(&mut tx, &beacon, &before)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     assert!(
         hidden().await,
         "an upheld notice takes the Beacon out of the feeds"

@@ -29,7 +29,8 @@ pub async fn long(db: &mut sqlx::PgConnection, user: &str) -> Res<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM account_bans WHERE user_id=$1 AND status='ACTIVE' AND (until IS NULL OR (until>now() AND until>issued_at+interval '13 days 23 hours')))").bind(user).fetch_one(db).await?)
 }
 
-/// Writes a banned account may still make: account security (all of Login), standing and appeals.
+/// Writes a banned account may still make: account security (all of Login), standing, appeals and
+/// stopping its own card subscriptions.
 fn allowed_while_banned(path: &str) -> bool {
     path.starts_with("/api/auth/")
         || path == "/api/take-it-down"
@@ -39,6 +40,12 @@ fn allowed_while_banned(path: &str) -> bool {
         || path.starts_with("/api/me/strikes/")
         || path.starts_with("/api/me/bans/")
         || path == "/api/me/reports/seen"
+        // Stopping a charge is always allowed.
+        || path == "/api/supporters/cancel"
+        || path
+            .strip_prefix("/api/channels/")
+            .and_then(|rest| rest.strip_suffix("/subscription/cancel"))
+            .is_some_and(|name| !name.is_empty() && !name.contains('/'))
         // Turning alerts off is always allowed.
         || path == "/api/notifications/unsubscribe"
         || path == "/api/me/notifications/settings"

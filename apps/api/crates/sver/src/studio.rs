@@ -151,15 +151,21 @@ pub struct OEmbed {
     pub media_id: String,
 }
 /// A response body of at most `cap` bytes; a longer one is refused without reading the rest.
-pub(crate) async fn capped_body(mut response: reqwest::Response, cap: usize) -> Option<Vec<u8>> {
+/// The flag says whether it arrived whole: false when the connection failed partway.
+pub(crate) async fn capped_body(
+    mut response: reqwest::Response,
+    cap: usize,
+) -> Option<(Vec<u8>, bool)> {
     let mut body = Vec::new();
-    while let Ok(Some(chunk)) = response.chunk().await {
-        body.extend_from_slice(&chunk);
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+            end => return Some((body, end.is_ok())),
+        }
         if body.len() > cap {
             return None;
         }
     }
-    Some(body)
 }
 /// Official oEmbed lookup: fixed endpoint, no redirects, 5-second timeout and a 64 KB cap.
 pub async fn oembed(app: &App, song: &SongRef) -> Res<OEmbed> {
@@ -188,7 +194,7 @@ pub async fn oembed(app: &App, song: &SongRef) -> Res<OEmbed> {
         // Server errors and redirects (never followed) are both treated as unavailable.
         return Err(unreachable());
     }
-    let body = capped_body(response, 64 * 1024)
+    let (body, _) = capped_body(response, 64 * 1024)
         .await
         .ok_or_else(unreachable)?;
     let value: Value = serde_json::from_slice(&body).map_err(|_| unreachable())?;
@@ -250,7 +256,7 @@ pub async fn copy_thumbnail(app: &App, owner: &str, thumbnail: Option<&str>) -> 
     if !response.status().is_success() {
         return None;
     }
-    let bytes = capped_body(response, Kind::SongThumb.max_bytes()).await?;
+    let (bytes, _) = capped_body(response, Kind::SongThumb.max_bytes()).await?;
     let processed = media::process_async(bytes, Kind::SongThumb, None)
         .await
         .ok()?;

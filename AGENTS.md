@@ -35,7 +35,7 @@ Three factions (Myria, Aetheron, Glint) fight a seasonal war over genres. MAGNet
 
 ## Where things stand
 
-All nine modules in `docs/ROADMAP.md` are closed, and several later systems shipped early at Joe's direction. The roadmap has the status; each spec's status line and "Done when" say what is left in it. Before launch, the docs still list a legal review of the site pages, a full live Take It Down run, and each paid feature's sales checklist.
+All nine modules in `docs/ROADMAP.md` are closed, and several later systems shipped early at Joe's direction. The roadmap has the status; each spec's status line and "Done when" say what is left in it. Before launch, the docs still list a full live Take It Down run and each paid feature's sales checklist.
 
 S.V.E.R is tightening up before launch and outreach: audits, fixes, phone layouts and the mobile app. Over-building is the risk now. Make what exists work well, keep it fast and simple, and promote nothing the live site can't deliver.
 

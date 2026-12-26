@@ -30,11 +30,8 @@ use std::{io::Cursor, path::PathBuf};
 
 /// Body limit for upload routes (10 MB banners plus multipart overhead; nginx allows 11 MB).
 pub const UPLOAD_LIMIT: usize = 11 * 1024 * 1024;
-#[path = "media_frames.rs"]
 pub mod frames;
-#[path = "media_removal.rs"]
 pub mod removal;
-#[path = "media_stream.rs"]
 pub mod streaming;
 
 #[derive(Clone, Debug)]
@@ -228,7 +225,7 @@ impl S3 {
 impl S3 {
     /// Query-signed PUT URL (SigV4, host header only, unsigned payload) so a browser can upload
     /// one object straight to private storage. The URL names one key and expires; nothing else
-    /// about the bucket is exposed.
+    /// about the bucket is exposed. It has no size limit: callers check the size after the upload.
     pub fn presign_put(&self, key: &str, seconds: u32) -> Res<String> {
         let mut url = url::Url::parse(&self.object_url(key)).map_err(|_| Fail::internal())?;
         let host = match url.port() {
@@ -290,7 +287,7 @@ impl Storage {
             http,
             key,
             bytes,
-            "image/webp",
+            content_type(key),
             "public, max-age=31536000, immutable",
         )
         .await
@@ -570,6 +567,8 @@ pub struct Processed {
     pub stored: String,
     pub variants: Vec<Variant>,
     pub fingerprints: Vec<String>,
+    /// Pixel hashes of an animation's frames (see `removal::prints`).
+    pub frames: Vec<String>,
 }
 impl Processed {
     /// An animated emote: it has first-frame stills beside its animated sizes.
@@ -702,7 +701,7 @@ fn animation(
             ms => ms.min(0xFF_FFFF),
         };
         let full = frame.into_buffer();
-        hashes.push(removal::pixel_hash(&full));
+        hashes.extend(removal::frame_hash(&full));
         let small = image::imageops::resize(&full, 112, 112, FilterType::Lanczos3);
         // A repeated frame only lengthens the one before it.
         match out.last_mut() {
@@ -843,7 +842,6 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
             };
             let prefix = format!("emotes/{hash}");
             let mut variants = Vec::new();
-            let mut fingerprints = fingerprints;
             for size in crate::emotes::SIZES {
                 let Some((frames, _)) = &animation else {
                     let resized = image.resize_exact(size, size, FilterType::Lanczos3);
@@ -879,15 +877,16 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                     height: size,
                 });
             }
+            let (mut fingerprints, mut frames) = (fingerprints, vec![]);
             if let Some((_, hashes)) = animation {
-                fingerprints.extend(hashes);
-                fingerprints.sort();
-                fingerprints.dedup();
+                fingerprints.truncate(1); // the file's bytes; its first frame's pixels are in `frames`
+                frames = hashes;
             }
             Ok(Processed {
                 stored: prefix,
                 variants,
                 fingerprints,
+                frames,
             })
         }
         Kind::Avatar | Kind::Banner => {
@@ -944,6 +943,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                     stored: prefix,
                     variants,
                     fingerprints,
+                    frames: vec![],
                 })
             } else {
                 let prefix = format!("banners/{hash}");
@@ -966,6 +966,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                     stored: format!("{prefix}@{largest}"),
                     variants,
                     fingerprints,
+                    frames: vec![],
                 })
             }
         }
@@ -1000,6 +1001,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                 stored: format!("{prefix}@{largest}"),
                 variants,
                 fingerprints,
+                frames: vec![],
             })
         }
         Kind::AdLandscape | Kind::AdPortrait => {
@@ -1045,6 +1047,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                 stored: format!("{prefix}@{largest}"),
                 variants,
                 fingerprints,
+                frames: vec![],
             })
         }
         Kind::WallTile => {
@@ -1080,6 +1083,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                 stored: format!("{prefix}@{largest}"),
                 variants,
                 fingerprints,
+                frames: vec![],
             })
         }
         Kind::SponsorLogo | Kind::SongThumb | Kind::AlertImage => {
@@ -1113,6 +1117,7 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
             Ok(Processed {
                 stored: key.clone(),
                 fingerprints,
+                frames: vec![],
                 variants: vec![Variant {
                     key,
                     bytes: encode(&resized)?,
@@ -1157,39 +1162,22 @@ pub fn process(bytes: &[u8], kind: Kind, crop: Option<Crop>) -> Res<Processed> {
                 stored: prefix,
                 variants,
                 fingerprints,
+                frames: vec![],
             })
         }
     }?;
     for variant in &processed.variants {
         let image = image::load_from_memory_with_format(&variant.bytes, image::ImageFormat::WebP)
             .map_err(|_| Fail::internal())?;
-        processed
-            .fingerprints
-            .extend(removal::fingerprints(&variant.bytes, &image));
+        let (hashes, frames) = removal::prints(&variant.key, &variant.bytes, &image);
+        processed.fingerprints.extend(hashes);
+        processed.frames.extend(frames);
     }
     processed.fingerprints.sort();
     processed.fingerprints.dedup();
+    processed.frames.sort();
+    processed.frames.dedup();
     Ok(processed)
-}
-/// Import-only fallback for a legacy banner whose centered 3:1 crop is below the 1200x400
-/// minimum: the same centered crop is upscaled (Lanczos3) to exactly 1200x400 and returned as
-/// PNG for the normal pipeline. Crops needing more than a 2x upscale are refused. User uploads
-/// never use this; they still get "That image is too small."
-pub fn upscale_banner_to_minimum(bytes: &[u8]) -> Res<Vec<u8>> {
-    let image = decode(bytes, Kind::Banner)?;
-    let (width, height) = image.dimensions();
-    let crop = centered(width, height, 3.0);
-    if crop.width * 2 < 1200 || crop.height * 2 < 400 {
-        return Err(Fail::field("file", "That image is too small."));
-    }
-    let upscaled = image
-        .crop_imm(crop.x, crop.y, crop.width, crop.height)
-        .resize_exact(1200, 400, FilterType::Lanczos3);
-    let mut out = Cursor::new(Vec::new());
-    DynamicImage::ImageRgba8(upscaled.to_rgba8())
-        .write_to(&mut out, image::ImageFormat::Png)
-        .map_err(|_| Fail::internal())?;
-    Ok(out.into_inner())
 }
 /// Full-size decodes allowed at once; a worst-case upload decodes to about 1 GB.
 /// ponytail: fixed global cap, tune with host RAM (or move to config) if uploads queue up.
@@ -1209,12 +1197,29 @@ pub async fn process_async(bytes: Vec<u8>, kind: Kind, crop: Option<Crop>) -> Re
 /// Category art widths (3:4), served as `categories/{hash}/{width}.webp`.
 pub const CATEGORY_ART_WIDTHS: [u32; 2] = [300, 600];
 
-/// Public media is WebP images, plus MP4 video for ads.
+/// Public media is WebP images, plus MP4 video for ads and outside emotes kept as PNG or GIF.
 fn content_type(key: &str) -> &'static str {
-    if key.ends_with(".mp4") {
-        "video/mp4"
-    } else {
-        "image/webp"
+    match key.rsplit('.').next() {
+        Some("mp4") => "video/mp4",
+        Some("png") => "image/png",
+        Some("gif") => "image/gif",
+        _ => "image/webp",
+    }
+}
+/// Files kept exactly as another service made them (outside emotes), fingerprinted like uploads.
+/// CPU-bound: run on a blocking thread.
+pub fn copied(stored: String, variants: Vec<Variant>) -> Processed {
+    let (mut fingerprints, mut frames) = (vec![], vec![]);
+    for variant in &variants {
+        let (hashes, shown, _) = removal::identify(&variant.key, &variant.bytes);
+        fingerprints.extend(hashes);
+        frames.extend(shown);
+    }
+    Processed {
+        stored,
+        variants,
+        fingerprints,
+        frames,
     }
 }
 /// Uploads every variant before the database change commits. On failure, removes what it wrote.
@@ -1641,12 +1646,27 @@ mod storage_tests {
             let still = image::load_from_memory(&still.bytes).unwrap().to_rgba8();
             assert_eq!(still.get_pixel(size / 2, size / 2).0, [200, 30, 30, 255]);
         }
-        // Each frame's pixels are fingerprinted, so a blocked image can't hide behind frame one.
-        let green = image::RgbaImage::from_pixel(112, 112, image::Rgba([30, 200, 30, 255]));
-        assert!(
-            processed
-                .fingerprints
-                .contains(&removal::pixel_hash(&green))
+        // Each frame's pixels are fingerprinted, so a blocked image can't hide behind frame one, but
+        // apart from the emote's own fingerprints. A flat frame identifies nothing.
+        assert!(processed.frames.is_empty());
+        let picture = |shade: u8| {
+            image::RgbaImage::from_fn(112, 112, |x, _| {
+                image::Rgba([shade, if x < 56 { 0 } else { 200 }, 0, 255])
+            })
+        };
+        let mut two = Vec::new();
+        image::codecs::gif::GifEncoder::new(&mut two)
+            .encode_frames([picture(10), picture(90)].map(image::Frame::new))
+            .unwrap();
+        let two = process(&two, Kind::Emote, None).unwrap();
+        for shade in [10, 90] {
+            let hash = removal::frame_hash(&picture(shade)).unwrap();
+            assert!(two.frames.contains(&hash) && !two.fingerprints.contains(&hash));
+        }
+        assert_eq!(
+            two.fingerprints.len(),
+            4,
+            "the upload and its three animations"
         );
 
         // A GIF: repeated frames merge, and a 0 ms delay plays at 100 ms as in browsers.

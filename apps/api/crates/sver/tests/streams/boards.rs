@@ -53,7 +53,7 @@ pub async fn exercise(e: &Env) {
     // ---- Studio: templates, validation, drafts, checklist, publish ----
     let (status, me) = call(e, "GET", "/api/me/board", Some(&owner), Value::Null).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(me["templates"].as_array().unwrap().len(), 4);
+    assert_eq!(me["templates"].as_array().unwrap().len(), 5);
     assert_eq!(me["checklist"][0]["ok"], false);
     let draft = |board: Value| {
         call(
@@ -316,6 +316,11 @@ pub async fn exercise(e: &Env) {
         press(e, &viewer, say("hello stream")).await.0,
         StatusCode::OK
     );
+    let (status, refused) = press(e, &viewer, say("hello\u{202e}stream")).await;
+    assert_eq!(
+        (status, &refused["field"]),
+        (StatusCode::BAD_REQUEST, &json!("text"))
+    );
     // Earlier presses' effects are still queued on the socket; find this one.
     let said = loop {
         let effect = until(&mut chat, "board_effect").await;
@@ -464,7 +469,12 @@ pub async fn exercise(e: &Env) {
         count(e, "SELECT count(*) FROM events WHERE topic='channel:bdowner:board' AND data->>'type'='press'").await,
         presses
     );
-    sver::boards::deliver_due(&e.app).await.unwrap();
+    // Two passes at once still send each delivery once.
+    let (one, two) = tokio::join!(
+        sver::boards::deliver_due(&e.app),
+        sver::boards::deliver_due(&e.app)
+    );
+    one.and(two).unwrap();
     assert_eq!(
         count(
             e,
@@ -512,6 +522,37 @@ pub async fn exercise(e: &Env) {
         0
     );
 
+    // Another channel's endpoint that never answers doesn't hold up this one's deliveries, which
+    // go out in order; it gets one try a pass, however long its backlog.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    sqlx::query("INSERT INTO boards(channel_id,draft,webhook_url,webhook_secret) VALUES('bd-mod','{}',$1,$2)")
+        .bind(format!("http://{}/hook", silent.local_addr().unwrap()))
+        .bind(sver::security::seal(&e.app, "board-webhook", "whsec_fake").ok().unwrap())
+        .execute(&e.app.db).await.unwrap();
+    e.sql("INSERT INTO outbox(channel_id,kind,payload) SELECT 'bd-mod','webhook','{}' FROM generate_series(1,3)")
+        .await;
+    e.sql("INSERT INTO outbox(channel_id,kind,payload) SELECT 'bd-owner','webhook',to_jsonb(n) FROM generate_series(1,3) n")
+        .await;
+    e.fake.lock().unwrap().hooks.clear();
+    let (pass, early) = tokio::join!(sver::boards::deliver_due(&e.app), async {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let fake = e.fake.lock().unwrap();
+        fake.hooks.iter().map(|h| h.1.clone()).collect::<Vec<_>>()
+    });
+    pass.unwrap();
+    assert_eq!(early, ["1", "2", "3"]);
+    assert_eq!(
+        count(
+            e,
+            "SELECT sum(attempts) FROM outbox WHERE channel_id='bd-mod'"
+        )
+        .await,
+        1
+    );
+    drop(silent);
+    e.sql("DELETE FROM boards WHERE channel_id='bd-mod'").await;
+    e.sql("DELETE FROM outbox WHERE channel_id='bd-mod'").await;
+
     // ---- OBS overlay: a private token, effects only; pages then leave effects to it. ----
     assert!(
         open("/api/boards/overlay/ws?token=wrong".into())
@@ -536,8 +577,15 @@ pub async fn exercise(e: &Env) {
     let (mut obs, _) = open(format!("/api/boards/overlay/ws?token={token}"))
         .await
         .unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let (_, viewing) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
+    // The overlay counts once its socket has checked in, a moment after it opens.
+    let mut viewing = Value::Null;
+    for _ in 0..50 {
+        viewing = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await.1;
+        if viewing["overlay"] == true {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     assert_eq!(viewing["overlay"], true, "{viewing}");
     assert_eq!(viewing["goals"]["goal"], 25);
     e.sql("DELETE FROM board_presses WHERE control_id='subs'")
@@ -684,6 +732,62 @@ pub async fn exercise(e: &Env) {
     }
     let (_, viewing) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
     assert_eq!(viewing["version"], 2, "none of that touched the live board");
+
+    // ---- Taking the board down, and the starter board ----
+    let take_down = || {
+        call(
+            e,
+            "DELETE",
+            "/api/me/board/publish",
+            Some(&owner),
+            Value::Null,
+        )
+    };
+    let (status, off) = take_down().await;
+    assert_eq!(status, StatusCode::OK, "{off}");
+    assert_eq!(off["published"], Value::Null);
+    assert!(
+        !off["draft"]["screens"][0]["controls"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "the draft stays"
+    );
+    let (_, viewing) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
+    assert_eq!(viewing["board"], Value::Null, "viewers no longer see it");
+    let gone = json!({"id": id(), "version": 2, "control": "free"});
+    assert_eq!(
+        press(e, &viewer, gone).await.0,
+        StatusCode::NOT_FOUND,
+        "nothing left to press"
+    );
+    assert_eq!(
+        take_down().await.0,
+        StatusCode::CONFLICT,
+        "already taken down"
+    );
+    // Studio's one click is a save and a publish of the first template.
+    let starter = me["templates"][0]["board"].clone();
+    assert_eq!(draft(starter.clone()).await.0, StatusCode::OK);
+    let (status, on) = call(
+        e,
+        "POST",
+        "/api/me/board/publish",
+        Some(&owner),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{on}");
+    let (_, viewing) = call(e, "GET", CHANNEL, Some(&viewer), Value::Null).await;
+    assert_eq!(viewing["board"], starter, "viewers get the starter board");
+    assert!(
+        starter["screens"][0]["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["cost"] == 0),
+        "a first press is free"
+    );
     drop(chat);
     // End the synthetic broadcast outside discovery's 14-day "recently live" window.
     e.sql("UPDATE broadcasts SET state='ENDED',started_at=now()-interval '30 days',ended_at=now()-interval '30 days',end_reason='test',reconnect_deadline=NULL WHERE id='bd-b'").await;

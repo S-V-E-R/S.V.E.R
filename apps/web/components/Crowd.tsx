@@ -155,7 +155,7 @@ export function Crowd({ username, signedIn }: { username: string; signedIn?: boo
     {state.surge && <p className="surge-banner" role="status"><strong>Surge level {state.surge.level}</strong> · {state.surge.participants} taking part{state.surge.level < 5 && <> · next level at {state.surge.threshold * (state.surge.level + 1)}</>}<span aria-hidden="true"> · {Math.floor(surgeLeft / 60)}:{String(surgeLeft % 60).padStart(2, "0")} left</span><span className="sr-only"> · ends at {new Date(state.surge.ends_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span></p>}
     {state.rally && <section className="crowd-card panel" aria-label="Faction rally">
       <span className="eyebrow">Faction rally</span>
-      <p className="muted small rally-note">Viewers rally for their side on this stream. A rally counts like a chat message toward your faction&apos;s influence here.</p>
+      <p className="muted small rally-note">Viewers rally for their side on this stream.</p>
       <RallyMeter rally={state.rally} />
       {state.own ? <p className="muted small">Your viewers rally for their factions here; their rallies fill this meter.</p>
         : state.faction ? <RallyButton path={path} faction={state.faction} onRallied={load} />

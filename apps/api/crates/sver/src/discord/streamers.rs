@@ -449,6 +449,14 @@ pub async fn twitch_event(app: &App, kind: &str, event: &Value) -> Res<()> {
     let id = event["event"]["broadcaster_user_id"]
         .as_str()
         .unwrap_or_default();
+    // Nobody has this account linked anymore (its owner's data was deleted): Twitch stops telling us.
+    if matches!(
+        sub["type"].as_str(),
+        Some("stream.online" | "stream.offline")
+    ) {
+        let subs: Vec<String> = sub["id"].as_str().map(String::from).into_iter().collect();
+        drop_subscriptions(app, "twitch", id, &subs).await?;
+    }
     match sub["type"].as_str() {
         Some("stream.online") => {
             let details = crate::linked_chat::helix(

@@ -15,7 +15,7 @@ const scopes = [
   ["chat:read", "Read chat as them"],
   ["chat:write", "Send chat messages as them"],
   ["channel:moderate", "Moderate their channel's chat"],
-  ["channel:edit", "Change their stream's title and category"],
+  ["channel:edit", "Change their stream's title, category, language, tags and labels"],
   ["channel:run", "Run raids, polls, predictions, highlight markers and the board's pause"],
   ["events:private", "Receive their channel's private events, such as subscriptions and tributes"],
   ["board:control", "Control their CrowdSync board like a connected game (setting the whole board also needs their “May set my board”)"],
@@ -48,7 +48,7 @@ const privateTopics = [
 const calls = [
   ["GET /api/v1/me", "The signed-in person: username, display name and faction (user:read)"],
   ["GET /api/v1/channels/{name}", "A channel: live, title, category, faction and followers (client ID only)"],
-  ["PATCH /api/me/stream", "Change the title and category (channel:edit)"],
+  ["PATCH /api/me/stream", "Change the title, category, language, tags and labels (channel:edit)"],
   ["POST /api/me/raids", "Start a raid (channel:run)"],
   ["POST /api/channels/{name}/polls", "Start a poll or prediction (channel:run)"],
   ["POST /api/channels/{name}/polls/{id}/close", "Close one (channel:run)"],
@@ -107,7 +107,7 @@ export default function DevelopersPage() {
           <p>Access tokens last 1 hour. Refresh tokens last 60 days and work once: <code>grant_type=refresh_token</code> returns a new pair. Reusing an old refresh token revokes the whole grant. <code>POST /api/oauth/revoke</code> ends a grant, and people can disconnect your app at any time in Settings → Connected apps.</p>
           <h3>Devices without a browser</h3>
           <p>For desktop, TV and console apps, use device sign-in (RFC 8628). <code>POST /api/oauth/device</code> with <code>client_id</code> and <code>scope</code> returns a 6-character code to show, like <code>BCD-FGH</code>. The person enters it at <Link href="/go">sver.tv/go</Link>. Poll the token endpoint with <code>grant_type=urn:ietf:params:oauth:grant-type:device_code</code> no faster than every 5 seconds. Codes expire after 10 minutes.</p>
-          <h3>CrowdSync games</h3>
+          <h3 id="crowdsync-games">CrowdSync games</h3>
           <p>A game connects to a streamer&apos;s board the same way: device sign-in with the <code>board:control</code> scope, then the board gateway at <code>wss://sver.tv/api/integrations/ws</code> with the access token and your client ID. Register the game without a client secret; the client ID is public and is all a game needs. The board SDKs for JavaScript, Unity and Unreal do this for you: give them the client ID, show the code they hand you, and they keep and renew the sign-in. On the approval screen the streamer can tick &ldquo;May set my board&rdquo; to let the game bring its own board. A browser game can call the device, token and revoke endpoints from its own site.</p>
         </section>
 
@@ -132,7 +132,7 @@ export default function DevelopersPage() {
 → {"type":"method","id":1,"method":"subscribe","params":{"topics":["channel:joe:live"]}}
 ← {"type":"reply","id":1,…}
 ← {"type":"event","id":42,"topic":"channel:joe:live","data":{"live":true},"at":"…"}`}</code></pre>
-          <p>Other methods are <code>unsubscribe</code>, <code>ping</code>, <code>history</code> (the last 50 chat messages) and <code>send</code> (chat, with <code>chat:write</code>). After a reconnect, subscribe again with <code>since</code> set to your last event ID to replay the past 5 minutes. A connection can have up to 200 topics, and each app and person up to 10 connections. Without a token, that is per app and address, and an address can open 30 connections a minute across all apps.</p>
+          <p>Other methods are <code>unsubscribe</code>, <code>ping</code>, <code>history</code> (the last 50 chat messages, from the latest stream unless the channel keeps past chat) and <code>send</code> (chat, with <code>chat:write</code>). After a reconnect, subscribe again with <code>since</code> set to your last event ID to replay the past 5 minutes. A connection can have up to 200 topics, and each app and person up to 10 connections. Without a token, that is per app and address, and an address can open 30 connections a minute across all apps.</p>
           <h3>Public topics (client ID only)</h3>
           <Table head={["Topic", "Events"]} rows={publicTopics} />
           <h3>Private topics (owner or moderator, with events:private)</h3>

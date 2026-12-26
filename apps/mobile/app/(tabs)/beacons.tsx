@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Alert, AppState, FlatList, Image, Pressable, StyleSheet, Text, View } from "react-native";
-import { router, useIsFocused } from "expo-router";
+import { router, useIsFocused, useLocalSearchParams, useNavigation } from "expo-router";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { send } from "../../src/api";
 import { useAuth } from "../../src/auth";
+import { linkProblem, type LinkProblem } from "../../src/beacon-link";
 import { cookieHeader } from "../../src/cookies";
 import { SafetySheet, type SafetyTarget } from "../../src/safety";
 import { browserId, loadJar } from "../../src/session";
-import { CheckIcon, FlagIcon, FollowingIcon, HeartIcon } from "../../src/icons";
+import { ShareSheet } from "../../src/share";
+import { CheckIcon, FlagIcon, FollowingIcon, HeartIcon, ShareIcon } from "../../src/icons";
 import { black, font, scrim, space } from "../../src/theme";
-import { EmptyState, IconButton, Tag, ink, type } from "../../src/ui";
+import { Button, EmptyState, IconButton, Tag, ink, type } from "../../src/ui";
 import { absolute } from "../../src/urls";
 
 type Item = {
-  beacon: { id: string; title: string; category: string | null; likes: number };
+  beacon: { id: string; title: string; category: string | null; likes: number; mature: boolean; paid_promotion?: boolean };
   channel: { username: string | null; display_name: string; live?: boolean };
   liked: boolean;
   playback: { hd: string; sd: string } | null;
@@ -29,11 +31,12 @@ const SEED = Math.random().toString(36).slice(2, 12);
  * The Beacons feed: one vertical video per screen, swipe to move. Videos start muted; a tap turns
  * sound on for the rest of the session. Only the Beacon on screen has a player.
  * Leaving the tab (or opening Watch over it) drops the player, so only one video plays at a time.
- * ponytail: 18+ Beacons are left out (age_ack=false) until the app has the 18+ confirmation; comments,
- * share and mute stay on the website for now.
+ * A link to one Beacon plays it first; the feed continues after it.
+ * ponytail: guests don't get 18+ Beacons (age_ack=false) until the app has the 18+ confirmation; comments
+ * and mute stay on the website for now.
  */
 export default function BeaconsScreen() {
-  const { account, colors } = useAuth();
+  const { account, colors, refresh } = useAuth();
   const focused = useIsFocused();
   const [items, setItems] = useState<Item[]>([]);
   const [next, setNext] = useState(0);
@@ -46,6 +49,12 @@ export default function BeaconsScreen() {
   const [cookie, setCookie] = useState<string | null>(null);
   const [reporting, setReporting] = useState<SafetyTarget | null>(null);
   const fetching = useRef(false);
+  // The linked Beacon's id (src/app-links.ts). It takes the feed's place until that Beacon loads or the
+  // person moves on; clearing it lets the same link open again. A repeated `id` arrives as an array.
+  const linked = useLocalSearchParams<{ id?: string | string[] }>().id?.toString();
+  const navigation = useNavigation<{ setParams: (params: { id?: string }) => void }>();
+  const [problem, setProblem] = useState<(LinkProblem & { id: string }) | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   // Signed-in playback tickets belong to the account, so the video request carries the session cookie.
   useEffect(() => { void loadJar().then(jar => setCookie(cookieHeader(jar))); }, [account]);
@@ -70,17 +79,52 @@ export default function BeaconsScreen() {
   useEffect(() => { latestLoad.current = loadMore; });
   useEffect(() => { void latestLoad.current(); }, []);
 
+  const showFeed = useCallback(() => {
+    setProblem(null);
+    setIndex(0);
+    navigation.setParams({ id: undefined });
+  }, [navigation]);
+  useEffect(() => {
+    if (!linked) return;
+    let stale = false;
+    void send<Item>("GET", `/api/beacons/${encodeURIComponent(linked)}?age_ack=false`).then(result => {
+      if (stale) return;
+      const found = linkProblem(linked, result);
+      if (found) { setProblem({ ...found, id: linked }); return; }
+      if (result.ok) setItems(current => [result.data, ...current.filter(i => i.beacon.id !== linked)]);
+      showFeed();
+    });
+    return () => { stale = true; setProblem(null); };
+    // `account`: logging in from the 18+ message, or keeping an account set to be deleted, loads the Beacon again.
+  }, [linked, attempt, account, showFeed]);
+
   const onViewable = useCallback(({ viewableItems }: { viewableItems: { index?: number | null }[] }) => {
     const first = viewableItems[0];
     if (first?.index != null) setIndex(first.index);
   }, []);
 
+  // When more Beacons don't load, the feed ends in a row (null) that says so. A row, not a list footer:
+  // swiping to it makes it the current one, so the Beacon before it stops playing and counting.
+  const rows: (Item | null)[] = error && items.length > 0 ? [...items, null] : items;
+  const failed = <EmptyState title="Beacons didn't load" body={error} action={{ label: "Try again", onPress: () => { void loadMore(); } }} />;
+
   return (
     <View style={styles.screen} onLayout={e => setHeight(e.nativeEvent.layout.height)}>
-      {height > 0 ? (
+      {linked ? (
+        <View style={styles.empty}>
+          {problem?.id === linked ? (
+            <EmptyState title={problem.title} body={problem.body}>
+              {problem.retry ? <Button label="Try again" onPress={() => { setProblem(null); setAttempt(n => n + 1); }} /> : null}
+              {/* The server saw a guest. If the app still thinks someone is signed in, refresh brings back the login form. */}
+              {problem.login ? <Button label="Log in" onPress={() => { if (account) void refresh(); router.push("/sign-in"); }} /> : null}
+              <Button label="Watch other Beacons" tone={problem.retry || problem.login ? "quiet" : "primary"} onPress={showFeed} />
+            </EmptyState>
+          ) : <ActivityIndicator color={colors.accent} size="large" accessibilityLabel="Loading" />}
+        </View>
+      ) : height > 0 ? (
         <FlatList
-          data={items}
-          keyExtractor={item => item.beacon.id}
+          data={rows}
+          keyExtractor={item => item?.beacon.id ?? "failed"}
           pagingEnabled
           showsVerticalScrollIndicator={false}
           onViewableItemsChanged={onViewable}
@@ -89,7 +133,7 @@ export default function BeaconsScreen() {
           windowSize={3}
           onEndReached={() => { void loadMore(); }}
           onEndReachedThreshold={3}
-          renderItem={({ item, index: i }) => (
+          renderItem={({ item, index: i }) => item === null ? <View style={[styles.empty, { height }]}>{failed}</View> : (
             <BeaconCard item={item} height={height} active={focused && i === index && cookie !== null} cookie={cookie ?? ""}
               sound={sound} onSound={() => setSound(true)} signedIn={!!account}
               onReport={() => setReporting({ type: "beacon", id: item.beacon.id, label: "Beacon", username: item.channel.username, displayName: item.channel.display_name })} />
@@ -97,7 +141,7 @@ export default function BeaconsScreen() {
           ListEmptyComponent={
             <View style={[styles.empty, { height }]}>
               {!loaded ? <ActivityIndicator color={colors.accent} size="large" accessibilityLabel="Loading" />
-                : error ? <EmptyState title="Beacons didn't load" body={error} action={{ label: "Try again", onPress: () => { void loadMore(); } }} />
+                : error ? failed
                 : <EmptyState title="No Beacons yet" body="Creators post short videos here that lead to their streams." />}
             </View>
           }
@@ -118,6 +162,7 @@ function BeaconCard({ item, height, active, cookie, sound, onSound, signedIn, on
   const [likes, setLikes] = useState(b.likes);
   const [followed, setFollowed] = useState(false);
   const [message, setMessage] = useState("");
+  const [sharing, setSharing] = useState(false);
   const headers = cookie ? { Cookie: cookie } : undefined;
 
   async function like() {
@@ -159,6 +204,7 @@ function BeaconCard({ item, height, active, cookie, sound, onSound, signedIn, on
         <View style={{ flex: 1, gap: 4 }} pointerEvents="none">
           <Text style={styles.captionTitle} numberOfLines={3}>{b.title}</Text>
           <Text style={styles.body}>{c.username ? `@${c.username}` : c.display_name}{b.category ? ` · ${b.category}` : ""}</Text>
+          {b.paid_promotion ? <View style={styles.promotion}><Tag label="Paid promotion" /></View> : null}
           {message ? <Text style={styles.body}>{message}</Text> : null}
         </View>
         <View style={styles.rail}>
@@ -176,11 +222,15 @@ function BeaconCard({ item, height, active, cookie, sound, onSound, signedIn, on
                 label={followed ? `Unfollow ${c.display_name}` : `Follow ${c.display_name}`} selected={followed} onPress={follow} />
             </Rail>
           ) : null}
+          <Rail caption="Share">
+            <IconButton icon={color => <ShareIcon color={color} />} label={`Share ${b.title}`} onPress={() => setSharing(true)} />
+          </Rail>
           <Rail caption="Report">
             <IconButton icon={color => <FlagIcon color={color} />} label="Report or block" onPress={onReport} />
           </Rail>
         </View>
       </View>
+      <ShareSheet visible={sharing} heading="Share this Beacon" path={`/beacons/${b.id}`} title={b.title} canonical={false} onClose={() => setSharing(false)} />
     </View>
   );
 }
@@ -231,6 +281,7 @@ const styles = StyleSheet.create({
   body: { ...type.small, color: ink },
   // The screen ends at the tab bar, so the caption's own padding is all it needs to clear it.
   caption: { position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", alignItems: "flex-end", gap: space.m, paddingHorizontal: space.l, paddingTop: space.m, paddingBottom: space.l, backgroundColor: scrim },
+  promotion: { flexDirection: "row" },
   captionTitle: { ...type.strong, lineHeight: 22 },
   rail: { alignItems: "center", gap: space.s },
   railItem: { alignItems: "center" },

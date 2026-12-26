@@ -1,15 +1,17 @@
 "use client";
 import { ArrowIcon, BanIcon, BellIcon, CheckIcon, ClockIcon, CrossIcon, FactionIcon, HeartIcon, LockIcon, MessageIcon, MusicIcon, SearchIcon, ShieldIcon } from "./shell/Icons";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { send } from "../lib/client-api";
+import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { send, useLoad } from "../lib/client-api";
+import { useStored } from "../lib/stored";
+import { WatchViewContext } from "./WatchLayout";
 import { UsernameInput } from "./UsernameInput";
 import { REDUCE_KEY, type BoardEvent } from "./BoardEffects";
 import "../styles/boards.css";
 
 export type Control = { id: string; kind: "button" | "label" | "text" | "goal" | "joystick" | "rally"; label: string; cost: number; cooldown_seconds: number; per_stream_limit: number | null; audience: "everyone" | "followers" | "subscribers" | "moderators"; effect: string; target: number | null; width: number; confirm?: boolean; color?: string; icon?: string };
 export type BoardDef = { screens: { name: string; controls: Control[] }[] };
-type View = { board: BoardDef | null; version: number; disabled: boolean; starting?: boolean; screen?: number | null; live: boolean; overlay: boolean; goals: Record<string, number>; used: Record<string, number>; last_press: Record<string, string>; balance: number | null; signed_in: boolean; can_run: boolean; blocks: string[] | null; state?: Record<string, { label?: string; disabled?: boolean }> };
+type View = { board: BoardDef | null; version: number; disabled: boolean; starting?: boolean; game_control?: boolean; screen?: number | null; live: boolean; overlay: boolean; goals: Record<string, number>; used: Record<string, number>; last_press: Record<string, string>; balance: number | null; signed_in: boolean; can_run: boolean; blocks: string[] | null; state?: Record<string, { label?: string; disabled?: boolean }> };
 const AUDIENCE = { everyone: "", followers: "Followers", subscribers: "Subscribers", moderators: "Moderators" };
 const STICK: ["up" | "left" | "right" | "down", number, number][] = [["up", 0, -1], ["left", -1, 0], ["right", 1, 0], ["down", 0, 1]];
 
@@ -27,14 +29,17 @@ function Mark({ c }: { c: Control }) {
   return Icon ? <Icon size={14} /> : null;
 }
 
+const price = (c: Control) => (c.cost ? `${c.cost.toLocaleString("en-US")} Engagement Valor` : "Free") + (AUDIENCE[c.audience] ? ` · ${AUDIENCE[c.audience]}` : "");
+/** In a narrow panel's two columns, a wide control or anything but a button takes the whole row (boards.css), as in the app. */
+const wide = (c: Control) => c.kind !== "button" || c.width >= 2 || undefined;
+
 /** One control as viewers see it, with nothing to press: the catalog's and the builder's previews. */
 export function ControlFace({ c, span }: { c: Control; span?: boolean }) {
   const style = span ? { gridColumn: `span ${c.width || 1}` } : undefined;
-  const price = (c.cost ? `${c.cost.toLocaleString("en-US")} EV` : "Free") + (AUDIENCE[c.audience] ? ` · ${AUDIENCE[c.audience]}` : "");
-  if (c.kind === "label") return <p className="board-label" style={style}>{c.label}</p>;
-  if (c.kind === "goal") return <div className="board-goal" style={style}><span>{c.label} · 0 / {c.target?.toLocaleString("en-US")}</span><progress max={c.target ?? 1} value={0} aria-label={c.label} /><small className="muted">{price}</small></div>;
+  if (c.kind === "label") return <p className="board-label" data-wide={wide(c)} style={style}>{c.label}</p>;
+  if (c.kind === "goal") return <div className="board-goal" data-wide={wide(c)} style={style}><span>{c.label} · 0 / {c.target?.toLocaleString("en-US")}</span><progress max={c.target ?? 1} value={0} aria-label={c.label} /><small className="muted">{price(c)}</small></div>;
   const styled = c.kind === "button" || c.kind === "text";
-  return <button type="button" style={style} disabled {...(styled ? tone(c) : {})}>{styled && <Mark c={c} />}{c.label}<small>{c.kind === "joystick" ? "Joystick" : c.kind === "text" ? `Text · ${price}` : price}</small></button>;
+  return <button type="button" className="board-face" data-wide={wide(c)} style={style} disabled {...(styled ? tone(c) : {})}>{styled && <Mark c={c} />}{c.label}<small>{c.kind === "joystick" ? "Joystick" : c.kind === "text" ? `Text · ${price(c)}` : price(c)}</small></button>;
 }
 /** A board drawn as viewers see it, with nothing to press: the catalog's preview of a listing's board. */
 export function BoardPreview({ board }: { board: BoardDef }) {
@@ -45,19 +50,27 @@ export function BoardPreview({ board }: { board: BoardDef }) {
 }
 
 /**
- * A channel's CrowdSync board under the player (docs/CROWDSYNC.md "Boards"). It loads only when
- * opened and shares the chat socket for updates (via Chat's "sver:board" events).
+ * A channel's CrowdSync board, over chat or under the player (docs/CROWDSYNC.md "Viewer panel"). It
+ * starts open; hiding it is remembered, and a hidden board loads nothing. It shares the chat socket
+ * for updates (via Chat's "sver:board" events), so a board published while someone watches appears.
+ * `published`: the channel had a board when the page loaded.
  */
-export function Board({ username }: { username: string }) {
+export function Board({ username, published }: { username: string; published: boolean }) {
   const path = `/api/channels/${encodeURIComponent(username)}/board`;
-  const [open, setOpen] = useState(false);
+  const heading = useId();
+  const layout = useContext(WatchViewContext);
+  const [shown, setShown] = useStored("sver:board", "open", "");
+  const open = shown !== "hidden";
+  const [calmed, setCalmed] = useStored(REDUCE_KEY, "0");
   const [view, setView] = useState<View | null>(null);
   const [screen, setScreen] = useState(0);
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
+  const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [calm, setCalm] = useState(false);
+  // The control pressed last, counted so the same one can ripple again.
+  const [ripple, setRipple] = useState({ id: "", n: 0 });
   const [blockName, setBlockName] = useState("");
   const lastMove = useRef(0);
   // "Game confirms" presses waiting on the game: press ID → control label.
@@ -66,33 +79,45 @@ export function Board({ username }: { username: string }) {
   const unsure = useRef(new Map<string, string>());
   const load = useCallback(async () => {
     const r = await send<View>("GET", path);
-    if (r.ok) setView(r.data); else setNote(r.error);
+    if (r.ok) { setView(r.data); setFailed(""); } else setFailed(r.error);
   }, [path]);
-  // Nothing loads until the viewer opens the panel.
-  function toggle(opened: boolean) {
-    setOpen(opened);
-    if (!opened) return;
-    try { setCalm(localStorage.getItem(REDUCE_KEY) === "1"); } catch { /* storage unavailable */ }
-    void load();
-  }
+  const has = view ? !!view.board : published;
+  // Nothing loads until the browser says whether this viewer keeps the board hidden.
+  const active = open && shown !== "" && has;
+  // The panel stays open for whole streams, so it re-reads what no event announces: the balance
+  // earned by watching, and the stream starting or ending.
+  useLoad(useCallback(async () => { if (active) await load(); }, [active, load]));
   useEffect(() => {
-    if (!open) return;
+    if (!active) return;
+    const refresh = setInterval(() => { if (!document.hidden) void load(); }, 60000);
     const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => { clearInterval(refresh); clearInterval(tick); };
+  }, [active, load]);
+  const report = layout?.setHasBoard;
+  useEffect(() => { report?.(has); }, [report, has]);
+  useEffect(() => {
+    let soon: ReturnType<typeof setTimeout> | undefined;
     const on = (event: Event) => {
       const { channel, event: e } = (event as CustomEvent<{ channel: string; event: BoardEvent }>).detail;
       if (channel !== username.toLowerCase()) return;
-      if (e.type === "board") void load();
+      // Every open page hears this at once, so the reloads spread over three seconds (as chat's do).
+      if (e.type === "board") soon ??= setTimeout(() => { soon = undefined; void load(); }, Math.random() * 3000);
       // A connected game changed labels, availability or goal progress.
       else if ((e as { type: string }).type === "board_state") {
         const update = e as unknown as { state: View["state"]; goals: Record<string, number> };
         setView(v => v && { ...v, state: update.state, goals: update.goals });
+      }
+      // S.V.E.R Desktop turned game control on or off.
+      else if ((e as { type: string }).type === "game_control") {
+        const { on } = e as unknown as { on: boolean };
+        setView(v => v && { ...v, game_control: on });
       }
       else if ((e as { type: string }).type === "board_result") {
         const result = e as unknown as { id: string; outcome: "captured" | "released" };
         const label = held.current.get(result.id);
         if (label === undefined) return;
         held.current.delete(result.id);
-        setNote(result.outcome === "captured" ? `${label}: the game took it.` : `${label}: the game didn't take it, so your Engagement Valor was refunded.`);
+        setNote(result.outcome === "captured" ? `${label}: the game took it.` : `${label}: the game didn't take it, so it cost you nothing.`);
         if (result.outcome === "released") void load();
       }
       else if (e.type === "board_effect" && e.goal && e.control) {
@@ -101,8 +126,8 @@ export function Board({ username }: { username: string }) {
       }
     };
     window.addEventListener("sver:board", on);
-    return () => { clearInterval(tick); window.removeEventListener("sver:board", on); };
-  }, [open, username, load]);
+    return () => { clearTimeout(soon); window.removeEventListener("sver:board", on); };
+  }, [username, load]);
 
   async function press(control: Control, extra: Record<string, unknown> = {}) {
     if (!view) return;
@@ -113,6 +138,7 @@ export function Board({ username }: { username: string }) {
       return;
     }
     setBusy(true); setNote("");
+    if (calmed !== "1") setRipple(r => ({ id: control.id, n: r.n + 1 }));
     // A press that got no answer may have been charged: pressing again sends the same ID, so it's charged once.
     const key = `${control.id}
 ${String(extra.text ?? "")}`;
@@ -133,7 +159,7 @@ ${String(extra.text ?? "")}`;
       setNote(`${control.label}: waiting for the game…`);
       setTimeout(() => {
         if (!held.current.delete(id)) return;
-        setNote(`${control.label}: the game didn't answer, so your Engagement Valor was refunded.`);
+        setNote(`${control.label}: the game didn't answer, so it cost you nothing.`);
         void load();
       }, 65000);
     }
@@ -153,53 +179,68 @@ ${String(extra.text ?? "")}`;
     const r = await send(method, url, body);
     if (r.ok) { setBlockName(""); await load(); } else setNote(r.error);
   }
-  function setReduce(on: boolean) {
-    setCalm(on);
-    try { if (on) localStorage.setItem(REDUCE_KEY, "1"); else localStorage.removeItem(REDUCE_KEY); } catch { /* storage unavailable */ }
-  }
 
   const board = view?.board;
   // A game may put the viewer in a group that sees one screen.
   const grouped = view?.screen ?? null;
   const current = board?.screens[Math.min(grouped ?? screen, board.screens.length - 1)];
   const canPress = !!view && view.signed_in && view.live && !view.disabled && !view.starting && view.balance !== null;
+  /** Milliseconds until this viewer can press it again. */
+  function cooling(c: Control) {
+    const last = view?.last_press[c.id];
+    return last && c.cooldown_seconds ? Math.max(0, Date.parse(last) + c.cooldown_seconds * 1000 - now) : 0;
+  }
   function blocker(c: Control): string | null {
     if (!view) return "";
-    const last = view.last_press[c.id];
-    const ready = last ? Date.parse(last) + c.cooldown_seconds * 1000 : 0;
-    if (c.cooldown_seconds && ready > now) return `${Math.ceil((ready - now) / 1000)}s`;
+    const left = cooling(c);
+    if (left) return `${Math.ceil(left / 1000)}s`;
     if (view.state?.[c.id]?.disabled) return "Unavailable";
     if (c.per_stream_limit && (view.used[c.id] ?? 0) >= c.per_stream_limit) return "Limit reached";
     if (c.target && (view.goals[c.id] ?? 0) >= c.target) return "Complete";
-    if (c.cost && (view.balance ?? 0) < c.cost) return "Not enough";
+    if (view.balance !== null && view.balance < c.cost) return "Not enough";
     return null;
   }
-  const price = (c: Control) => (c.cost ? `${c.cost.toLocaleString()} EV` : "Free") + (AUDIENCE[c.audience] ? ` · ${AUDIENCE[c.audience]}` : "");
+  /** A press button's ripple and, while it cools down, a ring that empties. */
+  const marks = (c: Control) => {
+    const left = cooling(c);
+    return <>
+      {ripple.id === c.id && <span key={ripple.n} className="board-ripple" aria-hidden="true" onAnimationEnd={() => setRipple(r => ({ ...r, id: "" }))} />}
+      {left > 0 && <svg className="board-ring" width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="7" pathLength={1} strokeDasharray="1" strokeDashoffset={1 - Math.min(1, left / (c.cooldown_seconds * 1000))} /></svg>}
+    </>;
+  };
 
-  return <details className="board-panel panel" onToggle={e => toggle(e.currentTarget.open)}>
-    <summary>Board{view?.balance != null && <> · <strong>{view.balance.toLocaleString()}</strong> Engagement Valor</>}</summary>
-    {!view ? <p className="loading">{note || "Loading…"}</p> : !board ? <p className="muted">This channel has no board right now.</p> : <>
-      <p className="muted small">{view.disabled ? "The board is paused." : view.starting ? "Starting… the game isn't listening yet." : !view.live ? "The board works while the stream is live." : !view.signed_in ? <><Link href="/login">Sign in</Link> and watch to use the board.</> : view.balance === null ? "This is your board. Try it in Creator Studio's test mode." : "Presses spend this channel's Engagement Valor, earned by watching and chatting."}</p>
-      {grouped !== null && current && <p className="muted small">Your group: <strong>{current.name}</strong></p>}
+  if (!has) return null;
+  return <section className="board-panel panel" aria-labelledby={heading}>
+    <div className="board-head">
+      <h2 id={heading}>Board</h2>
+      {layout?.boardPlace && <button type="button" className="link-button" onClick={layout.moveBoard}>{layout.boardPlace === "side" ? "Move under the player" : "Move above chat"}</button>}
+      <button type="button" className="link-button" aria-expanded={open} onClick={() => setShown(open ? "hidden" : "open")}>{open ? "Hide" : "Show"}<span className="sr-only"> the board</span></button>
+    </div>
+    {!open ? null : !view || !board ? <p className="loading">{failed || "Loading…"}</p> : <>
+      {view.balance != null && <p className="board-balance"><strong>{view.balance.toLocaleString("en-US")}</strong> Engagement Valor <span className="muted">· earned by watching</span></p>}
+      {!canPress && <p className="small-text">{view.disabled ? "The board is paused." : view.starting ? "Starting… the game isn't listening yet." : !view.live ? "The board works while the stream is live." : !view.signed_in ? <><Link href="/login">Sign in</Link> and watch to use the board.</> : "This is your board. Try it in Creator Studio's test mode."}</p>}
+      {/* Always in the page: a screen reader announces text added to a status, not a status that arrives with its text. */}
+      <div role="status">{view.game_control && view.live && !view.disabled && !view.starting && <p className="small-text">Game control is on: some buttons press keys in the streamer&apos;s game.</p>}</div>
+      {grouped !== null && current && <p className="small-text">Your group: <strong>{current.name}</strong></p>}
       {grouped === null && board.screens.length > 1 && <div className="board-screens" role="tablist">{board.screens.map((s, i) => <button key={s.name + i} type="button" role="tab" aria-selected={i === screen} className={i === screen ? "small" : "small quiet"} onClick={() => setScreen(i)}>{s.name}</button>)}</div>}
       {current && <div className="board-grid">{current.controls.map(base => ({ ...base, label: view.state?.[base.id]?.label ?? base.label })).map(c => {
         const span = { gridColumn: `span ${c.width}` };
         const why = blocker(c);
         const off = !canPress || busy || !!why;
-        if (c.kind === "label") return <p key={c.id} className="board-label" style={span}>{c.label}</p>;
-        if (c.kind === "joystick") return <div key={c.id} style={span}><span className="small">{c.label}</span><div className="board-stick" role="group" aria-label={c.label}>{STICK.map(([arrow, x, y]) => <button key={arrow} type="button" className="small quiet" disabled={!canPress} aria-label={`${c.label} ${arrow}`} onClick={e => move(c, x, y, e.timeStamp)}><ArrowIcon dir={arrow} /></button>)}</div></div>;
-        if (c.kind === "text") return <form key={c.id} style={span} onSubmit={e => { e.preventDefault(); void press(c, { text: texts[c.id] ?? "" }); }}>
+        if (c.kind === "label") return <p key={c.id} className="board-label" data-wide={wide(c)} style={span}>{c.label}</p>;
+        if (c.kind === "joystick") return <div key={c.id} data-wide={wide(c)} style={span}><span className="small">{c.label}</span><div className="board-stick" role="group" aria-label={c.label}>{STICK.map(([arrow, x, y]) => <button key={arrow} type="button" className="small quiet" disabled={!canPress} aria-label={`${c.label} ${arrow}`} onClick={e => move(c, x, y, e.timeStamp)}><ArrowIcon dir={arrow} /></button>)}</div></div>;
+        if (c.kind === "text") return <form key={c.id} data-wide={wide(c)} style={span} onSubmit={e => { e.preventDefault(); void press(c, { text: texts[c.id] ?? "" }); }}>
           <label className="field"><span>{c.label} <small className="muted">{price(c)}</small></span><input value={texts[c.id] ?? ""} maxLength={200} disabled={!canPress} onChange={e => setTexts(t => ({ ...t, [c.id]: e.target.value }))} /></label>
-          <button className="small" disabled={off || !(texts[c.id] ?? "").trim()} {...tone(c)}><Mark c={c} />{why ?? "Send"}</button>
+          <button className="small" disabled={off || !(texts[c.id] ?? "").trim()} {...tone(c)}>{marks(c)}<Mark c={c} />{why ?? "Send"}</button>
         </form>;
-        if (c.kind === "goal") return <div key={c.id} className="board-goal" style={span}>
+        if (c.kind === "goal") return <div key={c.id} className="board-goal" data-wide={wide(c)} style={span}>
           <span>{c.label} · {(view.goals[c.id] ?? 0).toLocaleString()} / {c.target?.toLocaleString()}</span>
           <progress max={c.target ?? 1} value={view.goals[c.id] ?? 0} aria-label={c.label} />
-          <button type="button" className="small" disabled={off} onClick={() => press(c)}>{why ?? `Add (${price(c)})`}</button>
+          <button type="button" className="small" disabled={off} onClick={() => press(c)}>{marks(c)}{why ?? `Add (${price(c)})`}</button>
         </div>;
-        return <button key={c.id} type="button" style={span} disabled={off} onClick={() => press(c)} {...(c.kind === "button" ? tone(c) : {})}>{c.kind === "button" && <Mark c={c} />}{c.label}<small>{why ?? price(c)}</small></button>;
+        return <button key={c.id} type="button" data-wide={wide(c)} style={span} disabled={off} onClick={() => press(c)} {...(c.kind === "button" ? tone(c) : {})}>{marks(c)}{c.kind === "button" && <Mark c={c} />}{c.label}<small>{why ?? price(c)}</small></button>;
       })}</div>}
-      <label className="checkbox"><input type="checkbox" checked={calm} onChange={e => setReduce(e.target.checked)} /> Reduce effects</label>
+      <label className="checkbox"><input type="checkbox" checked={calmed === "1"} onChange={e => setCalmed(e.target.checked ? "1" : "0")} /> Reduce effects</label>
       {view.can_run && <div className="board-run">
         <button type="button" className="small quiet" onClick={() => run("PUT", `${path}/disabled`, { disabled: !view.disabled })}>{view.disabled ? "Resume the board" : "Pause all effects (panic)"}</button>
         <form className="row" onSubmit={e => { e.preventDefault(); if (blockName.trim()) void run("PUT", `${path}/blocks/${encodeURIComponent(blockName.trim())}`); }}>
@@ -210,5 +251,5 @@ ${String(extra.text ?? "")}`;
       </div>}
       {note && <p role="status" className="form-message">{note}</p>}
     </>}
-  </details>;
+  </section>;
 }

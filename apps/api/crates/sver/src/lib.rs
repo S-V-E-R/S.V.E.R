@@ -1,3 +1,6 @@
+//! The whole API crate. `Config`, `router` and `boundaries` (the request checks) are in this file;
+//! `main.rs` starts the background loops, and `jobs::tick` runs the maintenance pass every 30 seconds.
+//! Integration tests are in `tests/`; README.md's "Where to find a feature" maps features to modules.
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Request, State},
@@ -60,7 +63,6 @@ pub mod persona;
 pub mod playback;
 pub mod plays;
 pub mod probe;
-pub mod profile_import;
 pub mod profile_jobs;
 pub mod profiles;
 pub mod progression;
@@ -283,6 +285,8 @@ pub struct App {
     pub chat: chat::Hub,
     /// Direct-message events (`dm:{user}`), apart from the busy chat bus.
     pub dms: chat::Hub,
+    /// Channels whose S.V.E.R Desktop has game control on, and the gateway sessions that said so.
+    pub game_control: gateway::GameControl,
 }
 impl App {
     pub async fn new(db: PgPool, config: Config) -> Result<Self> {
@@ -299,6 +303,7 @@ impl App {
             dummy_hash: Arc::new(security::hash_sync(&security::token())?),
             chat: chat::Hub::default(),
             dms: chat::Hub::default(),
+            game_control: Default::default(),
         })
     }
 }
@@ -431,7 +436,7 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
     {
         return Error::denied("Invalid request origin.").into_response();
     }
-    // A banned account keeps only security, standing and appeal writes (bans::blocked_write).
+    // A banned account keeps only security, standing, appeal and cancel writes (bans::blocked_write).
     if !media_hook
         && !matches!(
             *req.method(),
@@ -445,7 +450,7 @@ async fn boundaries(State(app): State<App>, req: Request, next: Next) -> Respons
         .await
     {
         return Error::denied(
-            "Your account is banned. You can still manage account security, view your standing and appeal.",
+            "Your account is banned. You can still manage account security, view your standing, appeal and cancel subscriptions in your wallet.",
         )
         .into_response();
     }

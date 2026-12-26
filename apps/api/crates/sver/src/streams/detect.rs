@@ -432,17 +432,6 @@ pub async fn add_example(
     Ok(())
 }
 
-/// A new category clears any pending suggestion and starts a fresh labeling window.
-pub async fn category_changed(db: &mut PgConnection, owner: &str) -> Result<()> {
-    sqlx::query("UPDATE stream_settings SET category_at=now() WHERE owner_id=$1")
-        .bind(owner)
-        .execute(&mut *db)
-        .await?;
-    sqlx::query("UPDATE broadcasts SET detect_guess=NULL,detect_streak=0 WHERE owner_id=$1 AND state<>'ENDED' AND detect_guess IS NOT NULL")
-        .bind(owner).execute(&mut *db).await?;
-    Ok(())
-}
-
 /// Studio's view: whether detection can run, whether it's on, and the current suggestion.
 pub async fn studio(db: &mut PgConnection, owner: &str) -> Result<Value> {
     let on: bool = sqlx::query_scalar(
@@ -472,16 +461,17 @@ async fn switch(
     let (mut tx, user, session) = auth::session(&app, &jar, false).await?;
     auth::authorize_streaming(&user, &session)?;
     settings(&mut tx, &user).await?;
-    sqlx::query("UPDATE stream_settings SET game_detection=$2,detect_area=CASE WHEN $2 THEN detect_area END,updated_at=now() WHERE owner_id=$1")
-        .bind(&user.id).bind(input.on).execute(&mut *tx).await?;
     if !input.on {
         sqlx::query("DELETE FROM game_examples WHERE owner_id=$1")
             .bind(&user.id)
             .execute(&mut *tx)
             .await?;
+        // Before the settings, the order `streams::apply` takes them in.
         sqlx::query("UPDATE broadcasts SET detect_guess=NULL,detect_streak=0,detect_dismissed='{}' WHERE owner_id=$1 AND state<>'ENDED'")
             .bind(&user.id).execute(&mut *tx).await?;
     }
+    sqlx::query("UPDATE stream_settings SET game_detection=$2,detect_area=CASE WHEN $2 THEN detect_area END,updated_at=now() WHERE owner_id=$1")
+        .bind(&user.id).bind(input.on).execute(&mut *tx).await?;
     let body = studio(&mut tx, &user.id).await?;
     tx.commit().await?;
     Ok(Json(body))

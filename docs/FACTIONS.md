@@ -20,7 +20,7 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 - **Choosing a side shipped early** (October 4, 2026, with the UI rebuild): sign-up step 2, the one free switch within 7 days, the switch log, and faction colors and crests across the site. Accounts that existed before choose on their next visit (the sidebar and the home banner send them to the onboarding wizard at `/welcome`). Everything else in this spec still arrives with Module 4.
 - **Every account has a faction**, chosen at sign-up step 2 ("Choose your side", [DESIGN.md](DESIGN.md)). This applies to viewers and streamers alike (legacy limited factions to creator accounts).
 - Accounts imported from legacy keep their legacy faction; accounts with none choose on their next sign-in.
-- **Switching:** one free switch during the first 7 days after choosing; after that, only in the gap between seasons. Every switch is logged.
+- **Switching:** one free switch during the first 7 days after choosing; after that, only in the gap between seasons. Every switch is logged. The welcome page says which applies: the free switch and its deadline while it can still be used, the date the break closes, or the date switching opens again.
 - Switching never affects guild membership (guilds are cross-faction).
 - Influence already earned stays with the faction it was earned for.
 
@@ -43,7 +43,7 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 - Streaming influence requires a verified broadcaster, confirmed advancing live media and at least one Trusted viewer (Joe, October 4, 2026). The broadcaster's own preview never supplies that viewer.
 - **Where it counts:** in the genre of the stream's category. Viewers' watch time and chat count for their own faction in the genre they're watching.
 - **Support:** a payment to a creator counts its supporter once per channel per UTC day for that channel's faction, in the genre it's streaming, while the supporter watches it live as a Trusted viewer. Tributes, subscriptions (by Valor or card, renewals and upgrades included) and gift subscriptions (for the gifter) count; Skills don't ([CROWDSYNC.md](CROWDSYNC.md)), nor do Valor packs or payments to S.V.E.R itself ([SUPPORTERS.md](SUPPORTERS.md)). A card subscription or gift counts if the buyer was watching when they opened Stripe Checkout, since it settles after they've left the stream (Joe, November 22, 2026); a renewal or upgrade counts if they're watching when Stripe charges. In a merged co-stream, each member the payment pays counts the supporter once. Refunds and disputes neither add influence nor take it back.
-- **Enemy turf:** streaming or watching in a genre held by another faction earns **1.5×**.
+- **Enemy turf:** streaming or watching in a genre held by another faction earns **1.5×**. Nothing counts in the break, so the watch page doesn't promise it then, category tiles say "Your turf" without "defend it", and nothing is marked contested.
 - **War council target:** each faction's members vote each week on one target genre; the winning target earns that faction **+10%** influence there for the following week. Votes and tallies are visible only to the faction's members, and voter identities are never shown.
 - **No home-capital bonus**, no fortification, sieges or Valor-bought defenses (legacy systems dropped).
 - Every award is a row in an append-only influence ledger with an idempotency key, so nothing is counted twice.
@@ -60,7 +60,10 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 
 - Three calendar months, with a seven-day break between seasons (when switching is open; Joe, October 4, 2026).
 - **Winner:** the faction holding the most genres at the final checkpoint. Ties go to the faction with the most genre-weeks held during the season: each week counts whoever held a genre during that week, so week 1 counts and a flip at the final checkpoint doesn't.
-- **Rewards:** members of the winning faction who earned influence for it during the season (verified, eligible accounts) get a season badge and profile banner; the faction is featured on the homepage for the next season; bonus Valor once Valor exists (Module 6), credited then if earned earlier. Amounts live in tuning.
+- **Rewards:** members of the winning faction who earned influence for it during the season (verified, eligible accounts) get a season badge, the "Season N champion" tile on their profile ([PROFILES.md](PROFILES.md), "Showcase strip"; there is no profile banner, Joe, December 24, 2026); the faction is featured on the homepage for the next season; bonus Valor once Valor exists (Module 6), credited then if earned earlier. Amounts live in tuning.
+- **Telling members** (built December 24, 2026, migration 0230): when the season ends, every eligible member gets one notification on the bell, never a push or an email. It names the winner, says whether their side won and whether they earned the badge, and says switching is open. The bot posts the result once on Discord ([DISCORD_BOT.md](DISCORD_BOT.md)). Through the break the war map, hubs and home name the winner, and the war map and hubs keep the Hill's final holder and say how each genre's last battle ended ("Myria led the last battle by 3.0%"), from the scores recorded at the final checkpoint, so members switching sides don't change them; hubs head the objective "Faction objective" and list the last battle's contributors under "Last battle" instead of "This week"; the next season's war map and hubs say who won the last one.
+- **The last battle** (Joe, December 24, 2026): the final week ends with the season, so it can be shorter than a week, and it counts as a full battle. No week follows it, so the war map and hubs say it is the last one and the council vote and moderator election are closed until the next season. That week's target and moderators still apply.
+- **Dates:** the season's end, the next season's start and the switching dates show in the reader's own time with the hour. Before the page's scripts load they show in UTC, marked "UTC".
 - **Rollover:** every genre returns to its faction's **home turf** for the new season; neutral genres return to neutral. All influence starts at zero.
 - **Season 1** starts on deployment (Joe, October 4, 2026). The 7-day free switch applies from each person's own choice. Joe authorized conservative starting influence weights and caps in private server tuning.
 - Season jobs are durable and replayable: a missed checkpoint or rollover runs once when the worker recovers, never twice.
@@ -71,7 +74,7 @@ Copy, beliefs and lore follow [COPY.md](COPY.md) and the live Factions page; the
 
 - The war map or board, this week's standings and the season scoreboard.
 - **This week's target** (war council vote, members only).
-- **Contribution leaderboard:** members ranked by influence earned this week and season (effort-based; no spending ranks).
+- **Contribution leaderboard:** members ranked by influence earned this week (in the break, in the last battle) and season (effort-based; no spending ranks).
 - **Suggested streamers:** live members of the faction, in fair rotation (MAGNet rules; never by viewer count).
 - **Faction board:** members-only posts (up to 500 characters), reportable, with slow mode; staff and faction-chosen moderators can remove posts.
 - **Board moderator elections:** verified members vote weekly for consenting candidates from their faction. The top three candidates with at least three votes each serve the following week (Joe, October 4, 2026). Leaving the faction or losing eligibility removes that authority.
@@ -130,7 +133,7 @@ The first and final weeks may be partial weeks. The final checkpoint runs at the
 
 The board uses the existing staff reports and appeals workflow. Weekly moderators can remove posts from their own faction with a reason. Genre creation, renames, category moves and merges require staff step-up and an audit note. Across-genre moves and merges are blocked during a season.
 
-For preserved account imports, run `scripts/export-legacy-factions.sql` against an isolated restore of the legacy backup and save its ID-to-slug JSON outside the repository. `sver-import-check factions EXTERNAL_MAPPING --check-live` validates all preserved IDs and rolls back; `--apply-live` applies the same atomic import to the dedicated rebuild database. Local equivalents are `--check` and `--apply`. Existing new-stack choices are kept, so replay is harmless. The import uses preserved account metadata, never the live legacy database.
+Memberships from the first S.V.E.R were imported once; the import tool was removed on December 25, 2026.
 
 ## Review fixes (October 16, 2026)
 

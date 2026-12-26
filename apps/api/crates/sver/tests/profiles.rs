@@ -12,10 +12,9 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use sha2::Digest;
 use sqlx::postgres::PgPoolOptions;
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
-use sver::{App, Config, media, profile_import, security as sec, studio};
+use sver::{App, Config, media, security as sec, studio};
 use tower::ServiceExt;
 #[path = "profiles/audit_channel.rs"]
 mod audit_channel;
@@ -366,8 +365,6 @@ async fn profiles_acceptance() {
             erasure(&env).await;
             emotes::exercise(&env, &media_dir).await;
             audit_wall::exercise(&env).await;
-            legacy_import(&env, &media_dir).await;
-            legacy_import_cli().await;
             audit_media::exercise(&env, &media_dir).await;
         }
     })
@@ -1176,6 +1173,18 @@ async fn song(env: &Env) {
             .ok("GET", "/api/channels/SongOwner", Value::Null)
             .await["channel"]["song"]["media_id"],
         "123456"
+    );
+    // An imported song whose track ID was never found stays hidden.
+    sqlx::query("UPDATE profiles SET song_media_id='' WHERE user_id=$1")
+        .bind(&id)
+        .execute(&env.app.db)
+        .await
+        .unwrap();
+    assert!(
+        env.anon
+            .ok("GET", "/api/channels/SongOwner", Value::Null)
+            .await["channel"]["song"]
+            .is_null()
     );
     // A legacy Spotify record: the owner sees the notice, visitors see nothing.
     sqlx::query("UPDATE profiles SET song_provider=NULL,song_media_id=NULL,song_url=NULL,song_notice='spotify' WHERE user_id=$1").bind(&id).execute(&env.app.db).await.unwrap();
@@ -1994,7 +2003,8 @@ async fn parity_additions(env: &Env, media_dir: &std::path::Path) {
     let presets = me["mood_presets"].as_array().unwrap();
     assert_eq!(presets.len(), 12);
     for p in presets {
-        assert!(sver::text::valid_mood(p.as_str().unwrap()), "{p}");
+        let p = p.as_str().unwrap();
+        assert_eq!(sver::text::mood(p).ok().as_deref(), Some(p));
     }
     assert_eq!(me["show_linked_accounts"], false);
     // Logo style: optional, default until chosen, and only the three styles.
@@ -4058,668 +4068,6 @@ async fn erasure(env: &Env) {
     );
 }
 
-/// Digests of the tables the profile import must never change.
-async fn preserved_digest(env: &Env) -> (String, String, String) {
-    sqlx::query_as("SELECT (SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t.id COLLATE \"C\"), '')) FROM users t), (SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t.provider COLLATE \"C\", t.subject COLLATE \"C\"), '')) FROM identities t), (SELECT md5(coalesce(string_agg(t::text, '|' ORDER BY t.user_id COLLATE \"C\"), '')) FROM legacy_account_data t)")
-        .fetch_one(&env.app.db)
-        .await
-        .unwrap()
-}
-
-fn legacy_export(ids: &HashMap<&str, String>) -> profile_import::Export {
-    let id = |k: &str| ids[k].clone();
-    let t = |s: &str| format!("2025-0{s}T12:00:00.123+00:00");
-    serde_json::from_value(json!({
-        "Follow": [
-            {"followerId": id("owner"), "followingId": id("fan"), "createdAt": t("1-01")},
-            {"followerId": id("fan"), "followingId": id("owner"), "createdAt": t("1-02")},
-            {"followerId": id("owner"), "followingId": id("owner"), "createdAt": t("1-03")},
-            {"followerId": id("owner"), "followingId": "legacy-missing-user", "createdAt": t("1-04")},
-            {"followerId": id("owner"), "followingId": id("fan"), "createdAt": t("1-05")},
-        ],
-        "ProfileTop8": [
-            {"userId": id("owner"), "targetUserId": id("fan"), "position": 2},
-            {"userId": id("owner"), "targetUserId": id("owner"), "position": 1},
-            {"userId": id("owner"), "targetUserId": "legacy-missing-user", "position": 3},
-            {"userId": id("owner"), "targetUserId": id("spot"), "position": 5},
-        ],
-        "SocialLink": [
-            {"userId": id("owner"), "platform": "TWITTER_X", "url": "http://twitter.com/legacyowner", "createdAt": t("1-01")},
-            {"userId": id("owner"), "platform": "WEBSITE", "url": "javascript:alert(1)", "createdAt": t("1-02")},
-            {"userId": id("owner"), "platform": "YOUTUBE", "url": "https://evil.example/watch", "createdAt": t("1-03")},
-            {"userId": id("owner"), "platform": "MYSPACE", "url": "https://myspace.com/legacyowner", "createdAt": t("1-04")},
-            {"userId": id("owner"), "platform": "WEBSITE", "url": "https://a.example", "createdAt": t("1-05")},
-            {"userId": id("owner"), "platform": "WEBSITE", "url": "https://b.example", "createdAt": t("1-06")},
-            {"userId": id("owner"), "platform": "TWITCH", "url": "https://twitch.tv/legacyowner", "createdAt": t("1-07")},
-            {"userId": id("owner"), "platform": "KICK", "url": "https://kick.com/legacyowner", "createdAt": t("1-08")},
-            {"userId": id("owner"), "platform": "TIKTOK", "url": "https://www.tiktok.com/@legacyowner", "createdAt": t("1-09")},
-        ],
-        "WallPost": [
-            {"id": "lp-p1", "authorId": id("fan"), "wallOwnerUserId": id("owner"), "body": "first legacy post", "createdAt": t("2-01"), "deletedAt": null, "moderationStatus": "APPROVED", "moderatedAt": null},
-            {"id": "lp-p2", "authorId": id("owner"), "wallOwnerUserId": id("owner"), "body": "owner post", "createdAt": t("2-02"), "deletedAt": null, "moderationStatus": "APPROVED", "moderatedAt": null},
-            {"id": "lp-rej", "authorId": id("fan"), "wallOwnerUserId": id("owner"), "body": "rejected", "createdAt": t("2-03"), "deletedAt": null, "moderationStatus": "REJECTED", "moderatedAt": t("2-04")},
-            {"id": "lp-p3", "authorId": id("fan"), "wallOwnerUserId": id("owner"), "body": "deleted", "createdAt": t("2-04"), "deletedAt": t("2-05"), "moderationStatus": "APPROVED", "moderatedAt": null},
-            {"id": "lp-p4", "authorId": id("spot"), "wallOwnerUserId": id("owner"), "body": "x".repeat(700), "createdAt": t("2-05"), "deletedAt": null, "moderationStatus": "APPROVED", "moderatedAt": null},
-            {"id": "lp-p5", "authorId": id("fan"), "wallOwnerUserId": id("owner"), "body": "pending", "createdAt": t("2-06"), "deletedAt": null, "moderationStatus": "PENDING", "moderatedAt": null},
-            {"id": "lp-lost", "authorId": "legacy-missing-user", "wallOwnerUserId": id("owner"), "body": "orphan", "createdAt": t("2-07"), "deletedAt": null, "moderationStatus": "APPROVED", "moderatedAt": null},
-        ],
-        "WallReply": [
-            {"id": "lp-r1", "postId": "lp-p1", "authorId": id("owner"), "body": "reply", "createdAt": t("3-01"), "deletedAt": null},
-            {"id": "lp-r2", "postId": "lp-p2", "authorId": id("fan"), "body": "deleted reply", "createdAt": t("3-02"), "deletedAt": t("3-03")},
-            {"id": "lp-r3", "postId": "lp-lost", "authorId": id("fan"), "body": "orphan reply", "createdAt": t("3-04"), "deletedAt": null},
-        ],
-        "WallReaction": [
-            {"postId": "lp-p2", "userId": id("fan"), "type": "LIKE", "createdAt": t("4-01")},
-            {"postId": "lp-p1", "userId": id("owner"), "type": "VALOR", "createdAt": t("4-02")},
-            {"postId": "lp-p2", "userId": id("fan"), "type": "VALOR", "createdAt": t("4-03")},
-            {"postId": "lp-p2", "userId": "legacy-missing-user", "type": "LIKE", "createdAt": t("4-04")},
-        ],
-    }))
-    .unwrap()
-}
-
-async fn legacy_import(env: &Env, media_dir: &std::path::Path) {
-    let app = &env.app;
-    // Synthetic imported accounts: users plus their preserved legacy JSON.
-    let mut ids = HashMap::new();
-    let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
-    let profiles = [
-        (
-            "owner",
-            Some(
-                json!({"id": format!("lp-prof-owner-{tag}"), "displayName": "Legacy Owner", "bio": "Old bio", "moodEmoji": "abc", "status": "s".repeat(120), "wallSettings": {"whoCanPost": "SUBSCRIBERS", "requireApproval": true, "autoHideLinks": true}, "pinnedWallPostIds": ["lp-rej", "lp-p1", "lp-p3", "lp-p2", "lp-p4"], "profileSongUrl": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "profileSongTitle": "Old Title", "avatarUrl": "https://legacy.example/a.png", "bannerUrl": "https://legacy.example/b.png", "createdAt": "2024-05-01T00:00:00.000Z"}),
-            ),
-        ),
-        (
-            "fan",
-            Some(
-                json!({"id": format!("lp-prof-fan-{tag}"), "displayName": "", "moodEmoji": "\u{1F525}", "status": "on air", "profileSongUrl": "https://soundcloud.com/legacy-artist/legacy-track", "avatarUrl": "https://legacy.example/f.png", "bannerUrl": "https://legacy.example/fb.png"}),
-            ),
-        ),
-        (
-            "spot",
-            Some(
-                json!({"id": format!("lp-prof-spot-{tag}"), "profileSongUrl": "https://open.spotify.com/track/abc", "avatarUrl": "https://legacy.example/current.png"}),
-            ),
-        ),
-        ("sys", None),
-        ("bare", None),
-    ];
-    for (key, profile) in &profiles {
-        let id = format!("lp-{key}-{tag}");
-        // The system account uses a named internal username, so the flag adds nobody.
-        let name = if *key == "sys" {
-            "SVER".to_string()
-        } else {
-            format!("lp_{key}_{tag}")
-        };
-        sqlx::query("INSERT INTO users(id,email,username,email_verified,created_at,date_of_birth) VALUES($1,$2,$3,true,'2024-01-01','1990-01-01')")
-            .bind(&id).bind(format!("{name}@example.invalid")).bind(&name)
-            .execute(&app.db).await.unwrap();
-        let account = json!({"id": id, "username": name, "displayName": if *key == "fan" { json!("Account Fan") } else { Value::Null }, "isSystemAccount": *key == "sys", "createdAt": "2024-01-01T00:00:00.000Z"});
-        sqlx::query("INSERT INTO legacy_account_data(user_id,account,profile,identities) VALUES($1,$2,$3,'[]'::jsonb)")
-            .bind(&id).bind(account).bind(profile)
-            .execute(&app.db).await.unwrap();
-        ids.insert(*key, id);
-    }
-    let id_list: Vec<String> = ids.values().cloned().collect();
-    let export = legacy_export(&ids);
-    let file = |profile: &str, kind: &str, url: &str, bytes: Vec<u8>| profile_import::MediaFile {
-        profile_id: format!("lp-prof-{profile}-{tag}"),
-        kind: kind.into(),
-        url: url.into(),
-        bytes,
-    };
-    let media = vec![
-        file(
-            "owner",
-            "avatar",
-            "https://legacy.example/a.png",
-            png(400, 400),
-        ),
-        file(
-            "owner",
-            "banner",
-            "https://legacy.example/b.png",
-            png(1500, 500),
-        ),
-        file(
-            "fan",
-            "avatar",
-            "https://legacy.example/f.png",
-            b"not an image".to_vec(),
-        ),
-        file(
-            "spot",
-            "avatar",
-            "https://legacy.example/stale.png",
-            png(400, 400),
-        ),
-        // Portrait banner: its centered 3:1 crop (1079x360) is below 1200x400, so the import
-        // upscales that crop to the minimum instead of dropping it.
-        file(
-            "fan",
-            "banner",
-            "https://legacy.example/fb.png",
-            png(1079, 1440),
-        ),
-    ];
-    let before = preserved_digest(env).await;
-    let untouched = || async {
-        env.count(sqlx::AssertSqlSafe(format!("SELECT (SELECT count(*) FROM profiles WHERE user_id LIKE 'lp-%-{tag}') + (SELECT count(*) FROM follows WHERE follower_id LIKE 'lp-%-{tag}') + (SELECT count(*) FROM wall_posts WHERE id LIKE 'lp-%') + (SELECT count(*) FROM import_runs)"))).await
-    };
-    let commit = profile_import::Options {
-        commit: true,
-        ..Default::default()
-    };
-    let mut uploaded = Vec::new();
-
-    // Rehearsal-only accounts would otherwise be the only legacy rows; the existing schema's
-    // users stay untouched throughout.
-    // 1. A seeded conflict rolls back.
-    env.sql(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO follows(follower_id,following_id) VALUES('{}','{}')",
-        ids["fan"], ids["owner"]
-    )))
-    .await;
-    let err = profile_import::run(app, &export, &media, &commit, &mut uploaded)
-        .await
-        .err()
-        .unwrap();
-    assert!(err.contains("already exist"), "{err}");
-    env.sql(sqlx::AssertSqlSafe(format!(
-        "DELETE FROM follows WHERE follower_id='{}'",
-        ids["fan"]
-    )))
-    .await;
-    // 2. More than 3 internal accounts stops the import.
-    env.sql(sqlx::AssertSqlSafe(format!("UPDATE legacy_account_data SET account=account||'{{\"isSystemAccount\":true}}' WHERE user_id IN ('{}','{}','{}')", ids["fan"], ids["spot"], ids["bare"]))).await;
-    let err = profile_import::run(app, &export, &media, &commit, &mut uploaded)
-        .await
-        .err()
-        .unwrap();
-    assert!(err.contains("stops for review"), "{err}");
-    assert!(
-        err.contains("adds 3 internal accounts") && err.contains("(4 internal in total)"),
-        "{err}"
-    );
-    env.sql(sqlx::AssertSqlSafe(format!("UPDATE legacy_account_data SET account=account||'{{\"isSystemAccount\":false}}' WHERE user_id IN ('{}','{}')", ids["fan"], ids["spot"]))).await;
-    let saved = std::mem::take(&mut uploaded);
-    let err = profile_import::run(app, &export, &media, &commit, &mut uploaded)
-        .await
-        .err()
-        .unwrap();
-    assert!(
-        err.contains("adds 1 internal accounts"),
-        "Even one flagged account stops the import: {err}"
-    );
-    uploaded = saved;
-    env.sql(sqlx::AssertSqlSafe(format!("UPDATE legacy_account_data SET account=account||'{{\"isSystemAccount\":true}}' WHERE user_id IN ('{}','{}','{}')", ids["fan"], ids["spot"], ids["bare"]))).await;
-    // The rehearsal-only preview continues past the stop and reports it.
-    let preview = profile_import::Options {
-        commit: false,
-        preview_extra_internal: true,
-        ..Default::default()
-    };
-    let mut preview_uploads = Vec::new();
-    let previewed = profile_import::run(app, &export, &media, &preview, &mut preview_uploads)
-        .await
-        .unwrap();
-    assert_eq!(previewed.counts["accounts.internal"], 4);
-    assert_eq!(
-        previewed.counts["accounts.internal_stop_bypassed_for_rehearsal_preview"],
-        1
-    );
-    for key in &preview_uploads {
-        app.config
-            .media
-            .storage
-            .delete(&app.http, key)
-            .await
-            .unwrap();
-    }
-    // The operator decision keeps only the named accounts internal; flagged ones import as public.
-    let named_only = profile_import::Options {
-        commit: false,
-        named_internal_only: true,
-        ..Default::default()
-    };
-    let mut named_uploads = Vec::new();
-    let named = profile_import::run(app, &export, &media, &named_only, &mut named_uploads)
-        .await
-        .unwrap();
-    assert_eq!(named.counts["accounts.internal"], 1);
-    assert_eq!(named.counts["accounts.internal_added_by_system_flag"], 0);
-    assert_eq!(named.counts["accounts.system_flag_imported_as_public"], 3);
-    assert!(
-        !named
-            .counts
-            .contains_key("accounts.internal_stop_bypassed_for_rehearsal_preview")
-    );
-    for key in &named_uploads {
-        app.config
-            .media
-            .storage
-            .delete(&app.http, key)
-            .await
-            .unwrap();
-    }
-    env.sql(sqlx::AssertSqlSafe(format!("UPDATE legacy_account_data SET account=account||'{{\"isSystemAccount\":false}}' WHERE user_id IN ('{}','{}','{}')", ids["fan"], ids["spot"], ids["bare"]))).await;
-    let before = {
-        let _ = before;
-        preserved_digest(env).await
-    };
-    // 3. An injected verification mismatch rolls back (uploaded objects are the caller's to remove).
-    let faulty = profile_import::Options {
-        commit: true,
-        fault: Some(profile_import::Fault::FollowMismatch),
-        ..Default::default()
-    };
-    let err = profile_import::run(app, &export, &media, &faulty, &mut uploaded)
-        .await
-        .err()
-        .unwrap();
-    assert!(err.contains("Follow comparison failed"), "{err}");
-    assert_eq!(untouched().await, 0, "A failed import left rows behind");
-    assert_eq!(
-        uploaded.len(),
-        6,
-        "Avatar and banner variants were uploaded before verification"
-    );
-    // 4. Check mode (no commit) verifies and rolls back.
-    let check = profile_import::Options {
-        commit: false,
-        ..Default::default()
-    };
-    let checked = profile_import::run(app, &export, &media, &check, &mut uploaded)
-        .await
-        .unwrap();
-    assert_eq!(untouched().await, 0, "Check mode must roll back");
-    for key in &uploaded {
-        app.config
-            .media
-            .storage
-            .delete(&app.http, key)
-            .await
-            .unwrap();
-    }
-    uploaded.clear();
-    // 5. The real run.
-    let outcome = profile_import::run(app, &export, &media, &commit, &mut uploaded)
-        .await
-        .unwrap();
-    assert_eq!(checked.counts, outcome.counts);
-    let c = |k: &str| outcome.counts.get(k).copied().unwrap_or(0);
-    let expected = [
-        ("accounts.read", 5),
-        ("accounts.without_legacy_profile", 2),
-        ("accounts.internal", 1),
-        ("accounts.internal_added_by_system_flag", 0),
-        ("profiles.imported", 5),
-        ("profiles.mood_emptied", 1),
-        ("profiles.status_emptied", 1),
-        ("songs.imported.youtube", 1),
-        ("songs.imported.soundcloud", 1),
-        ("songs.spotify_notice", 1),
-        ("follows.read", 5),
-        ("follows.imported", 2),
-        ("follows.dropped.self", 1),
-        ("follows.dropped.unknown_user", 1),
-        ("follows.dropped.duplicate", 1),
-        ("war_council.imported", 2),
-        ("war_council.dropped.self", 1),
-        ("war_council.dropped.unknown_user", 1),
-        ("links.read", 9),
-        ("links.imported", 5),
-        ("links.upgraded_to_https", 1),
-        ("links.dropped.invalid_url", 2),
-        ("links.dropped.platform_limit", 1),
-        ("links.dropped.over_limit", 1),
-        ("links.unknown_platform_as_website", 1),
-        ("wall_posts.imported", 6),
-        ("wall_posts.dropped.unknown_user", 1),
-        ("wall_posts.pinned", 3),
-        ("wall_posts.imported_pending", 1),
-        ("wall_posts.imported_rejected", 1),
-        ("wall_posts.imported_soft_deleted", 1),
-        ("wall_replies.imported", 2),
-        ("wall_replies.dropped.missing_post", 1),
-        ("wall_reactions.imported_as_likes", 2),
-        ("wall_reactions.valor_as_like", 1),
-        ("wall_reactions.dropped.duplicate", 1),
-        ("wall_reactions.dropped.unknown_user", 1),
-        ("media.read", 5),
-        ("media.processed_avatar", 1),
-        ("media.processed_banner", 2),
-        ("media.banner_upscaled_to_minimum", 1),
-        ("media.dropped.decode_failed", 1),
-        ("media.dropped.not_current_image", 1),
-        ("media.dropped.too_small_after_crop", 0),
-        ("media.objects_verified", 6),
-    ];
-    for (key, n) in expected {
-        assert_eq!(c(key), n, "count {key}");
-    }
-    assert_eq!(
-        preserved_digest(env).await,
-        before,
-        "users, identities and legacy data are unchanged"
-    );
-    let (display, mood, status, who, approval, links, internal): (String, String, String, String, bool, bool, bool) = sqlx::query_as("SELECT display_name,mood_emoji,status_text,who_can_post,require_approval,hold_links,internal FROM profiles WHERE user_id=$1")
-        .bind(&ids["owner"]).fetch_one(&app.db).await.unwrap();
-    assert_eq!(
-        (
-            display.as_str(),
-            mood.as_str(),
-            status.as_str(),
-            who.as_str(),
-            approval,
-            links,
-            internal
-        ),
-        ("Legacy Owner", "", "", "NONE", true, true, false)
-    );
-    let fan: (String, String) =
-        sqlx::query_as("SELECT display_name,mood_emoji FROM profiles WHERE user_id=$1")
-            .bind(&ids["fan"])
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
-    assert_eq!(fan, ("Account Fan".to_string(), "\u{1F525}".to_string()));
-    let fan_banner: Option<String> =
-        sqlx::query_scalar("SELECT banner_key FROM profiles WHERE user_id=$1")
-            .bind(&ids["fan"])
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
-    assert!(
-        fan_banner.as_deref().is_some_and(|k| k.ends_with("@750")),
-        "The upscaled banner keeps only the variant its 1200px source supports: {fan_banner:?}"
-    );
-    let sys_internal: bool = sqlx::query_scalar("SELECT internal FROM channel_users WHERE id=$1")
-        .bind(&ids["sys"])
-        .fetch_one(&app.db)
-        .await
-        .unwrap();
-    assert!(sys_internal);
-    let pins: Vec<(String, i32)> = sqlx::query_as("SELECT id,pinned_position FROM wall_posts WHERE pinned_position IS NOT NULL AND wall_owner_id=$1 ORDER BY pinned_position")
-        .bind(&ids["owner"]).fetch_all(&app.db).await.unwrap();
-    assert_eq!(
-        pins,
-        vec![
-            ("lp-p1".into(), 1),
-            ("lp-p2".into(), 2),
-            ("lp-p4".into(), 3)
-        ]
-    );
-    let link_rows: Vec<(String, String)> =
-        sqlx::query_as("SELECT platform,url FROM social_links WHERE user_id=$1 ORDER BY position")
-            .bind(&ids["owner"])
-            .fetch_all(&app.db)
-            .await
-            .unwrap();
-    assert_eq!(
-        link_rows[0],
-        ("x".into(), "https://twitter.com/legacyowner".into())
-    );
-    assert_eq!(
-        link_rows.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(),
-        ["x", "website", "website", "twitch", "kick"]
-    );
-    let council: Vec<(i32, String)> = sqlx::query_as(
-        "SELECT position,member_id FROM war_council WHERE user_id=$1 ORDER BY position",
-    )
-    .bind(&ids["owner"])
-    .fetch_all(&app.db)
-    .await
-    .unwrap();
-    assert_eq!(
-        council,
-        vec![(1, ids["fan"].clone()), (2, ids["spot"].clone())]
-    );
-    let counts: (i32, i32) =
-        sqlx::query_as("SELECT follower_count,following_count FROM profiles WHERE user_id=$1")
-            .bind(&ids["owner"])
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
-    assert_eq!(counts, (1, 1));
-    let followed_at: i64 = env.count(sqlx::AssertSqlSafe(format!("SELECT (extract(epoch FROM created_at)*1000)::bigint FROM follows WHERE follower_id='{}'", ids["owner"]))).await;
-    assert_eq!(
-        followed_at, 1735732800123,
-        "Follows keep their legacy creation time"
-    );
-    let long_body: i64 = env
-        .count("SELECT length(body)::bigint FROM wall_posts WHERE id='lp-p4'")
-        .await;
-    assert_eq!(long_body, 700, "Bodies are kept verbatim");
-    assert_eq!(
-        env.count(sqlx::AssertSqlSafe(format!(
-            "SELECT count(*) FROM wall_likes WHERE post_id='lp-p2' AND user_id='{}'",
-            ids["fan"]
-        )))
-        .await,
-        1
-    );
-    let (avatar, banner): (Option<String>, Option<String>) =
-        sqlx::query_as("SELECT avatar_key,banner_key FROM profiles WHERE user_id=$1")
-            .bind(&ids["owner"])
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
-    assert!(avatar.is_some() && banner.is_some());
-    let stored = std::fs::read_dir(media_dir).unwrap().count();
-    assert!(stored > 0);
-    assert_eq!(
-        env.count(sqlx::AssertSqlSafe(format!(
-            "SELECT count(*) FROM profiles WHERE user_id IN ('{}','{}') AND avatar_key IS NULL",
-            ids["fan"], ids["spot"]
-        )))
-        .await,
-        2,
-        "Failed media keeps the default image"
-    );
-    let notice: Option<String> =
-        sqlx::query_scalar("SELECT song_notice FROM profiles WHERE user_id=$1")
-            .bind(&ids["spot"])
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
-    assert_eq!(notice.as_deref(), Some(profile_import::SPOTIFY_NOTICE));
-    // 6. A second run is refused.
-    let err = profile_import::run(app, &export, &media, &commit, &mut Vec::new())
-        .await
-        .err()
-        .unwrap();
-    assert!(err.contains("already imported"), "{err}");
-    // 7. The imported SoundCloud song stays hidden until the post-import job resolves it.
-    let fan_name = format!("lp_fan_{tag}");
-    let page = env
-        .anon
-        .ok("GET", &format!("/api/channels/{fan_name}"), Value::Null)
-        .await;
-    assert!(page["channel"]["song"].is_null(), "{page}");
-    let processed = profile_import::song_job(app, 10).await.unwrap();
-    assert_eq!(processed, 2);
-    let page = env
-        .anon
-        .ok("GET", &format!("/api/channels/{fan_name}"), Value::Null)
-        .await;
-    assert_eq!(page["channel"]["song"]["media_id"], "123456");
-    assert!(page["channel"]["song"]["thumbnail"].is_string());
-    let title: Option<String> =
-        sqlx::query_scalar("SELECT song_title FROM profiles WHERE user_id=$1")
-            .bind(&ids["owner"])
-            .fetch_one(&app.db)
-            .await
-            .unwrap();
-    assert_eq!(
-        title.as_deref(),
-        Some("Old Title"),
-        "Legacy titles are kept"
-    );
-    assert_eq!(
-        profile_import::song_job(app, 10).await.unwrap(),
-        0,
-        "The job does not retry"
-    );
-    // 8. Media snapshot loading checks the manifest checksum.
-    let snap = std::env::temp_dir().join(format!("sver-media-snapshot-{tag}"));
-    std::fs::create_dir_all(snap.join("media")).unwrap();
-    let bytes = png(400, 400);
-    std::fs::write(snap.join("media/000-avatar.bin"), &bytes).unwrap();
-    let digest: String = sha2::Sha256::digest(&bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let manifest = |sha: &str| {
-        json!([{"profile_id": "p", "kind": "avatar", "url": "u", "key": "k", "content_type": "image/png", "content_length": bytes.len(), "file": "media/000-avatar.bin", "size_bytes": bytes.len(), "sha256": sha}]).to_string()
-    };
-    std::fs::write(snap.join("media-manifest.json"), manifest(&digest)).unwrap();
-    assert_eq!(profile_import::load_media(&snap).unwrap().len(), 1);
-    std::fs::write(snap.join("media-manifest.json"), manifest(&"0".repeat(64))).unwrap();
-    assert!(profile_import::load_media(&snap).is_err());
-    std::fs::remove_dir_all(&snap).unwrap();
-    assert_eq!(
-        env.count("SELECT count(*) FROM profiles WHERE show_linked_accounts")
-            .await,
-        0,
-        "imported and existing accounts never opt in to Also known as"
-    );
-    let _ = id_list;
-    eprintln!(
-        "Passed: legacy profile import mapping, drop counts, pins, media, conflict/mismatch rollback, check mode, second-run refusal, preserved digests and the song job."
-    );
-}
-
-/// The command-line guards and a complete rehearsal through the binary, with aggregate output.
-async fn legacy_import_cli() {
-    let bin = env!("CARGO_BIN_EXE_sver-import-check");
-    let database = std::env::var("DATABASE_URL").unwrap();
-    let dir =
-        std::env::temp_dir().join(format!("sver-import-cli-{}", uuid::Uuid::new_v4().simple()));
-    std::fs::create_dir_all(dir.join("media")).unwrap();
-    let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
-    let user = |k: &str| json!({"id": format!("cli-{k}-{tag}"), "email": format!("cli_{k}_{tag}@example.invalid"), "username": format!("cli_{k}_{tag}"), "passwordHash": null, "dateOfBirth": "1990-01-01T00:00:00.000Z", "emailVerified": true, "createdAt": "2024-01-01T00:00:00.000Z", "deletedAt": null, "twoFactorEnabled": false});
-    let avatar = png(300, 300);
-    let digest: String = sha2::Sha256::digest(&avatar)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    std::fs::write(dir.join("media/000-avatar.bin"), &avatar).unwrap();
-    std::fs::write(dir.join("media-manifest.json"), json!([{"profile_id": format!("cli-prof-{tag}"), "kind": "avatar", "url": "https://legacy.example/cli.png", "file": "media/000-avatar.bin", "sha256": digest}]).to_string()).unwrap();
-    std::fs::write(dir.join("accounts.json"), json!({
-        "users": [user("a"), user("b")],
-        "profiles": [{"id": format!("cli-prof-{tag}"), "userId": format!("cli-a-{tag}"), "displayName": "Cli Secret Name", "avatarUrl": "https://legacy.example/cli.png"}],
-        "identities": [],
-    }).to_string()).unwrap();
-    std::fs::write(dir.join("profiles-export.json"), json!({
-        "Follow": [{"followerId": format!("cli-a-{tag}"), "followingId": format!("cli-b-{tag}"), "createdAt": "2025-01-01T00:00:00+00:00"}],
-        "ProfileTop8": [], "SocialLink": [{"userId": format!("cli-a-{tag}"), "platform": "WEBSITE", "url": "https://secret-site.example", "createdAt": "2025-01-01T00:00:00+00:00"}],
-        "WallPost": [{"id": format!("cli-post-{tag}"), "authorId": format!("cli-b-{tag}"), "wallOwnerUserId": format!("cli-a-{tag}"), "body": "secret wall body", "createdAt": "2025-01-01T00:00:00+00:00", "deletedAt": null, "moderationStatus": "APPROVED", "moderatedAt": null}],
-        "WallReply": [], "WallReaction": [],
-    }).to_string()).unwrap();
-    let run = |args: Vec<String>, db: &str| {
-        std::process::Command::new(bin)
-            .args(args)
-            .env("DATABASE_URL", db)
-            .env("LEGACY_TWO_FACTOR_ENCRYPTION_KEY", "0".repeat(32))
-            .output()
-            .unwrap()
-    };
-    let path = |name: &str| dir.join(name).to_string_lossy().to_string();
-    let args = vec![
-        "profiles".to_string(),
-        path("profiles-export.json"),
-        dir.to_string_lossy().to_string(),
-        path("accounts.json"),
-    ];
-    // Remote and wrong-database targets are refused.
-    for target in [
-        database
-            .replace("localhost", "db.example.com")
-            .replace("127.0.0.1", "db.example.com"),
-        database.replace("/sver_rebuild", "/sver_stage"),
-    ] {
-        let out = run(args.clone(), &target);
-        assert!(
-            !out.status.success()
-                && String::from_utf8_lossy(&out.stderr).contains("Target refused")
-        );
-    }
-    // Production configuration is refused.
-    let out = std::process::Command::new(bin)
-        .args(args.clone())
-        .env("APP_ENV", "production")
-        .env("LEGACY_TWO_FACTOR_ENCRYPTION_KEY", "0".repeat(32))
-        .output()
-        .unwrap();
-    assert!(!out.status.success() && out.stdout.is_empty());
-    // Unknown, repeated or conflicting flags are refused before anything runs.
-    for extra in [
-        vec!["--bogus"],
-        vec!["--named-internal-only", "--named-internal-only"],
-        vec!["--preview-extra-internal", "--named-internal-only"],
-    ] {
-        let mut flagged = args.clone();
-        flagged.extend(extra.iter().map(|f| f.to_string()));
-        let out = run(flagged, &database);
-        assert!(
-            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Usage"),
-            "{extra:?}"
-        );
-    }
-    let mut live_preview = args.clone();
-    live_preview[3] = "--check-live".into();
-    live_preview.push("--preview-extra-internal".into());
-    let out = run(live_preview, &database);
-    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("Usage"));
-    // Sources inside the workspace are refused.
-    let mut inside = args.clone();
-    inside[1] = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").to_string();
-    let out = run(inside, &database);
-    assert!(
-        !out.status.success()
-            && String::from_utf8_lossy(&out.stderr).contains("outside the workspace")
-    );
-    // Full rehearsal: aggregate-only output and a private report beside the export.
-    let out = run(args, &database);
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        stdout.contains("Profile import rehearsal passed")
-            && stdout.contains("follows.imported: 1")
-            && stdout.contains("media.processed_avatar: 1")
-            && stdout.contains("wall_posts.imported: 1"),
-        "{stdout}"
-    );
-    for secret in [
-        tag.as_str(),
-        "Cli Secret Name",
-        "secret-site",
-        "secret wall body",
-        "legacy.example",
-        "example.invalid",
-    ] {
-        assert!(
-            !stdout.contains(secret),
-            "Rehearsal output leaked private data"
-        );
-    }
-    assert!(
-        dir.join("profiles-export.profiles-rehearsal-report.json")
-            .is_file()
-    );
-    std::fs::remove_dir_all(&dir).unwrap();
-    eprintln!(
-        "Passed: import guards (remote, wrong database, production, in-workspace sources) and an aggregate-only rehearsal through the binary."
-    );
-}
-
 #[test]
 fn schedule_dst_and_overnight() {
     use chrono::{Duration, TimeZone, Utc};
@@ -4797,7 +4145,38 @@ fn text_rules() {
         text::contains_url("visit example.com today")
             || text::contains_url("visit https://example.com today")
     );
-    assert!(!text::valid_mood("ab"));
+    assert!(text::mood("ab").is_err());
+    // Text a viewer sends to a stream: hidden, reordering and piled-up characters are refused, and
+    // neither lookalike widths nor invisible letters get past the filter.
+    let line = |value: &str| text::viewer_line(value, "text", 200);
+    for bad in [
+        "",
+        "two\nlines",
+        "abc\u{202e}def",
+        "a\u{200c}b",
+        "\u{200d}",
+        "a\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}\u{301}",
+        "\u{ff52}\u{ff45}\u{ff54}\u{ff41}\u{ff52}\u{ff44}",
+    ] {
+        assert!(line(bad).is_err(), "{bad:?}");
+    }
+    assert!(text::filter("ret\u{3164}ard", "text").is_err());
+    for good in [
+        "Привет, как дела?",
+        "こんにちは、がんばって！",
+        "안녕하세요",
+        "مرحبا بالجميع",
+        "می\u{200c}خواهم",
+        "नमस्ते दोस्तों",
+        "ශ්\u{200d}රී ලංකාව",
+        "สวัสดีครับ",
+        "Tiếng Việt, café, naïve",
+        "GG 🎉 ❤️ 👩🏽\u{200d}💻 🏳️\u{200d}🌈 1️⃣",
+    ] {
+        assert_eq!(line(good).ok().as_deref(), Some(good));
+    }
+    // A decomposed accent is composed, not refused.
+    assert_eq!(line("cafe\u{301}").ok().as_deref(), Some("café"));
 }
 
 /// The persona pass (docs/PROFILES.md "Persona pass", October 16, 2026): Currently, theme

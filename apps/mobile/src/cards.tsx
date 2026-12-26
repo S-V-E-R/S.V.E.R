@@ -17,7 +17,7 @@ export function StreamCard({ stream, size, minute, viewerFaction, onPress }: { s
   const compact = size === "compact";
   const ally = viewerFaction != null && stream.faction === viewerFaction;
   const thumb = `${absolute(stream.thumbnail)}${stream.thumbnail.includes("?") ? "&" : "?"}v=${minute}`;
-  const label = [stream.title, stream.display_name, stream.category, watching(stream.viewers), "live"].filter(Boolean).join(", ");
+  const label = [stream.title, stream.display_name, stream.category, watching(stream.viewers), "live", stream.paid_promotion ? "paid promotion" : ""].filter(Boolean).join(", ");
   return (
     <Pressable
       accessibilityRole="button"
@@ -32,6 +32,7 @@ export function StreamCard({ stream, size, minute, viewerFaction, onPress }: { s
           <Tag label="Live" tone="live" />
           {ally ? <Tag label="Ally" tone="ally" /> : null}
           {stream.mature ? <Tag label="Mature" /> : null}
+          {stream.paid_promotion ? <Tag label="Paid promotion" /> : null}
           {stream.label ? <Tag label={stream.label} /> : null}
         </View>
         <View style={[styles.corner, styles.bottomLeft]}><Tag label={watching(stream.viewers)} /></View>

@@ -19,6 +19,8 @@ export type StreamCard = {
   charity: string | null;
   fresh: boolean;
   mature: boolean;
+  /** Labeled paid promotion at any point in this broadcast. */
+  paid_promotion: boolean;
   language: string | null;
 };
 
@@ -112,6 +114,7 @@ export type Live =
       is_owner: boolean;
       banned?: boolean;
       mature?: boolean;
+      paid_promotion?: boolean;
       mature_warn?: boolean;
       mature_blocked?: boolean;
       playback: Playback | null;

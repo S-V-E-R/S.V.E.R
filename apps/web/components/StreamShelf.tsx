@@ -3,17 +3,17 @@ import { Crest } from "./FactionIdentity";
 import { Avatar } from "./Avatar";
 import type { Chip, Sizes } from "../lib/types";
 
-export type StreamCardData = { user: Chip; banner: Sizes; started_at: string; title: string; category: string | null; viewers: number; live: boolean };
+export type StreamCardData = { user: Chip; banner: Sizes; started_at: string; title: string; category: string | null; viewers: number; live: boolean; paid_promotion: boolean };
 
 export function StreamCard({ stream }: { stream: StreamCardData }) {
   const href = `/${stream.user.username}${stream.live ? "/live" : ""}`;
   const banner = Object.values(stream.banner ?? {})[0];
   return <article className="stream-card">
-    <Link href={href} className="stream-thumbnail" aria-label={`${stream.live ? "Watch" : "Visit"} ${stream.user.display_name}`}>
+    <Link href={href} className="stream-thumbnail" aria-label={`${stream.live ? "Watch" : "Visit"} ${stream.user.display_name}${stream.paid_promotion ? ", paid promotion" : ""}`}>
       {/* A channel banner is the fallback until live thumbnails are available. */}
       {/* eslint-disable-next-line @next/next/no-img-element */}
       {banner ? <img src={banner} alt="" loading="lazy" /> : <span className="stream-category-art">{stream.category || stream.user.display_name}</span>}
-      <span className={stream.live ? "badge live" : "badge"}>{stream.live ? "Live" : "Offline"}</span>
+      <span className="stream-tags"><span className={stream.live ? "badge live" : "badge"}>{stream.live ? "Live" : "Offline"}</span>{stream.paid_promotion && <span className="tag-label">Paid promotion</span>}</span>
       {stream.live && <span className="stream-viewers">{stream.viewers.toLocaleString()} watching</span>}
     </Link>
     <div className="stream-card-info">{stream.user.faction ? <Crest faction={stream.user.faction} size={32} /> : <Avatar sizes={stream.user.avatar} name={stream.user.display_name} size={32} />}<div>

@@ -128,13 +128,14 @@ Not done in this module: email or push notifications of any kind, live state, fa
 
 ### Claiming an inactive username
 - Added October 10, 2026 by Joe's decision (replaces the archived "username negotiation"; no escrow, decay or money).
-- A verified, unrestricted user who hasn't renamed in 60 days can ask for a name whose holder has had no session for 12 months, has an account at least that old, and is not staff, internal or deleted. Every refusal gives the same message, so accounts can't be probed. One open claim per name and per requester.
-- The holder is emailed and keeps the name by signing in within 30 days (the claim becomes KEPT). After 30 days it waits for staff at `/admin/usernames`.
+- A verified, unrestricted user who hasn't renamed in 60 days can ask for a name whose holder hasn't used their account for 12 months, has an account at least that old, and is not staff, internal or deleted. Every refusal gives the same message, so accounts can't be probed. One open claim per name and per requester.
+- "Used" is `users.last_seen_at`, set at sign-in and refreshed at most once a day by any signed-in request, so signing out or being away a month never counts as a year (December 21, 2026, migration 0220). There was no earlier record: every account started as seen on the day 0220 ran, and claims open then were closed with that reason, so no name can be claimed until 12 months after it.
+- The holder is emailed and keeps the name by signing in within 30 days (the claim becomes KEPT), even if they sign out again straight away. After 30 days it waits for staff at `/admin/usernames`.
 - Release re-checks inactivity and the requester's 60-day rename rule (409 if the requester renamed or claimed in the last 60 days), renames the holder to a generated `user…` name (`username_history` reason `released`), gives the requester the name (reason `claim`, counts toward the 60-day rule) and holds the requester's old name with a 30-day redirect. Release and reject are audited.
 
 ## Identity fields
 
-All profile text is NFC-normalized and trimmed. Control characters, bidi overrides and zero-width characters are rejected (ZWJ is allowed only inside emoji sequences). Text is plain and rendered escaped; nothing is interpreted as HTML or markdown unless a section below says so. A shared text filter (the existing abuse list plus slur list, **Proposed** home `apps/api/crates/sver/src/security.rs`) rejects with "Remove the blocked word and try again." without naming the word. Owner edits apply immediately; there is no pre-publication review.
+All profile text is NFC-normalized and trimmed. Control characters, bidi overrides and zero-width characters are rejected (ZWJ is allowed inside emoji sequences, and ZWJ and ZWNJ between letters of scripts that spell with them, such as Persian and Sinhala). Text is plain and rendered escaped; nothing is interpreted as HTML or markdown unless a section below says so. A shared text filter (the existing abuse list plus slur list, **Proposed** home `apps/api/crates/sver/src/security.rs`) rejects with "Remove the blocked word and try again." without naming the word; it compares text with lookalike widths folded and invisible characters dropped. Owner edits apply immediately; there is no pre-publication review.
 
 ### Display name
 - **Rules:**
@@ -238,7 +239,7 @@ All profile text is NFC-normalized and trimmed. Control characters, bidi overrid
 - **About:** custom blocks in the owner's order, sponsors, streaming setup.
 - **Fan Art:** only when enabled.
 - Followers and Following are list pages, not tabs.
-- Empty sections are hidden from visitors, except the Schedule tab, which always exists and shows an empty state ("No streams scheduled this week."). The owner sees each one with an add prompt.
+- Empty sections are hidden from visitors, the Schedule tab included until the channel has streamed or set a schedule (see "Persona pass"). The schedule page itself always loads, with an empty state ("No streams scheduled this week."). The owner sees each one with an add prompt.
 - Each tab is server-rendered with its own URL. Tab content is paginated, never loaded all at once.
 
 ## Follows
@@ -596,6 +597,7 @@ One short intro video per channel, so visitors get a feel for the streamer befor
   - **Dismiss.**
   - **Remove content:** wall post, reply or fan art. It is hidden for everyone except staff. The author sees "Removed by S.V.E.R moderators."
   - **Reset field:** avatar or banner goes back to the default; display name goes back to the username; bio, status, mood, song, a link, a sponsor, a setup item or a block is cleared.
+  - **Label the broadcast paid promotion:** a live stream, recording, highlight, clip or Beacon (`docs/CHANNEL_ADDITIONS.md` "Paid promotion"). Nothing is hidden.
   - **Restrict channel**, as a strike penalty or an interim restriction of up to 24 hours (see Strikes):
     - the channel page and user card are hidden (404)
     - the user can't edit public profile fields, post, reply, react, submit fan art or file reports
@@ -749,31 +751,14 @@ Public reads need no session. Mutations need a session and the exact Origin. Res
   - wall posts, replies and likes they authored elsewhere
   - fan art they submitted or received
   - blocks in both directions
+  - what the Discord bot keeps about their linked Discord account, except moderation records ([DISCORD_BOT.md](DISCORD_BOT.md) "Deleting a member's data"; Joe, December 23, 2026)
 - Strikes, appeals and interim restrictions on the account are deleted. Reports they filed keep the snapshot with `reporter_id` cleared, and their feedback rows go with it. Reports about them are closed as ACTIONED with the note "account erased". `moderation_actions` rows keep the action with `target_id` retained, because they are the audit record.
 - Username history is deleted, and the username is held 30 days without a redirect.
 - Held legacy accounts are never erased automatically (Login rule).
 
 ## Legacy profile import
 
-This import is one-time and insert-only. It applies the same guardrails as the Login import in `OPERATIONS.md`, and the user must authorize the live run at the time it happens. It never reruns the account importer, and it never modifies `users`, `identities` or `legacy_account_data`.
-
-### Sources (private, outside the workspace and Git)
-- **Database:** `legacy.dump` (the fresh full legacy backup taken just before the account migration), from `C:\Users\Admin\SVER-dev\migration-20261002-9171fd49`. The server copy is in the root-only migration directory.
-- **Media:** the avatar and banner files from the preserved snapshot `C:\Users\Admin\SVER-backups\accounts-20261002\accounts-20261002.tar.gz`, after verifying its checksums. The archive and the legacy R2 objects are never modified.
-
-### Export
-1. Restore `legacy.dump` into an isolated Postgres 18 container: no network, no published ports, a database created from `template0`, `pg_restore --exit-on-error --no-owner --no-privileges`.
-2. Export these rows to a private JSON file beside the dump:
-   - `Follow`: `followerId`, `followingId`, `createdAt`
-   - `ProfileTop8`: `userId`, `targetUserId`, `position`
-   - `SocialLink`: `userId`, `platform`, `url`, `createdAt`
-   - `WallPost`: `id`, `authorId`, `wallOwnerUserId`, `body`, `createdAt`, `deletedAt`, `moderationStatus`, `moderatedAt`
-   - `WallReply`: `id`, `postId`, `authorId`, `body`, `createdAt`, `deletedAt`
-   - `WallReaction`: `postId`, `userId`, `type`, `createdAt`
-3. Extract only the 5 referenced media files into a private temporary directory.
-4. Remove the container and its storage after export.
-- Everything else remains in the dump.
-- Profile fields (display name, bio, mood, status, song, wall settings, pins, internal flag) are derived from the already-imported `legacy_account_data.account` and `legacy_account_data.profile`, which is read-only.
+The import ran once, on October 3, 2026, and was verified (see the status note under "Acceptance"). Its tool, its export scripts and the background step that fetched imported songs' thumbnails were removed on December 25, 2026, with no songs left waiting. `import_runs` and `legacy_account_data` stay in the database. The mapping below explains the values imported accounts started with.
 
 ### Mapping
 
@@ -814,56 +799,6 @@ This import is one-time and insert-only. It applies the same guardrails as the L
 - New keys are written to `profiles`.
 - A file that fails to decode leaves the default image and is counted.
 - The legacy URLs remain in `legacy_account_data`.
-
-### Tool and modes (a `profiles` subcommand of `sver-import-check`, or a sibling binary sharing its guards)
-
-**Rehearsal (default)**
-- Guards:
-  - refuses production mode
-  - refuses non-loopback databases
-  - refuses any database name other than `sver_rebuild`
-  - refuses source paths inside this workspace
-- Steps:
-  1. Creates a UUID-named schema and applies all migrations.
-  2. Loads the accounts from the private `accounts.json` with the existing account-import code path. That is rehearsal only, never against live.
-  3. Runs the profile import against the exported JSON and media files, using a local filesystem storage adapter.
-  4. Compares the results and removes the schema and stored files, whether it succeeded or returned an error.
-- It never starts a web server or mail worker.
-
-**`--check-live` / `--apply-live`**
-- Requirements:
-  - the Login importer's live guards: production configuration, origin `https://sver.tv`, loopback `sver_stage` on port 15432
-  - migration `0004` already applied (live modes never migrate)
-  - no `import_runs` row for `legacy-profiles`
-  - zero rows in the follows, War Council, links and wall tables for the 42 imported user IDs. The import runs before the Module 2 web release enables these features.
-- Check rolls back; apply commits atomically with a ten-second lock timeout.
-- Media uploads go to the production bucket under new keys, before the commit. Check mode deletes the objects it uploaded; a failed apply queues them for deletion.
-- Each mode requires a new private report filename, as the Login importer does.
-
-**Verification inside the transaction**
-- every imported row is compared field by field against the export
-- counts are recomputed
-- digests of `users`, `identities` and `legacy_account_data` match before and after
-- every media key exists in the bucket with the expected byte length and dimensions
-- Any mismatch rolls back.
-
-**Live sequence**
-1. Focused local tests.
-2. Fresh-source rehearsal.
-3. Fresh live database backup.
-4. `--check-live`.
-5. User go-ahead.
-6. `--apply-live`.
-7. Independent post-commit comparison.
-8. Post-import live backup, restored in isolation and verified.
-9. Thumbnail job.
-10. Web release.
-
-### Output and privacy
-- Stdout and logs carry aggregate counts only: rows read, imported, skipped and dropped per category and reason; media processed or failed; internal accounts flagged; display-name, mood and status validation failures.
-- They never contain usernames, IDs, emails, URLs, post bodies, file names or keys.
-- A private per-row report (dropped row IDs and reasons) is saved beside the private export, outside the workspace and Git. Never print or paste it.
-- `ChangeLog.md` and this document record aggregates only.
 
 ## Later-module stubs
 
@@ -915,7 +850,7 @@ Run against real Postgres, plus a local S3-compatible test bucket or the filesys
 5. **Channel page**
    - Signed-out visitors see the page with counts and links.
    - The owner sees edit controls; other viewers see Follow, Block and Report.
-   - Empty sections are hidden from visitors; the Schedule tab always shows, with an empty state.
+   - Empty sections are hidden from visitors; the schedule page always loads, with an empty state.
    - No authenticated HTML reaches an anonymous follow-up request.
    - The metadata tags are present.
 6. **Follows**
@@ -975,14 +910,7 @@ Run against real Postgres, plus a local S3-compatible test bucket or the filesys
     - During the grace period the page is hidden and content shows as "Deleted user". Cancelling restores it.
     - After erasure, every listed table is cleared, media is queued for deletion, counts are recomputed, the username is held without a redirect, and reports and audit rows are handled as specified.
     - Legacy-held accounts never enter erasure.
-15. **Import**
-    - Rehearsal: correct aggregate counts; the guards refuse production, remote and in-workspace sources.
-    - A second run is refused.
-    - A seeded conflict and an injected mismatch both roll back.
-    - The `users`, `identities` and `legacy_account_data` digests are unchanged.
-    - Stdout is free of IDs, names, URLs and bodies.
-    - All 5 media files are processed, or failures are counted.
-    - `--check-live` rolls back cleanly before `--apply-live`.
+15. **Import**: run and verified October 3, 2026; its tool and tests are gone.
 16. **Visual**
     - Desktop and mobile rendering in neutral steel, with each faction theme applied through the tokens.
     - No gradients, glows or animated borders.
@@ -1102,7 +1030,7 @@ The user approved items 1-19 as drafted, together with fixes 20-23.
 
 ## Parity additions: Joe's decisions, October 3, 2026 (2:34 PM ET)
 
-The parity audit (`docs/PROFILES_PARITY.md`) found 9 legacy features that Module 2 neither had nor deferred. Joe decided to build all 9 before closing Profiles. These are his decisions. Each one lists the rules, the edge cases and the acceptance tests. Migration `0009_profile_parity.sql` carries the schema for all of them.
+The October 2026 parity audit found 9 legacy features that Module 2 neither had nor deferred. Joe decided to build all 9 before closing Profiles. These are his decisions. Each one lists the rules, the edge cases and the acceptance tests. Migration `0009_profile_parity.sql` carries the schema for all of them.
 
 ### P1. Share / copy link on channels
 
@@ -1248,7 +1176,7 @@ Edge cases:
 - Not shown on the channel page, only on the card.
 
 Acceptance:
-- Off by default for new accounts and imported accounts (the import test checks it).
+- Off by default for new accounts; imported accounts came in with it off.
 - On shows only providers with handles; off hides them; unlink removes them; a blocked pair sees none.
 
 ### Logo style (optional)
@@ -1310,20 +1238,20 @@ Rules:
   - Intro card: a title (0–60, one line) and a body (0–500, up to 6 line breaks, plain text). Shown only when the body isn't empty; with no title, the heading is "About this page".
   - Page vibe: 0–24 characters, one line, shown as "Vibe: {text}" in the counts row. No default.
   - "Show the label and welcome line" toggle, default on.
-- Empty label or welcome means "use the default". All text is plain, word-filtered, with no links or markup.
-- The channel API returns `header: {label, welcome, intro_title, intro_body, vibe}` with the defaults resolved. `label` and `welcome` are null when the toggle is off.
+- All text is plain, word-filtered, with no links or markup.
+- The channel API returns `header: {label, welcome, intro_title, intro_body, vibe}`. `label` and `welcome` are null when empty or when the toggle is off.
 - Design: the label is a bordered small-caps pill (no fill, gradient or glow), the welcome line is muted text under the handle, and the intro card is a standard panel at the top of Home.
-- **Safety:** reportable as the channel field `header`. The staff field reset `header` restores the defaults and turns the toggle on.
+- **Safety:** reportable as the channel field `header`. The staff field reset `header` clears all five fields and turns the toggle on.
 
 Edge cases:
-- Imported and new channels show the defaults.
+- New channels show no label or welcome line.
 - Whitespace-only input counts as empty.
 - A stale save gets 409 like the other sections.
 
 Acceptance:
-- Defaults render for a new channel; edits persist and render.
-- Clearing restores the defaults; toggle off hides the label and welcome line; the intro is hidden when its body is empty.
-- Limits and the filter are enforced; the reset field restores the defaults.
+- A new channel shows none of it; edits persist and render.
+- Clearing a field hides it; toggle off hides the label and welcome line; the intro is hidden when its body is empty.
+- Limits and the filter are enforced; the staff reset clears the fields.
 
 ## Setup parts picker: Joe's decision, October 3, 2026 (4:52 PM ET)
 Spec addition. Users build their streaming setup by picking parts instead of typing everything.

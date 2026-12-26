@@ -277,6 +277,12 @@ async fn decide(
     let notice: Notice =
         serde_json::from_str(&security::unseal(&app, "copyright-notice", &case.notice)?)
             .map_err(|_| Fail::internal())?;
+    // These keep the content up or bring it back, so they're not a decision to make about your own.
+    let self_review = matches!(
+        input.action.as_str(),
+        "reject" | "accept_counter" | "restore"
+    ) && crate::safety::self_review(&mut tx, case.owner_id.as_slice(), &actor)
+        .await?;
     let status = match input.action.as_str() {
         "remove" if case.status == "OPEN" => {
             match case.target() {
@@ -353,12 +359,14 @@ async fn decide(
                 && case.restore_after.is_some_and(|t| t <= Utc::now())
                 && case.forward_state.as_deref() == Some("accepted") =>
         {
-            restore(&mut tx, &case).await?;
             "RESTORED"
         }
         _ => return Err(Fail::bad("That decision is not available for this case.")),
     };
     sqlx::query("UPDATE copyright_cases SET status=$2,reason=$3,reviewer_id=$4,reviewed_at=now() WHERE id=$1").bind(&id).bind(status).bind(&reason).bind(&actor.id).execute(&mut *tx).await?;
+    if status == "RESTORED" {
+        restore(&mut tx, &case).await?;
+    }
     crate::safety::audit(
         &mut tx,
         Some(&actor.id),
@@ -368,7 +376,7 @@ async fn decide(
         &[],
         &reason,
         json!({"status":status}),
-        false,
+        self_review,
     )
     .await?;
     crate::jobs::queue_address(&app,&mut tx,None,&notice.email,"Copyright case update",&format!("Case {id}: {status}.\n\n{reason}\n\nContact dmca@sver.tv with this reference if you have further information.")).await?;

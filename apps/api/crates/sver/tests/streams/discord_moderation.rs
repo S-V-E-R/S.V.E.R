@@ -251,6 +251,8 @@ pub async fn exercise(e: &Env) {
     );
     find(&c, &["POST /channels/dm-700/messages", "warned"]);
     find(&c, &["PUT /guilds/900/members/700/roles/51"]);
+    let restricted = "SELECT count(*) FROM discord_members WHERE discord_user='700' AND restricted_at IS NOT NULL";
+    assert_eq!(count(e, restricted).await, 1);
     let escalation: i64 = sqlx::query_scalar(
         "SELECT id FROM discord_escalations WHERE user_id='700' AND resolved_at IS NULL",
     )
@@ -277,6 +279,7 @@ pub async fn exercise(e: &Env) {
         ],
     );
     find(&c, &["DELETE /guilds/900/members/700/roles/51"]);
+    assert_eq!(count(e, restricted).await, 0);
     assert_eq!(count(e, "SELECT count(*) FROM discord_cases WHERE user_id='700' AND action='mute' AND expires_at BETWEEN now()+interval '29 minutes' AND now()+interval '31 minutes'").await, 1);
     ask(e, "i4", 3, "42", MODERATOR, button(approve)).await;
     find(&taken(&calls), &[FOLLOWUP, "already handled"]);

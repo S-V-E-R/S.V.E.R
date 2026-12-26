@@ -76,6 +76,13 @@ async fn roster(db: &mut PgConnection, id: &str) -> Res<Vec<String>> {
     .fetch_all(db)
     .await?)
 }
+async fn invited(db: &mut PgConnection, id: &str, user: &str) -> Res<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM squad_invites WHERE squad_id=$1 AND user_id=$2 AND expires_at>now())")
+        .bind(id)
+        .bind(user)
+        .fetch_one(db)
+        .await?)
+}
 async fn available(db: &mut PgConnection, user: &str) -> Res<String> {
     let u = profiles::channel_user_by_id(db, user)
         .await?
@@ -174,9 +181,20 @@ async fn reconcile(app: &App, db: &mut PgConnection, s: &Squad) -> Res<()> {
 /// over from a stream that ended never blocks a create, invite or answer. Repairing every
 /// co-stream is the worker's job (`tick`).
 async fn settle(app: &App, users: &[&str], squad: Option<&str>) -> Res<()> {
-    let mut tx = app.db.begin().await?;
-    lock(&mut tx).await?;
     let users: Vec<String> = users.iter().map(|u| u.to_string()).collect();
+    let mut tx = app.db.begin().await?;
+    // Nothing to repair for people in no co-stream, so they don't take the site-wide lock.
+    if squad.is_none()
+        && !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM squad_members WHERE user_id=ANY($1))",
+        )
+        .bind(&users)
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Ok(());
+    }
+    lock(&mut tx).await?;
     let rows: Vec<Squad> = sqlx::query_as("SELECT id,host_id,mode,ended_at FROM squads WHERE ended_at IS NULL AND (id=$2 OR id IN (SELECT squad_id FROM squad_members WHERE user_id=ANY($1)))")
         .bind(&users)
         .bind(squad)
@@ -340,13 +358,19 @@ async fn answer(
     Json(input): Json<Answer>,
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
+    // Checked before the site-wide lock, as in `leave`, and again under it.
+    let mut db = app.db.acquire().await?;
+    load(&mut db, &id).await?;
+    if !invited(&mut db, &id, &user.id).await? {
+        return Err(Fail::conflict("This invitation has expired."));
+    }
+    drop(db);
     settle(&app, &[&user.id], Some(&id)).await?;
     let mut tx = app.db.begin().await?;
     lock(&mut tx).await?;
     hold(&mut tx, &id).await?;
     let s = load(&mut tx, &id).await?;
-    let invite:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM squad_invites WHERE squad_id=$1 AND user_id=$2 AND expires_at>now())").bind(&id).bind(&user.id).fetch_one(&mut *tx).await?;
-    if !invite || s.ended_at.is_some() {
+    if !invited(&mut tx, &id, &user.id).await? || s.ended_at.is_some() {
         return Err(Fail::conflict("This invitation has expired."));
     }
     if input.accept {
@@ -389,18 +413,27 @@ async fn answer(
 async fn leave(State(app): State<App>, jar: CookieJar, Path(id): Path<String>) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     let mut tx = app.db.begin().await?;
+    // Checked before the site-wide lock: someone who isn't in it has nothing to leave, and must not
+    // hold up others or announce a change.
+    load(&mut tx, &id).await?;
+    if !roster(&mut tx, &id).await?.contains(&user.id) {
+        return Ok(Json(json!({"left":true})));
+    }
     lock(&mut tx).await?;
     hold(&mut tx, &id).await?;
     let s = load(&mut tx, &id).await?;
     if s.host_id.as_deref() == Some(&user.id) {
         end(&mut tx, &id).await?;
     } else {
-        sqlx::query("DELETE FROM squad_members WHERE squad_id=$1 AND user_id=$2")
+        let left = sqlx::query("DELETE FROM squad_members WHERE squad_id=$1 AND user_id=$2")
             .bind(&id)
             .bind(&user.id)
             .execute(&mut *tx)
-            .await?;
-        announce(&mut tx, &id, &[&user.id]).await?;
+            .await?
+            .rows_affected();
+        if left > 0 {
+            announce(&mut tx, &id, &[&user.id]).await?;
+        }
     }
     tx.commit().await?;
     app.chat.squad_changed(&id);
@@ -413,11 +446,12 @@ async fn cancel(
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     let mut tx = app.db.begin().await?;
-    lock(&mut tx).await?;
+    // A co-stream's host never changes, so this needs no lock.
     let s = load(&mut tx, &id).await?;
     if s.host_id.as_deref() != Some(&user.id) {
         return Err(Fail::denied("Only the host can cancel invitations."));
     }
+    lock(&mut tx).await?;
     if let Some(target) = profiles::account_by_name(&mut tx, &username).await? {
         sqlx::query("DELETE FROM squad_invites WHERE squad_id=$1 AND user_id=$2")
             .bind(id)
@@ -450,7 +484,7 @@ async fn page(State(app): State<App>, jar: CookieJar, Path(id): Path<String>) ->
     members.sort_by_key(|m| !m["host"].as_bool().unwrap_or(false));
     let (joined, host, invited, pending) = if let Some(v) = &viewer {
         let host = s.host_id.as_deref() == Some(&v.id);
-        let invited:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM squad_invites WHERE squad_id=$1 AND user_id=$2 AND expires_at>now())").bind(&id).bind(&v.id).fetch_one(&mut *db).await?;
+        let invited = invited(&mut db, &id, &v.id).await?;
         let pending: Vec<Value> = if host {
             sqlx::query_scalar("SELECT jsonb_build_object('username',c.username,'expires_at',i.expires_at) FROM squad_invites i JOIN channel_users c ON c.id=i.user_id WHERE i.squad_id=$1 AND i.expires_at>now() ORDER BY i.created_at").bind(&id).fetch_all(&mut *db).await?
         } else {

@@ -33,7 +33,7 @@ const config: ExpoConfig = {
   android: {
     package: "tv.sver.mobile",
     versionCode: build,
-    adaptiveIcon: { backgroundColor: "#07080B", foregroundImage: "./assets/icon.png" },
+    adaptiveIcon: { backgroundColor: "#07080B", foregroundImage: "./assets/adaptive-icon.png" },
     // App Links (README "App Links"): only Beacons and live channel links open the app. A wider
     // pattern would also catch sign-up, password reset, Take It Down and the other pages the app
     // sends people to on the website. Not www: it redirects, which fails Android's verification.

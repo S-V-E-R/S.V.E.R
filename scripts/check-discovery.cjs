@@ -194,9 +194,66 @@ const position = (html, id) => html.indexOf(`id="${id}"`);
   view = { ...view, featured: { ...solo(first), holding: true }, previous: null };
   const held = createRoot(document.getElementById("root"));
   await act(async () => held.render(React.createElement(Hype, { lane: "global", account: "viewer", viewerFaction: null })));
-  await switchTo({ ...view, featured: solo(second), previous: watched });
+  const holding = () => document.querySelector(".magnet-holding");
+  assert.match(holding().textContent, /MAGNet moves on when it's another stream's turn/);
+  assert.equal(holding().querySelector('[role="status"]').textContent, "This stream isn't available to you.", "only the fixed sentence is announced");
+  assert.equal(holding().closest('[role="status"]'), null);
+  await switchTo({ ...view, next: { stream: second, reason: "Fair turn", switch_at: "2026-10-07T12:06:05Z" } });
+  assert.doesNotMatch(holding().textContent, /MAGNet moves on (in|when)/, "the countdown says when");
+  await switchTo({ ...view, next: null, featured: solo(second), previous: watched });
   assert.equal(card(), null, "no card after a holding card");
   await act(async () => held.unmount());
+  // "Moves on" keeps up with the clock, gives no time when none is known, and a background tab
+  // still follows the lane.
+  polls.length = 0;
+  now = Date.parse("2026-10-07T12:00:00Z"); Date.now = () => now;
+  view = { ...view, previous: null, featured: { ...solo(first), moves_on_by: "2026-10-07T12:08:00Z" } };
+  const clock = createRoot(document.getElementById("root"));
+  await act(async () => clock.render(React.createElement(Hype, { lane: "global", account: null, viewerFaction: null })));
+  const moves = () => document.querySelector(".magnet-actions").textContent;
+  const bar = () => document.querySelector(".magnet-turn");
+  assert.match(moves(), /Moves on in about 8 minutes/);
+  now += 6 * 60000;
+  await switchTo(view);
+  assert.match(moves(), /Moves on in about 2 minutes/);
+  assert.equal(bar().firstChild.style.width, "75%", "the bar moves with the turn");
+  await switchTo({ ...view, featured: solo(first) });
+  assert.match(moves(), /Moves on when it's another stream's turn\.$/);
+  assert.equal(bar(), null);
+  await switchTo({ ...view, featured: { ...solo(first), until_moment_ends: true } });
+  assert.match(moves(), /Moves on when this moment ends\.$/);
+  // The countdown says when, so nothing else does.
+  await switchTo({ ...view, featured: { ...solo(first), moves_on_by: "2026-10-07T12:08:00Z" }, next: { stream: second, reason: "Fair turn", switch_at: "2026-10-07T12:06:05Z" } });
+  assert.match(document.querySelector(".magnet-countdown").textContent, /Up next/);
+  assert.doesNotMatch(moves(), /Moves on/);
+  assert.equal(bar(), null);
+  Object.defineProperty(document, "hidden", { value: true, configurable: true });
+  await switchTo({ ...view, featured: solo(second) });
+  assert.equal(document.querySelector(".player").textContent, "Second", "a background tab follows the switch");
+  Object.defineProperty(document, "hidden", { value: false, configurable: true });
+  await act(async () => clock.unmount());
+  Date.now = realNow;
   global.setInterval = realInterval; global.clearInterval = realClear;
-  console.log("Discovery UI passed: shelves, stills, fallback/retry, visible-only refresh, spotlights, empty/outage states, stream-end countdown and cancel, MAGNet co-stream tabs and links, You just watched.");
+  // Paid promotion (docs/CHANNEL_ADDITIONS.md): on the home stage and cards, on faction page cards, and
+  // in the names screen readers get. An unlabeled stream says nothing.
+  const sponsored = { ...second, username: "Oak", display_name: "Oak", broadcast_id: "b-Oak", paid_promotion: true };
+  home = { live: [sponsored, second], following: [], faction: null, fresh: [], spotlights: [], recent: [] }; html = renderToStaticMarkup(await Home());
+  assert.equal(html.match(/tag-label">Paid promotion/g)?.length, 2, "the stage and the card"); assert.match(html, /aria-label="Watch Oak, paid promotion"/);
+  home = { ...home, live: [first, second] }; assert.doesNotMatch(renderToStaticMarkup(await Home()), /paid promotion/i);
+  const { StreamShelf } = compile("apps/web/components/StreamShelf.tsx", { "./Avatar": deps["../Avatar"], "./FactionIdentity": { Crest: () => null } });
+  const shelf = paid_promotion => renderToStaticMarkup(React.createElement(StreamShelf, { streams: [{ user: { username: "Oak", display_name: "Oak", faction: "myria" }, banner: {}, started_at: view.as_of, title: "Cabinet", category: null, viewers: 1, live: true, paid_promotion }] }));
+  assert.match(shelf(true), /aria-label="Watch Oak, paid promotion".*Paid promotion</); assert.doesNotMatch(shelf(false), /paid promotion/i);
+  // An editor can undo a tick until it is saved; after that only the streamer can.
+  const { EditStreamInfo } = compile("apps/web/components/EditStreamInfo.tsx", {
+    "../lib/client-api": { useLoad: load => React.useEffect(() => { void load(); }, [load]), send: async method => ({ ok: true, data: method === "GET" ? { owner: false, settings: { title: "Cabinet", category_id: null, revision: 1, mature: false, paid_promotion: false, language: "en", tags: [] } } : { revision: 2 } }) },
+    "./GamePicker": { GamePicker: () => null }, "./TagsField": { TagsField: () => null },
+  });
+  document.body.innerHTML = '<div id="editor"></div>'; const editor = createRoot(document.getElementById("editor"));
+  await act(async () => editor.render(React.createElement(EditStreamInfo, { username: "Oak" })));
+  const promo = () => [...document.querySelectorAll("label")].find(l => l.textContent.includes("Paid promotion")).querySelector("input");
+  await act(async () => promo().click()); assert.deepEqual([promo().checked, promo().disabled], [true, false], "a tick can be undone");
+  await act(async () => document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+  assert.equal(promo().disabled, true, "saved, only the streamer can turn it off");
+  await act(async () => editor.unmount());
+  console.log("Discovery UI passed: Paid promotion labels and the editor's box, shelves, stills, fallback/retry, visible-only refresh, spotlights, empty/outage states, stream-end countdown and cancel, MAGNet co-stream tabs and links, You just watched, moves-on time and background tabs.");
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => dom.window.close());

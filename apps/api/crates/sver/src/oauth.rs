@@ -1,3 +1,5 @@
+//! Sign-in, signup and account linking through outside providers. (Apps signing in to S.V.E.R
+//! is `devapps`.)
 use crate::{App, Error, Result, auth, security as sec};
 use axum::{
     Json,
@@ -401,19 +403,50 @@ pub async fn callback(
                 error.0.as_u16()
             );
             // Fixed local redirect; no provider error strings or authorization codes are reflected.
+            // The website gets a code, so its pages never repeat text from their own address; the app
+            // shows the sentence it is given.
             let mut url = url::Url::parse(&if to_app {
                 APP_RETURN.to_owned()
             } else {
                 format!("{}/login", app.config.origin)
             })
             .unwrap();
-            url.query_pairs_mut().append_pair("error", error.1);
+            url.query_pairs_mut()
+                .append_pair("error", if to_app { error.1 } else { error_code(error.1) });
             (
                 auth::clear_cookie(&app, jar, &auth::aux_name(&app, "oauth")),
                 Redirect::to(url.as_str()),
             )
                 .into_response()
         }
+    }
+}
+/// The website's code for a failed sign-in: `providerErrors` in apps/web/app/screens.tsx holds the
+/// sentence for each. Anything not listed is "failed", the page's general sentence.
+fn error_code(message: &str) -> &'static str {
+    match message {
+        "Provider sign-in was cancelled." => "cancelled",
+        "OAuth browser session expired. Start again."
+        | "OAuth state expired or was already used."
+        | "Sign in to continue." => "expired",
+        "Allow email access at the provider, or sign up with email." => "email_access",
+        "Verify your email with the provider first, or sign up with email." => "email_unverified",
+        "Sign in to your existing S.V.E.R account, then link this provider in settings." => {
+            "account_exists"
+        }
+        "That email, username or linked identity is already in use." => "already_linked",
+        "Reauthenticate with a provider already linked to this account." => "not_linked",
+        "Confirm your sign-in method again before changing account security." => "confirm_again",
+        "That Google account has no YouTube channel. Choose the account your channel is on." => {
+            "no_channel"
+        }
+        "Verify your email before streaming." => "verify_email",
+        "Enable an authenticator before accessing streaming credentials." => "needs_mfa",
+        "Allow S.V.E.R to manage your YouTube account, so it can read and post in your live chat." => {
+            "youtube_access"
+        }
+        "That account is linked to another S.V.E.R channel." => "chat_taken",
+        _ => "failed",
     }
 }
 async fn complete(

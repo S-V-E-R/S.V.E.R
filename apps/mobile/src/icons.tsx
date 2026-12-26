@@ -25,11 +25,19 @@ export const ArrowIcon = ({ color, size = 20, dir = "right" }: Props & { dir?: "
 export const ChevronLeftIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M7.5 2.5 4 6l3.5 3.5" />);
 export const ChevronDownIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M2.5 4.5 6 8l3.5-3.5" />);
 export const SendIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M1.5 5.5 10.5 1.5 6.5 10.5 5.5 6.5zM5.5 6.5l5-5" />);
+/** Share: an arrow leaving a tray. */
+export const ShareIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M4 5H2.5v5.5h7V5H8M6 7.5v-6M4 3.3 6 1.3l2 2" />);
 /** Sound on. */
 export const VolumeIcon = ({ color, size = 20 }: Props) => svg(color, size, <><Path d="M1.5 4.5h2l3-2.5v8l-3-2.5h-2z" /><Path d="M8.5 4.3a2.4 2.4 0 0 1 0 3.4M9.9 2.9a4.4 4.4 0 0 1 0 6.2" /></>);
 /** Sound off (the player's mute). */
 export const MutedIcon = ({ color, size = 20 }: Props) => svg(color, size, <><Path d="M1.5 4.5h2l3-2.5v8l-3-2.5h-2z" /><Path d="m8.3 4.6 2.7 2.8M11 4.6 8.3 7.4" /></>);
 export const ExpandIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M1.5 4.5v-3h3M7.5 1.5h3v3M10.5 7.5v3h-3M4.5 10.5h-3v-3" />);
 export const ContractIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M4.5 1.5v3h-3M10.5 4.5h-3v-3M7.5 10.5v-3h3M1.5 7.5h3v3" />);
+export const MusicIcon = ({ color, size = 20 }: Props) => svg(color, size, <><Path d="M4.5 9V2.5l5-1V8" /><Circle cx="3.2" cy="9" r="1.3" /><Circle cx="8.2" cy="8" r="1.3" /></>);
+export const BellIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M3 8.5V5.5a3 3 0 0 1 6 0v3l1 1H2zM5 10.5h2" />);
+export const ShieldIcon = ({ color, size = 20 }: Props) => svg(color, size, <><Path d="M6 1 10 2.5V6c0 2.4-1.7 4.2-4 5-2.3-.8-4-2.6-4-5V2.5z" /><Path d="m4.3 6 1.2 1.2L7.8 4.8" /></>);
+export const ClockIcon = ({ color, size = 20 }: Props) => svg(color, size, <><Circle cx="6" cy="6" r="4.5" /><Path d="M6 3.5V6l1.5 1.5" /></>);
+export const BanIcon = ({ color, size = 20 }: Props) => svg(color, size, <><Circle cx="6" cy="6" r="4.5" /><Path d="m2.8 9.2 6.4-6.4" /></>);
+export const LockIcon = ({ color, size = 20 }: Props) => svg(color, size, <><Path d="M2.5 5.5h7v5h-7z" /><Path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" /></>);
 /** Report. A pennant, so it never reads as the faction banner. */
 export const FlagIcon = ({ color, size = 20 }: Props) => svg(color, size, <Path d="M2.5 11V1.5M2.5 2c2-1 3.5 1 6 0v4.5c-2.5 1-4-1-6 0" />);

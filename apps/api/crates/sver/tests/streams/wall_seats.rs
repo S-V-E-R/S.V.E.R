@@ -67,6 +67,16 @@ async fn form(
     let body = response.into_body().collect().await.unwrap().to_bytes();
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
+/// The version of tile `n` that staff would see now.
+async fn version(e: &Env, n: i64) -> Value {
+    let at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT updated_at FROM wall_tiles WHERE n=$1")
+            .bind(n)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+    json!(at)
+}
 async fn webhook(e: &Env, id: &str, session: &str, cents: i64, intent: &str) -> StatusCode {
     let body = json!({"id": id, "type": "checkout.session.completed", "data": {"object": {
         "id": session, "payment_status": "paid", "amount_total": cents, "payment_intent": intent}}})
@@ -459,7 +469,7 @@ pub async fn exercise(e: &Env) {
             "POST",
             &format!("/api/admin/wall/{n1}/review"),
             Some(&staff),
-            json!({"action": "approve"})
+            json!({"action": "approve", "version": version(e, n1).await})
         )
         .await
         .0,
@@ -489,7 +499,7 @@ pub async fn exercise(e: &Env) {
             "POST",
             &format!("/api/admin/wall/{n4}/review"),
             Some(&staff),
-            json!({"action": "reject"})
+            json!({"action": "reject", "version": version(e, n4).await})
         )
         .await
         .0,
@@ -502,7 +512,7 @@ pub async fn exercise(e: &Env) {
             "POST",
             &format!("/api/admin/wall/{n4}/review"),
             Some(&staff),
-            json!({"action": "reject", "note": "The picture shows a betting site."})
+            json!({"action": "reject", "note": "The picture shows a betting site.", "version": version(e, n4).await})
         )
         .await
         .0,
@@ -582,6 +592,7 @@ pub async fn exercise(e: &Env) {
     );
 
     // A change to a live tile is reviewed; the approved version stays up meanwhile.
+    let before = version(e, n1).await;
     let (code, out) = form(
         e,
         "PUT",
@@ -603,7 +614,36 @@ pub async fn exercise(e: &Env) {
             "POST",
             &format!("/api/admin/wall/{n1}/review"),
             Some(&staff),
-            json!({"action": "approve", "note": "Fine"})
+            json!({"action": "approve", "note": "Fine", "version": before})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT,
+        "staff looked at an earlier version"
+    );
+    let (_, page) = call(e, "GET", &format!("/api/wall/{n1}"), None, Value::Null).await;
+    assert_eq!(page["tile"]["name"], "Ember Forge");
+    let (_, queue) = call(
+        e,
+        "GET",
+        "/api/admin/wall/review",
+        Some(&staff),
+        Value::Null,
+    )
+    .await;
+    let shown = queue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["n"] == n1)
+        .unwrap();
+    assert_eq!(
+        call(
+            e,
+            "POST",
+            &format!("/api/admin/wall/{n1}/review"),
+            Some(&staff),
+            json!({"action": "approve", "note": "Fine", "version": shown["updated_at"]})
         )
         .await
         .0,
@@ -649,7 +689,7 @@ pub async fn exercise(e: &Env) {
             "POST",
             &format!("/api/admin/wall/{n3}/review"),
             Some(&staff),
-            json!({"action": "approve"})
+            json!({"action": "approve", "version": version(e, n3).await})
         )
         .await
         .0,

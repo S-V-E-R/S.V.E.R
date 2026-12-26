@@ -67,7 +67,7 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
         .bind(video).fetch_optional(&app.db).await?;
     let Some(Recording {
         broadcast_id: broadcast,
-        owner_id: Some(_),
+        owner_id: Some(owner),
         auto_clips,
         category,
         detect_area: area,
@@ -79,19 +79,27 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
     // not clips are suggested.
     match category.as_deref() {
         Some(MW4) => {
-            if let Some(title) = win_screen(bytes, area).await {
-                crate::magnet::game_moment(app, &broadcast, title).await?;
+            if let Some(title) = win_screen(bytes, area.clone()).await {
+                game(app, &broadcast, title, bytes, area.as_deref()).await?;
                 if auto_clips {
                     moment(app, &broadcast, "win", title).await?;
                 }
             }
         }
         Some(name) => {
-            if let Some(counter) = super::hud::for_category(name)
-                && let Some(left) = endgame(counter, video, bytes, area.as_deref()).await
-            {
-                let title = format!("Endgame: {left} {} left", counter.unit);
-                crate::magnet::game_moment(app, &broadcast, &title).await?;
+            if let Some(counter) = super::hud::for_category(name) {
+                let (left, checked) = endgame(counter, video, bytes, area.as_deref()).await;
+                if let Some(left) = left {
+                    let title = format!("Endgame: {left} {} left", counter.unit);
+                    game(app, &broadcast, &title, bytes, area.as_deref()).await?;
+                }
+                if let Some((seconds, read)) = checked
+                    && counter_checked(app, counter, &owner, seconds, read)
+                        .await
+                        .is_err()
+                {
+                    eprintln!("magnet_event=counter_check outcome=skipped");
+                }
             }
             // ponytail: one decode per banner position (two for League); merge the crops if
             // League streams get numerous.
@@ -100,14 +108,14 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
                 let crop =
                     crate::probe::region(bytes.to_vec(), at, banner.width, banner.height).await;
                 if let Some(title) = crop.as_deref().and_then(|c| banner.read(c)) {
-                    crate::magnet::game_moment(app, &broadcast, title).await?;
+                    game(app, &broadcast, title, bytes, area.as_deref()).await?;
                 }
             }
             if let Some(roster) = super::hud::roster_for_category(name)
                 && let Some(enemies) = clutch(roster, video, bytes, area.as_deref()).await
             {
                 let title = format!("Clutch: 1 vs {enemies}");
-                crate::magnet::game_moment(app, &broadcast, &title).await?;
+                game(app, &broadcast, &title, bytes, area.as_deref()).await?;
             }
         }
         None => {}
@@ -132,6 +140,23 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
     };
     if spike {
         moment(app, &broadcast, "loud", "Loud moment").await?;
+    }
+    Ok(())
+}
+
+/// Records what a detector read as a MAGNet moment, unless the picture isn't moving: a screenshot
+/// of a win or a final circle isn't one. Public so tests can check the guard is in the way.
+pub async fn game(
+    app: &App,
+    broadcast: &str,
+    title: &str,
+    bytes: &[u8],
+    area: Option<&[f32]>,
+) -> Res<()> {
+    let area = within(area, [0.0, 0.0, 1.0, 1.0]);
+    let share = crate::probe::moving(bytes.to_vec(), area).await;
+    if share.is_some_and(|s| s >= app.config.magnet.moving_share) {
+        crate::magnet::game_moment(app, broadcast, title).await?;
     }
     Ok(())
 }
@@ -217,14 +242,15 @@ async fn clutch(
     };
     enemies.filter(|_| before.is_some_and(|at| at.elapsed() < Duration::from_secs(10)))
 }
-/// The count when this segment shows a battle royale endgame (`hud::Endgame`). The counter is
-/// cut from the frame at full resolution, inside the channel's learned game area if any.
+/// The count when this segment shows a battle royale endgame (`hud::Endgame`), and about once a
+/// minute what `counter_checked` needs. The counter is cut from the frame at full resolution, inside
+/// the channel's learned game area if any.
 async fn endgame(
     counter: &super::hud::Counter,
     video: &str,
     bytes: &[u8],
     area: Option<&[f32]>,
-) -> Option<u32> {
+) -> (Option<u32>, Option<(f64, bool)>) {
     use super::hud::{Endgame, HEIGHT, WIDTH};
     let at = within(area, counter.area);
     // ponytail: a second decode of each 2-second segment per battle royale stream; past a few
@@ -237,10 +263,48 @@ async fn endgame(
     // ponytail: in this process, like loudness baselines; after a restart one read relearns it.
     reads.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(600));
     let (at, state) = reads
-        .entry(video.to_string())
+        .entry(format!("{video} {}", counter.game))
         .or_insert_with(|| (Instant::now(), Endgame::default()));
     *at = Instant::now();
-    state.read(count, counter.endgame)
+    let left = state.read(count, counter.endgame);
+    // A segment that couldn't be decoded says nothing about the counter.
+    (left, crop.and_then(|_| state.checked(Instant::now())))
+}
+
+/// How long a channel streams a game without its counter being read before it counts as evidence.
+const COUNTER_LOST: f64 = 3.0 * 3600.0;
+/// Keeps how long each channel has streamed a game since its counter was last read on anyone's
+/// stream, and tells staff when it looks lost to a game update: 3 hours on a channel where it was
+/// read before, or on two channels where it never was (one may just cover it, or play a mode without
+/// it). At most once a week for each game, for as long as it goes unread. Public so tests can call it.
+pub async fn counter_checked(
+    app: &App,
+    counter: &super::hud::Counter,
+    owner: &str,
+    seconds: f64,
+    read: bool,
+) -> Res<()> {
+    let mut tx = app.db.begin().await?;
+    // One stream at a time per game, so two can't both send the alert.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('game-counter:'||$1,0))")
+        .bind(counter.game)
+        .execute(&mut *tx)
+        .await?;
+    if read {
+        sqlx::query("UPDATE game_counters SET seconds=0 WHERE game=$1 AND seconds>0")
+            .bind(counter.game)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("INSERT INTO game_counters(game,owner_id,seconds,read_at) VALUES($1,$2,CASE WHEN $4 THEN 0 ELSE $3 END,CASE WHEN $4 THEN now() END) ON CONFLICT(game,owner_id) DO UPDATE SET seconds=game_counters.seconds+EXCLUDED.seconds,read_at=coalesce(EXCLUDED.read_at,game_counters.read_at)")
+        .bind(counter.game).bind(owner).bind(seconds).bind(read).execute(&mut *tx).await?;
+    let lost = sqlx::query("UPDATE game_counters SET alerted_at=now() WHERE game=$1 AND NOT EXISTS(SELECT 1 FROM game_counters WHERE game=$1 AND alerted_at>now()-interval '7 days') AND (SELECT coalesce(bool_or(owner_id=$3) AND (count(*)>=2 OR bool_or(read_at IS NOT NULL)),false) FROM game_counters WHERE game=$1 AND seconds>=$2)")
+        .bind(counter.game).bind(COUNTER_LOST).bind(owner).execute(&mut *tx).await?.rows_affected() > 0;
+    if lost {
+        crate::staff_push::counter_lost(app, &mut tx, counter, owner).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Share of clearly red pixels in the top 40% of the game area. MW4 draws DEFEAT and ROUND LOSS

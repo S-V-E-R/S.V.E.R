@@ -149,8 +149,17 @@ async fn pinned(app: &App, url: &str) -> Option<(reqwest::Client, url::Url)> {
         .ok()?;
     Some((client, parsed))
 }
-/// Most an account's DID document or PDS may answer: both come from the account, not S.V.E.R.
+/// Most a server may answer: the DID document and the PDS come from the account, not S.V.E.R.
 const MAX_ANSWER: usize = 64 * 1024;
+/// The JSON a server sent. Cut off partway is worth another try; too big or not JSON is
+/// refused.
+async fn answer(response: reqwest::Response) -> Result<Value, Why> {
+    match capped_body(response, MAX_ANSWER).await {
+        Some((_, false)) => Err(Why::Down("Bluesky's answer was cut off.".into())),
+        Some((body, true)) => serde_json::from_slice(&body).map_err(|_| Why::Refused),
+        None => Err(Why::Refused),
+    }
+}
 /// The account a handle names, from Bluesky's AppView.
 async fn resolve(app: &App, handle: &str) -> Result<String, Why> {
     let response = app
@@ -166,8 +175,7 @@ async fn resolve(app: &App, handle: &str) -> Result<String, Why> {
     if response.status().is_server_error() || response.status().as_u16() == 429 {
         return Err(Why::Down("Bluesky didn't answer.".into()));
     }
-    let body: Value = response.json().await.unwrap_or(Value::Null);
-    body["did"]
+    answer(response).await?["did"]
         .as_str()
         .filter(|d| did(d))
         .map(String::from)
@@ -193,10 +201,7 @@ async fn pds(app: &App, account: &str) -> Result<String, Why> {
     if response.status().is_server_error() || response.status().as_u16() == 429 {
         return Err(down());
     }
-    let doc: Value = capped_body(response, MAX_ANSWER)
-        .await
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or(Why::Refused)?;
+    let doc = answer(response).await?;
     if doc["id"] != account {
         return Err(Why::Refused);
     }
@@ -234,12 +239,13 @@ async fn xrpc(
         .await
         .map_err(|_| Why::Down("Bluesky didn't answer.".into()))?;
     let status = response.status().as_u16();
-    let body: Value = capped_body(response, MAX_ANSWER)
-        .await
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
     match status {
-        200..=299 => Ok(body),
+        // A sign-in cut off partway is worth another try. A post isn't: the account already has it,
+        // and a second try would post it twice.
+        200..=299 => match answer(response).await {
+            Err(why @ Why::Down(_)) if token.is_none() => Err(why),
+            body => Ok(body.unwrap_or(Value::Null)),
+        },
         401 => Err(Why::Refused),
         400 | 403 => Err(Why::Bad(format!("Bluesky refused the request ({status})."))),
         _ => Err(Why::Down(format!("Bluesky answered {status}."))),

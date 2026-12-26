@@ -288,6 +288,29 @@ pub async fn exercise(e: &Env) {
     assert!(step.contains("Choose your faction"), "{step}");
     let again = ask("ob2", "950", MEMBER, 3, button("onb:rules"), false).await;
     assert!(again.contains("already done"), "{again}");
+    // Someone whose data was deleted partway: the old button starts the steps over, once.
+    let lost = ask("ob2b", "949", MEMBER, 3, button("onb:faction:glint"), false).await;
+    assert!(lost.contains("onb:rules"), "{lost}");
+    let lost = ask("ob2c", "949", MEMBER, 3, button("onb:faction:glint"), false).await;
+    assert!(lost.contains("already done"), "{lost}");
+    // Restricted partway: the steps wait for staff, then go on from the same button.
+    let on_rules =
+        "SELECT count(*) FROM discord_members WHERE discord_user='949' AND onboarding='rules'";
+    e.sql("UPDATE discord_members SET restricted_at=now() WHERE discord_user='949'")
+        .await;
+    let held = ask("ob2d", "949", MEMBER, 3, button("onb:rules"), false).await;
+    assert!(
+        held.contains("still reviewing your access") && !held.contains("components"),
+        "{held}"
+    );
+    assert_eq!(count(on_rules).await, 1);
+    e.sql("UPDATE discord_members SET restricted_at=NULL WHERE discord_user='949'")
+        .await;
+    let step = ask("ob2e", "949", MEMBER, 3, button("onb:rules"), false).await;
+    assert!(
+        step.contains("Choose your faction") && step.contains(r#""content":"""#),
+        "{step}"
+    );
     let step = ask("ob3", "950", MEMBER, 3, button("onb:faction:glint"), false).await;
     assert!(step.contains("Where do you stream"), "{step}");
     assert_eq!(
@@ -342,6 +365,26 @@ pub async fn exercise(e: &Env) {
     let c = taken();
     find(&c, &["PUT /guilds/900/members/950/roles/252"]);
     none(&c, "POST /channels/dm-950/messages");
+    // Leaving while restricted and coming back: restricted again, no Community Member until staff
+    // approve.
+    let back = json!({"guild_id": "900", "user": {"id": "950", "username": "newbie"}});
+    e.sql("UPDATE discord_members SET restricted_at=now() WHERE discord_user='950'")
+        .await;
+    dispatch(&e.app, "GUILD_MEMBER_REMOVE", back.clone()).await;
+    taken();
+    dispatch(&e.app, "GUILD_MEMBER_ADD", back.clone()).await;
+    let c = taken();
+    find(&c, &["PUT /guilds/900/members/950/roles/51"]);
+    none(&c, "PUT /guilds/900/members/950/roles/252");
+    find(&c, &["Restricted member back", "mod:new:approve:950"]);
+    let approve = json!({"id": "ap0", "token": "ap0", "type": 3, "guild_id": "900", "channel_id": "159",
+        "member": {"user": {"id": "42"}, "permissions": MODERATOR, "roles": ["55"]}, "data": button("mod:new:approve:950")});
+    interaction(&e.app, approve).await;
+    let c = taken();
+    find(&c, &["DELETE /guilds/900/members/950/roles/51"]);
+    find(&c, &["PUT /guilds/900/members/950/roles/252"]);
+    dispatch(&e.app, "GUILD_MEMBER_ADD", back).await;
+    none(&taken(), "/members/950/roles/51");
     // DMs closed: a note in the welcome channel instead.
     dispatch(
         &e.app,

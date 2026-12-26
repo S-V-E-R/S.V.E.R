@@ -10,18 +10,21 @@ import { StreamCard } from "../../src/cards";
 import { Chat } from "../../src/chat";
 import { BOARD_EVENT, Board, Crowd } from "../../src/crowd";
 import { uptime, watching } from "../../src/format";
-import { CheckIcon, ChevronDownIcon, CloseIcon, MoreIcon } from "../../src/icons";
+import { CheckIcon, ChevronDownIcon, CloseIcon, MoreIcon, ShareIcon } from "../../src/icons";
 import { useLoad } from "../../src/load";
 import { HlsPlayer } from "../../src/player";
 import { PlaysControls } from "../../src/plays";
 import { SafetySheet, type SafetyTarget } from "../../src/safety";
+import { ShareSheet } from "../../src/share";
 import { SubscribeButton } from "../../src/subscribe";
 import { bg, black, font, inkMuted, line, palette, space, themeFor } from "../../src/theme";
 import { isChannelHeader, isChannelRedirect, streamCards, type ChannelHeader, type Live, type Squad, type StreamCard as Card } from "../../src/types";
-import { Avatar, Button, IconButton, Notice, SectionHead, Skeleton, type } from "../../src/ui";
+import { Avatar, Button, IconButton, Notice, SectionHead, Skeleton, Tag, type } from "../../src/ui";
 import { playbackKey } from "../../src/urls";
 
-type Pane = "play" | "chat";
+type Pane = "play" | "board" | "chat";
+// CrowdSync events that belong to the Play pane; the board has its own.
+const PLAY_EVENTS = new Set(["poll", "counters", "rally", "surge"]);
 
 // Sideways, the chat panel opens by default only if the viewer had it open last time this session.
 let panelWasOpen = false;
@@ -42,13 +45,20 @@ export default function WatchScreen() {
   // The 480p choice, for this visit.
   const [low, setLow] = useState(false);
   const [reporting, setReporting] = useState<SafetyTarget | null>(null);
+  const [sharing, setSharing] = useState(false);
   const [header, setHeader] = useState<ChannelHeader | null>(null);
   const [following, setFollowing] = useState(false);
   const [followBusy, setFollowBusy] = useState(false);
   const [suggested, setSuggested] = useState<{ items: Card[]; minute: number } | null>(null);
   const [crowd, setCrowd] = useState(false);
   const [picked, setPicked] = useState<Pane | null>(null);
-  const [dots, setDots] = useState({ play: false, chat: false });
+  const [dots, setDots] = useState({ play: false, board: false, chat: false });
+  // What the board panel last said; until it has loaded, the channel header answers.
+  const [board, setBoard] = useState<boolean | null>(null);
+  // The channel had no board at some point: from then on only a tap opens one, so a board that arrives
+  // or comes back never pulls anyone out of chat (as on the website, WatchLayout.tsx).
+  const [lost, setLost] = useState(false);
+  const onHas = useCallback((has: boolean) => { setBoard(has); if (!has) setLost(true); }, []);
   const [panel, setPanel] = useState(panelWasOpen);
   const [keyboard, setKeyboard] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -74,7 +84,7 @@ export default function WatchScreen() {
 
   // The channel header is heavy: once per open (and again after signing in), never on the 15 s poll.
   // A failed fetch tries again in 15 s, since it decides the Play pane (Plays, board) and Follow.
-  // The CrowdSync check decides whether a channel without Plays or a board still has a Play pane.
+  // The CrowdSync check decides whether a channel without Plays still has a Play pane.
   useEffect(() => {
     if (!username) return;
     let gone = false;
@@ -112,16 +122,21 @@ export default function WatchScreen() {
   }, []);
 
   const channel = header?.channel;
-  const hasPlay = !!(channel?.plays || channel?.board || crowd);
-  // Play opens first when the channel has Plays or a board; once the viewer picks, it never flips on its own.
-  const tab: Pane = hasPlay ? picked ?? (channel?.plays || channel?.board ? "play" : "chat") : "chat";
-  const choose = (pane: Pane) => { setPicked(pane); setDots(d => ({ ...d, [pane]: false })); };
+  const hasPlay = !!(channel?.plays || crowd);
+  const hasBoard = board ?? !!channel?.board;
+  // Plays opens first, then the board the channel had when Watch opened; once the viewer picks, it never flips on its own.
+  const opens: Pane = channel?.plays ? "play" : channel?.board && hasBoard && !lost ? "board" : "chat";
+  const tab: Pane = (picked === "play" && !hasPlay) || (picked === "board" && (!hasBoard || lost)) ? opens : picked ?? opens;
+  const choose = (pane: Pane) => { if (pane === "board") setLost(false); setPicked(pane); setDots(d => ({ ...d, [pane]: false })); };
   const onUnread = useCallback(() => setDots(d => (d.chat ? d : { ...d, chat: true })), []);
   useEffect(() => {
-    const sub = DeviceEventEmitter.addListener(BOARD_EVENT, (detail: { channel: string }) => {
+    const sub = DeviceEventEmitter.addListener(BOARD_EVENT, (detail: { channel: string; event: { type: string } }) => {
       if (detail.channel !== username.toLowerCase()) return;
-      setCrowd(true);
-      if (tab !== "play") setDots(d => (d.play ? d : { ...d, play: true }));
+      // "board": a new version is live. Presses are constant and mark nothing.
+      const pane = PLAY_EVENTS.has(detail.event.type) ? "play" : detail.event.type === "board" ? "board" : null;
+      if (!pane) return;
+      if (pane === "play") setCrowd(true);
+      if (tab !== pane) setDots(d => (d[pane] ? d : { ...d, [pane]: true }));
     });
     return () => sub.remove();
   }, [username, tab]);
@@ -204,7 +219,7 @@ export default function WatchScreen() {
     );
   } else {
     stage = (
-      <HlsPlayer key={`${playbackKey(hls)}:${attempt}`} url={hls} username={username} broadcastId={live.broadcast_id} isOwner={live.is_owner}
+      <HlsPlayer key={`${playbackKey(hls)}:${attempt}`} url={hls} username={username} broadcastId={live.broadcast_id} isOwner={live.is_owner} onRefresh={load}
         reconnecting={live.state === "RECONNECTING"} landscape={landscape} onRotate={rotate} chat={landscape ? { open: panel, toggle: togglePanel } : undefined}
         quality={landscape && lowHls ? { low, toggle: () => setLow(!low) } : undefined} />
     );
@@ -213,13 +228,15 @@ export default function WatchScreen() {
   const title = live?.live ? live.title : name;
   const meta = live?.live ? [name, live.category, watching(live.viewers), uptime(live.started_at)].filter(Boolean).join(" · ")
     : channel ? `${channel.follower_count.toLocaleString()} ${channel.follower_count === 1 ? "follower" : "followers"}` : "";
+  const promotion = live?.live && live.paid_promotion ? "Paid promotion" : "";
   const bar = live ? (
     <View style={[styles.streamer, { borderBottomColor: line(streamer.accent) }]}>
       <Avatar user={channel ?? { display_name: name }} size={40} live={isLive} />
-      <Pressable style={styles.fill} disabled={tight} onPress={() => setExpanded(x => !x)} accessibilityRole="button" accessibilityLabel={[title, meta].filter(Boolean).join(". ")}
+      <Pressable style={styles.fill} disabled={tight} onPress={() => setExpanded(x => !x)} accessibilityRole="button" accessibilityLabel={[title, meta, promotion].filter(Boolean).join(". ")}
         accessibilityHint={expanded ? "Shows less of the title" : "Shows the whole title"}>
         <Text style={type.strong} numberOfLines={tight ? 1 : expanded ? undefined : 2}>{title}</Text>
         {meta && !tight ? <Text style={styles.meta} numberOfLines={1}>{meta}</Text> : null}
+        {promotion && !tight ? <View style={styles.promotion}><Tag label={promotion} tone="plain" /></View> : null}
       </Pressable>
       {header && !header.viewer.is_owner ? (
         <View style={styles.barButtons}>
@@ -249,6 +266,11 @@ export default function WatchScreen() {
           <View style={styles.close}>
             <IconButton tone="scrim" icon={c => <ChevronDownIcon color={c} />} label="Close stream" onPress={close} />
           </View>
+          {channel ? (
+            <View style={styles.share}>
+              <IconButton tone="scrim" icon={c => <ShareIcon color={c} />} label={`Share ${name}`} onPress={() => setSharing(true)} />
+            </View>
+          ) : null}
         </View>
       </View>
       <View style={landscape ? (sidePanel ? [styles.side, { width: Math.min(400, Math.max(280, width * 0.34)), paddingRight: insets.right, borderLeftColor: line(colors.accent) }] : styles.hidden) : styles.rest}>
@@ -259,19 +281,21 @@ export default function WatchScreen() {
           </View>
         ) : bar}
         {!landscape && error && live ? <Notice onRetry={() => { void load(); }}>{error}</Notice> : null}
-        {!landscape && panes && hasPlay ? (
-          <Tabs value={tab} onChange={choose} items={[{ key: "play", label: "Play", dot: dots.play && tab !== "play" }, { key: "chat", label: "Chat", dot: dots.chat && tab !== "chat" }]} />
+        {!landscape && panes && (hasPlay || hasBoard) ? (
+          <Tabs value={tab} onChange={choose} items={([["play", "Play", hasPlay], ["board", "Board", hasBoard], ["chat", "Chat", true]] as const).filter(([, , on]) => on).map(([key, label]) => ({ key, label, dot: dots[key] && tab !== key }))} />
         ) : null}
         {panes ? (
           <>
             <View style={[styles.fill, (landscape || tab !== "play") && styles.hidden]}>
               <ScrollView contentContainerStyle={[styles.play, { paddingBottom: insets.bottom + space.m }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-                {/* SVER Plays' game controls (Plays channels only), then CrowdSync: polls, rally, counters, Surge and the board. */}
+                {/* SVER Plays' game controls (Plays channels only), then CrowdSync's polls, rally, counters and Surge. */}
                 <PlaysControls username={username} />
                 <Crowd username={username} />
-                <Board username={username} />
                 <Text style={type.small}>Polls, predictions, Rally and Surge show up here when the streamer starts them.</Text>
               </ScrollView>
+            </View>
+            <View style={[styles.fill, (landscape || tab !== "board") && styles.hidden]}>
+              <Board username={username} onHas={onHas} />
             </View>
             <View style={[styles.fill, !landscape && tab !== "chat" && styles.hidden]}>
               <Chat key={sharedChat ?? username} username={username} squad={sharedChat} host={squadHost} onRoomGone={loadSquad} active={landscape ? sidePanel : tab === "chat"} onUnread={onUnread} readOnly={readOnly} />
@@ -295,6 +319,9 @@ export default function WatchScreen() {
           </ScrollView>
         ) : null}
       </View>
+      {channel ? (
+        <ShareSheet visible={sharing} heading={`Share ${name}`} path={`/${channel.username}`} title={`${name} (@${channel.username}) on S.V.E.R`} canonical onClose={() => setSharing(false)} />
+      ) : null}
       {/* Blocking the streamer leaves the stream; the server stops serving it to this account. */}
       <SafetySheet target={reporting} onClose={() => setReporting(null)} onBlocked={() => { setReporting(null); close(); }} />
     </View>
@@ -309,7 +336,7 @@ function Actions({ children }: { children: ReactNode }) {
   return <View style={styles.actions}>{children}</View>;
 }
 
-/** The Play / Chat switch. The dot marks a pane that changed while it was tucked away. */
+/** The Play / Board / Chat switch. The dot marks a pane that changed while it was tucked away. */
 function Tabs({ items, value, onChange }: { items: { key: Pane; label: string; dot: boolean }[]; value: Pane; onChange: (pane: Pane) => void }) {
   const { colors } = useAuth();
   return (
@@ -336,6 +363,7 @@ const styles = StyleSheet.create({
   hidden: { display: "none" },
   stage: { width: "100%", aspectRatio: 16 / 9, borderBottomWidth: 1 },
   close: { position: "absolute", top: space.xs, left: space.xs },
+  share: { position: "absolute", top: space.xs, right: space.xs },
   center: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.m, padding: space.l },
   centerText: { textAlign: "center" },
   actions: { flexDirection: "row", gap: space.m },
@@ -344,6 +372,7 @@ const styles = StyleSheet.create({
   sideHead: { flexDirection: "row", alignItems: "center", minHeight: 44, paddingLeft: space.m },
   barButtons: { flexDirection: "row", gap: space.s },
   streamer: { flexDirection: "row", alignItems: "center", gap: space.s, minHeight: 64, paddingVertical: space.s, paddingHorizontal: space.m, borderBottomWidth: 1 },
+  promotion: { flexDirection: "row", marginTop: 4 },
   meta: { fontFamily: font.labelSemi, fontSize: 12, letterSpacing: 1, textTransform: "uppercase", color: inkMuted, marginTop: 2 },
   tabs: { flexDirection: "row", borderBottomWidth: 1 },
   tab: { flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.s, borderBottomWidth: 2, borderBottomColor: "transparent" },

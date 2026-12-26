@@ -173,13 +173,6 @@ async fn ensure_highlight(db: &mut PgConnection, channel: &str, t: &Tuning) -> R
         .execute(db).await?;
     Ok(())
 }
-async fn channel(app: &App, name: &str) -> Res<String> {
-    let mut conn = app.db.acquire().await?;
-    Ok(profiles::eligible_by_name(&mut conn, name)
-        .await?
-        .ok_or_else(Fail::channel_missing)?
-        .id)
-}
 
 /// Spends points on `reward` inside `tx`: a channel ban freezes spending; the reward's cooldown
 /// and per-stream limit hold under concurrent redemptions (the reward row is locked). Returns
@@ -287,7 +280,7 @@ async fn list(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     ensure_highlight(
         &mut *app.db.acquire().await?,
         &channel,
@@ -317,7 +310,7 @@ async fn loyalty(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     let viewer = profiles::viewer(&app, &jar).await?;
     // Only the fixed chip SQL is interpolated; the channel is bound.
     let mut leaders: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -360,7 +353,7 @@ async fn redeem(
 ) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
     profiles::ensure_verified(&user, "Verify your email address to redeem rewards.")?;
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     if channel == user.id {
         return Err(Fail::bad("You can't redeem your own channel's rewards."));
     }
@@ -383,17 +376,23 @@ async fn redeem(
     .await?
     .ok_or_else(Fail::missing)?;
     let text = match &reward.prompt {
-        Some(_) => {
-            let text = input.input.as_deref().map(str::trim).unwrap_or_default();
-            if !(1..=200).contains(&text.chars().count()) {
-                return Err(Fail::field("input", "Enter 1–200 characters."));
-            }
-            text::filter(text, "input")?;
-            Some(text)
-        }
+        Some(_) => Some(text::viewer_line(
+            input.input.as_deref().unwrap_or_default(),
+            "input",
+            200,
+        )?),
         None => None,
     };
-    redeem_in(&mut tx, &reward, &channel, &user.id, &input.id, text, false).await?;
+    redeem_in(
+        &mut tx,
+        &reward,
+        &channel,
+        &user.id,
+        &input.id,
+        text.as_deref(),
+        false,
+    )
+    .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"balance": balance(&app, &channel, &user.id).await?}),
@@ -546,7 +545,7 @@ async fn queue(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
     moderation::actor(&app, &jar, &channel).await?;
     // Only chip_sql with a literal alias is interpolated; the channel is bound.
     let mut items: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -576,8 +575,8 @@ async fn resolve(
     Path((name, id)): Path<(String, String)>,
     Json(input): Json<Resolve>,
 ) -> Res<Json<Value>> {
-    let channel = channel(&app, &name).await?;
-    let (actor, _) = moderation::actor(&app, &jar, &channel).await?;
+    let channel = profiles::channel_id(&app, &name).await?;
+    let (actor, role) = moderation::actor(&app, &jar, &channel).await?;
     let refund = match input.action.as_str() {
         "done" => false,
         "refund" => true,
@@ -607,6 +606,26 @@ async fn resolve(
             .bind(i64::from(cost))
             .execute(&mut *tx)
             .await?;
+    }
+    // The team's own queue work isn't logged; what platform staff do in the channel is.
+    if role == moderation::Role::Staff {
+        let (action, reason) = if refund {
+            ("refund_redemption", "Refunded a channel-point reward.")
+        } else {
+            ("complete_redemption", "Marked a channel-point reward done.")
+        };
+        moderation::log(
+            &mut tx,
+            &channel,
+            &actor.id,
+            role,
+            action,
+            Some(&user),
+            None,
+            json!({"redemption": id, "cost": cost}),
+            reason,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(

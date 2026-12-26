@@ -60,6 +60,17 @@ pub async fn territories(
         .bind(season.id).fetch_all(db).await?;
     Ok(Some((season.id, held)))
 }
+/// "Myria", "Myria and Glint" or "Myria, Aetheron and Glint".
+pub fn names(factions: &[String]) -> String {
+    let names: Vec<&str> = factions
+        .iter()
+        .map(|f| crate::discord::factions::title(f))
+        .collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
 /// Projection for Profiles' SQL chips. `user` must be a fixed SQL expression, never user input.
 pub fn membership_sql(user: &str) -> String {
     format!("(SELECT fm.faction FROM faction_members fm WHERE fm.user_id={user})")
@@ -104,7 +115,8 @@ pub(super) async fn status(db: &mut PgConnection, user: &str, at: DateTime<Utc>)
     };
     Ok(
         json!({"faction":faction,"chosen_at":chosen,"free_switch_available":free,
-        "free_switch_until":chosen.map(|c|c+Duration::days(7)),"between_seasons":between,
+        "free_switch_until":chosen.filter(|_|free).map(|c|c+Duration::days(7)),"between_seasons":between,
+        "switch_closes_at":season.as_ref().filter(|_|between).map(|s|s.next_starts_at),
         "can_choose":faction.is_none() || free || between,
         "next_switch_at":if active {season.map(|s|s.ends_at)} else {None}}),
     )
@@ -161,25 +173,6 @@ async fn choose(
     let value = status(&mut tx, &user.id, at).await?;
     tx.commit().await?;
     Ok(Json(value))
-}
-/// Imports the preserved selection exactly once. The importer resolves legacy numeric IDs from
-/// the restored Faction table, never from a hard-coded guess or the live legacy database.
-pub async fn import_membership(
-    db: &mut PgConnection,
-    user: &str,
-    faction: &str,
-    chosen: DateTime<Utc>,
-) -> Res<bool> {
-    if !valid(faction) {
-        return Err(Fail::bad("Unknown legacy faction."));
-    }
-    let inserted=sqlx::query("INSERT INTO faction_members(user_id,faction,chosen_at,joined_at) VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING")
-        .bind(user).bind(faction).bind(chosen).execute(&mut *db).await?.rows_affected()>0;
-    if inserted {
-        sqlx::query("INSERT INTO faction_switches(user_id,to_faction,happened_at,reason) VALUES($1,$2,$3,'legacy_import')")
-            .bind(user).bind(faction).bind(chosen).execute(db).await?;
-    }
-    Ok(inserted)
 }
 pub async fn rewards(db: &mut PgConnection, user: &str) -> Res<Vec<Value>> {
     Ok(sqlx::query_scalar("SELECT jsonb_build_object('season',s.number,'faction',r.faction,'awarded_at',r.awarded_at,'valor_pending',r.valor_pending) FROM faction_rewards r JOIN faction_seasons s ON s.id=r.season_id WHERE r.user_id=$1 ORDER BY s.number DESC")

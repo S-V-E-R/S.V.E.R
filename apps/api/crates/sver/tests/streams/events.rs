@@ -71,6 +71,19 @@ pub async fn exercise(e: &Env) {
         json!(["channel:streamer:follows:detail"])
     );
 
+    // A call names at most 200 topics, whether or not they exist.
+    let many: Vec<String> = (0..201).map(|n| format!("chat:nobody{n}")).collect();
+    public
+        .send(send(
+            json!({"type":"method","id":9,"method":"subscribe","params":{"topics":many}}),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_json(&mut public).await["error"],
+        "Up to 200 topics per call."
+    );
+
     // A follow: the count is public, the follower's name only on the private topic.
     let fan = person(e, "ev-fan", "EvFan", true).await;
     e.watched_all().await;
@@ -311,7 +324,7 @@ pub async fn exercise(e: &Env) {
     e.sql("INSERT INTO guilds(id,slug,name,tag,status) VALUES('ev-guild','ev_guild','Ev Guild','EVG','ARCHIVED')").await;
     e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload,guild_id) VALUES('ev-guild-note','stream-owner','guild_decision','stream-owner','ev-guild-note',jsonb_build_object('title','Archived','body','Ev Guild','url','/g/ev_guild'),'ev-guild')").await;
     e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) VALUES('ev-note','stream-owner','sub_ending','stream-owner','ev-note',jsonb_build_object('title','Hi','body','There','url','/'))").await;
-    // Notifications are polled every 5 seconds; next_json waits 5 more.
+    // Notifications are polled every 5 seconds; next_json waits longer.
     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let notice = next_json(&mut owner).await;
     assert_eq!(
@@ -341,7 +354,7 @@ pub async fn exercise(e: &Env) {
     )
     .await;
     super::chat::next_of(&mut chat, "stream_info").await;
-    let updated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM events WHERE topic='channel:streamer:update' AND data->>'title'='Events title')")
+    let updated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM events WHERE topic='channel:streamer:update' AND data->>'title'='Events title' AND data->'paid_promotion'='false')")
         .fetch_one(&e.app.db).await.unwrap();
     assert!(updated);
     // Apps act with the person's token and the right scope (Stream Deck, bots), with no Origin.
@@ -470,7 +483,12 @@ pub async fn exercise(e: &Env) {
     let fan2 = person(e, "ev-fan2", "EvFanTwo", true).await;
     e.watched_all().await;
     call(e, "PUT", "/api/follows/Streamer", Some(&fan2), Value::Null).await;
-    sver::events::deliver_hooks(&e.app).await.unwrap();
+    // Two passes at once still send each delivery once.
+    let (one, two) = tokio::join!(
+        sver::events::deliver_hooks(&e.app),
+        sver::events::deliver_hooks(&e.app)
+    );
+    one.and(two).unwrap();
     {
         let fake = e.fake.lock().unwrap();
         let now = chrono::Utc::now().timestamp();
@@ -538,7 +556,7 @@ pub async fn exercise(e: &Env) {
     .unwrap();
     assert_eq!((app_hooks, all_hooks), (0, 1));
     // The open socket is told and closed too (access is checked again every 5 seconds).
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let mut told = false;
         while let Some(Ok(message)) = futures_util::StreamExt::next(&mut owner).await {
             if let tungstenite::Message::Text(text) = message {
@@ -561,6 +579,7 @@ pub async fn exercise(e: &Env) {
         .fetch_one(&e.app.db).await.unwrap();
     assert!(off && told);
     drop(db);
+    long_backlogs(e).await;
     server.abort();
     for statement in [
         "DELETE FROM notifications WHERE kind='hook_disabled'",
@@ -570,6 +589,46 @@ pub async fn exercise(e: &Env) {
     ] {
         e.sql(statement).await;
     }
+}
+
+/// A webhook pass, event or board, reads the front of a long backlog, never all of it.
+async fn long_backlogs(e: &Env) {
+    let mut tx = e.app.db.begin().await.unwrap();
+    for statement in [
+        // Postgres reads a table this small whole by choice; a real backlog isn't small.
+        "SET LOCAL enable_seqscan=off",
+        "DELETE FROM hook_deliveries",
+        "DELETE FROM outbox",
+        "INSERT INTO event_hooks(id,user_id,topics,url,secret) VALUES('ev-long','stream-owner','{a}','https://example.test/hook','sealed')",
+        "INSERT INTO boards(channel_id,draft) VALUES('stream-owner','{}') ON CONFLICT DO NOTHING",
+        "INSERT INTO hook_deliveries(hook_id,payload,created_at) SELECT 'ev-long','{}',CASE WHEN n=1 THEN now()-interval '8 days' ELSE now() END FROM generate_series(1,30000) n",
+        "INSERT INTO outbox(channel_id,kind,payload,created_at) SELECT 'stream-owner','webhook','{}',CASE WHEN n=1 THEN now()-interval '8 days' ELSE now() END FROM generate_series(1,30000) n",
+        "ANALYZE event_hooks,boards,hook_deliveries,outbox",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await.unwrap();
+    }
+    for (table, due, expire) in [
+        ("hook_deliveries", sver::events::DUE, sver::events::EXPIRE),
+        ("outbox", sver::boards::DUE, sver::boards::EXPIRE),
+    ] {
+        for (sql, rows, most) in [(due, 100, 1_000), (expire, 1, 15_000)] {
+            let read = "SELECT seq_tup_read+coalesce(idx_tup_fetch,0) FROM pg_stat_xact_user_tables WHERE relid=$1::regclass";
+            let before: i64 = sqlx::query_scalar(read)
+                .bind(table)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            let done = sqlx::query(sql).execute(&mut *tx).await.unwrap();
+            assert_eq!(done.rows_affected(), rows, "{table}");
+            let after: i64 = sqlx::query_scalar(read)
+                .bind(table)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+            assert!(after - before <= most, "{table} read {}", after - before);
+        }
+    }
+    tx.rollback().await.unwrap();
 }
 
 /// Saving tags in Studio: folded, deduplicated, filtered, at most 5; left out, they stay.

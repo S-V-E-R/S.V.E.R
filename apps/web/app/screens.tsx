@@ -10,6 +10,7 @@ import type { Sizes } from "../lib/types";
 import { send, useSignInElsewhere } from "../lib/client-api";
 // Types only: scripts/check-signup.cjs loads this file through its own module shim.
 import type { SupporterPlan, SupportersData } from "../lib/supporters";
+import { dollars } from "../lib/format";
 
 type Config = { providers: string[]; turnstile_site_key: string; development: boolean };
 type Me = { username: string; email: string; email_verified: boolean; mfa_enabled: boolean; has_password: boolean; providers: string[]; session_id: string; reauthenticated: boolean; recovery_codes_remaining: number; deletion_due: string | null; pending_email?: string | null };
@@ -17,6 +18,22 @@ type Session = { id: string; user_agent: string; last_seen_at: string; created_a
 type Reply = { error?: string; requires_mfa?: boolean; url?: string; secret?: string; uri?: string; recovery_codes?: string[]; email_changed?: boolean; pending_deletion?: boolean; deletion_due?: string };
 /** What deletion touches, shown before the button. `partial`: at least one check failed. */
 type Affected = { subs: { username: string; display_name: string; paid_through: string }[]; plan: SupporterPlan | null; founder: number | null; earningsCents: number; valor: number; adTenths: number; partial: boolean };
+/** What `?error=` on these pages can say: codes from `error_code` in apps/api oauth.rs. Anyone can write a link, so its text is never shown. */
+const providerErrors = new Map([
+  ["cancelled", "That sign-in was cancelled."],
+  ["expired", "That sign-in expired. Please start again."],
+  ["email_access", "Allow access to your email at the provider, or sign up with email."],
+  ["email_unverified", "Verify your email with the provider first, or sign up with email."],
+  ["account_exists", "You already have a S.V.E.R account with that email. Log in, then connect this provider in Account security."],
+  ["already_linked", "That login is already connected to a S.V.E.R account."],
+  ["not_linked", "Confirm with a provider that's already connected to this account."],
+  ["confirm_again", "Confirm it's you again, then connect the provider."],
+  ["no_channel", "That Google account has no YouTube channel. Choose the account your channel is on."],
+  ["verify_email", "Verify your email before you connect a chat account."],
+  ["needs_mfa", "Set up an authenticator before you connect a chat account."],
+  ["youtube_access", "Allow S.V.E.R to manage your YouTube account, so it can read and post in your live chat."],
+  ["chat_taken", "That account is linked to another S.V.E.R channel."],
+]);
 declare global { interface Window { turnstile?: { render(el: HTMLElement, options: Record<string, unknown>): string; remove(id: string): void } } }
 
 async function request<T = Reply>(path: string, data?: unknown, method?: string): Promise<T> {
@@ -65,7 +82,6 @@ function UsernameField({ initialUsername = "" }: { initialUsername?: string }) {
   return <label className="field" htmlFor="username"><span>Username</span><input ref={input} id="username" name="username" autoComplete="username" required minLength={3} maxLength={25} pattern="[A-Za-z0-9_]{3,25}" value={username} aria-describedby="username-hint username-status" aria-invalid={feedback?.available === false || undefined} onChange={event => { setUsername(event.target.value); setFeedback(event.target.value ? { message: "Checking availability…" } : undefined); event.target.setCustomValidity(""); }} /><small id="username-hint">3–25 letters, numbers or underscores. Availability is confirmed when your account is created.</small><small id="username-status" className={`username-status ${feedback?.available === true ? "available" : feedback?.available === false ? "unavailable" : ""}`} role="status" aria-live="polite" aria-atomic="true">{feedback?.available === true ? <>Available. Your channel: <strong>sver.tv/{username}</strong></> : feedback?.message}</small></label>;
 }
 const longDate = (at: string) => new Date(at).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
-const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 // Ad Valor is counted in tenths of a cent. The wallet shows it to the tenth, so this does too.
 const adDollars = (tenths: number) => `$${(tenths / 1000).toFixed(3)}`;
 // The names lib/supporters shows, tied to its tier type.
@@ -167,7 +183,7 @@ export default function AuthScreen({ screen }: { screen: string }) {
     // Otherwise the page the visitor was on (kept by SiteShell), so a login from a stream returns to it.
     try { returnTo.current = here(sessionStorage.getItem("return-to") ?? "") ?? "/"; } catch { /* storage blocked */ }
     const providerError = new URLSearchParams(window.location.search).get("error");
-    if (providerError) setError(providerError);
+    if (providerError) setError(providerErrors.get(providerError) ?? "That sign-in didn't finish. Please try again.");
     // The account page sends the erasure date here after scheduling. It is shown only when it falls inside the 14-day grace period (a day of slack for the clock).
     const deleted = new URLSearchParams(window.location.search).get("deleted");
     const dueIn = deleted ? new Date(deleted).getTime() - Date.now() : NaN;
@@ -267,20 +283,20 @@ export default function AuthScreen({ screen }: { screen: string }) {
         {me.mfa_enabled && <><p>{me.recovery_codes_remaining} recovery codes remaining.</p><div className="stack"><button className="quiet" disabled={busy} onClick={() => { if (window.confirm("Make new recovery codes? Your current codes stop working, and your other devices are signed out.")) void securityAction("mfa/recovery"); }}>Generate new recovery codes</button><button className="quiet danger-text" disabled={busy} onClick={() => securityAction("mfa/disable")}>Disable authenticator</button></div></>}
         {recovery && <RecoveryCodes key={recovery.join()} codes={recovery} username={me.username} onDone={() => setRecovery(undefined)} />}
       </section><section className="panel"><span className="eyebrow">03 / CONNECTIONS</span><h2>Your sign-in methods</h2><p>{me.has_password ? "Email and password is enabled." : "You use a provider to sign in. Password recovery can also add a password after you prove mailbox ownership."}</p><div className="connections">{Object.entries(providerNames).map(([p, name]) => <div className="connection" key={p}><ProviderIcon name={p} /><span>{name}<small>{me.providers.includes(p) ? "Connected" : config?.providers.includes(p) ? "Not connected" : "Not configured yet"}</small></span><button className="quiet small" disabled={busy || (!me.providers.includes(p) && !config?.providers.includes(p))} onClick={() => me.providers.includes(p) ? run(async () => { await confirmPrimary(); await request(`oauth/${p}`, { code: mfaCode }, "DELETE"); setMfaCode(""); await loadAccount(); setMessage(`${name} disconnected.`); }) : oauth(p, "link")}>{me.providers.includes(p) ? "Unlink" : "Connect"}</button></div>)}</div><Link href="/forgot">Reset or add a password</Link></section>
-      <section className="panel"><span className="eyebrow">04 / DEVICES</span><h2>Active sessions</h2><p>Only keep devices you recognize.</p><div className="sessions">{sessions.map(s => <div className="session" key={s.id}><div><strong>{s.id === me.session_id ? "This device" : "Another device"}</strong><small title={s.user_agent}>{s.user_agent}</small><small>Active {new Date(s.last_seen_at).toLocaleString()}</small></div><button className="quiet small" disabled={busy} onClick={() => run(async () => { await request(`sessions/${s.id}`, undefined, "DELETE"); if (s.id === me.session_id) window.location.assign("/login"); else await loadAccount(); })}>Revoke</button></div>)}</div><button className="quiet" disabled={busy} onClick={() => run(async () => { await request("sessions", undefined, "DELETE"); window.location.assign("/login"); })}>Sign out everywhere</button></section>
+      <section className="panel"><span className="eyebrow">04 / DEVICES</span><h2>Active sessions</h2><p>Only keep devices you recognize.</p><div className="sessions">{sessions.map(s => <div className="session" key={s.id}><div><strong>{s.id === me.session_id ? "This device" : "Another device"}</strong><small title={s.user_agent}>{s.user_agent}</small><small>Active {new Date(s.last_seen_at).toLocaleString()}</small></div><button className="quiet small" disabled={busy} onClick={() => run(async () => { await request(`sessions/${s.id}`, undefined, "DELETE"); if (s.id === me.session_id) window.location.assign("/login"); else await loadAccount(); })}>Revoke</button></div>)}</div><button className="quiet" disabled={busy} onClick={() => { if (window.confirm("Sign out everywhere? It also disconnects your apps and ends your webhooks, Studio integrations and overlay links, so you'll need to set those up again.")) void run(async () => { await request("sessions", undefined, "DELETE"); window.location.assign("/login"); }); }}>Sign out everywhere</button></section>
       <section className="panel"><span className="eyebrow">05 / EMAIL AND PASSWORD</span><h2>Change your email or password</h2><p>Confirm it&apos;s you above first. Each change sends a notice to {me.email}.</p>
         <form className="stack" onSubmit={e => { e.preventDefault(); const form = e.currentTarget; const email = String(new FormData(form).get("email")); void accountChange("email/change", { email }, "Check the new inbox for a confirmation link. Your email changes when you open it.").then(() => form.reset()); }}>
           <Field label="New email address" name="email" type="email" autoComplete="email" />
           {me.pending_email && <p className="small-text">Waiting for confirmation at {me.pending_email}. <button type="button" className="quiet small" disabled={busy} onClick={() => run(async () => { await request("email/change", undefined, "DELETE"); await loadAccount(); setMessage("Email change cancelled."); })}>Cancel</button></p>}
           <button className="quiet" disabled={busy}>Send confirmation link</button>
         </form>
-        <form className="stack" onSubmit={e => { e.preventDefault(); const form = e.currentTarget; const values = new FormData(form); if (values.get("password") !== values.get("confirm")) { setError("The passwords don't match."); return; } void accountChange("password/change", { password: String(values.get("password")) }, me.has_password ? "Password changed. Your other devices were signed out." : "Password added. Your other devices were signed out.").then(() => form.reset()); }}>
+        <form className="stack" onSubmit={e => { e.preventDefault(); const form = e.currentTarget; const values = new FormData(form); if (values.get("password") !== values.get("confirm")) { setError("The passwords don't match."); return; } void accountChange("password/change", { password: String(values.get("password")) }, `Password ${me.has_password ? "changed" : "added"}. Your other devices were signed out. Connected apps, webhooks, Studio integrations and overlay links still work: check them in Settings → Connected apps and Developer, and Studio → Board and Overlays.`).then(() => form.reset()); }}>
           <Field label={me.has_password ? "New password (10–128 characters)" : "Add a password (10–128 characters)"} name="password" type="password" autoComplete="new-password" />
           <Field label="Repeat it" name="confirm" type="password" autoComplete="new-password" />
           <button className="quiet" disabled={busy}>{me.has_password ? "Change password" : "Add password"}</button>
         </form>
       </section></div>
-      <section className="panel"><span className="eyebrow">YOUR DATA</span><h2>Download your data</h2><p>A JSON file of your account and everything stored under it: profile, follows, chat messages, subscriptions, Valor, progression and more. Passwords, security codes and anti-abuse signals are left out. Confirm it&apos;s you above first.</p><button className="quiet" disabled={busy} onClick={() => void download()}>Download my data</button></section>
+      <section className="panel"><span className="eyebrow">YOUR DATA</span><h2>Download your data</h2><p>A JSON file of your account and everything stored under it: profile, follows, chat messages, subscriptions, Valor, progression and more. If your Discord is linked, it includes what our Discord bot keeps about you. Passwords, security codes and anti-abuse signals are left out. Confirm it&apos;s you above first.</p><button className="quiet" disabled={busy} onClick={() => void download()}>Download my data</button></section>
       <section className="panel deletion"><div><span className="eyebrow">ACCOUNT CONTROL</span><h2>Delete your account</h2><p>Start a 14-day grace period. You can sign in and cancel during that time. Afterward, your account is erased.</p><div className="stack"><label className="checkbox"><input type="checkbox" checked={deleteConfirmed} onChange={e => { setDeleteConfirmed(e.target.checked); if (e.target.checked) void loadAffected(); }} /> I understand and want to schedule deletion.</label>
         {deleteConfirmed && (affected ? <div className="notice" id="deletion-effects"><h3 id="deletion-effects-title">Before you go</h3><ul aria-labelledby="deletion-effects-title">
           {affected.subs.map(s => <li key={s.username}>Your {s.display_name || s.username} subscription (paid through {longDate(s.paid_through)}) stops renewing. You can&apos;t use it while deletion is pending, and it ends when the account is erased.</li>)}
@@ -289,6 +305,7 @@ export default function AuthScreen({ screen }: { screen: string }) {
           {affected.earningsCents > 0 && <li>{dollars(affected.earningsCents)} in earnings will be paid to your bank before the account is erased. Erasure waits until it&apos;s paid.</li>}
           {affected.valor > 0 && <li>Your {affected.valor} Valor will be lost. Valor can&apos;t be refunded or moved.</li>}
           {affected.adTenths > 0 && <li>Your {adDollars(affected.adTenths)} in Ad Valor will be lost. It can&apos;t be cashed out yet.</li>}
+          {me.providers.includes("discord") && <li>What our Discord bot keeps about you, such as XP, rank, birthday and tickets, will be deleted. Moderation records and the private staff log stay.</li>}
           <li>Your username stays reserved for 30 days after the account is erased, then anyone can take it.</li>
           {affected.partial && <li>We couldn&apos;t check everything tied to your account. You can still continue.</li>}
         </ul></div> : <p className="small-text" role="status">Checking what this affects…</p>)}

@@ -36,7 +36,7 @@ fn price(tier: i16) -> i64 {
 /// What an auto-renewing card subscription agrees to, shown beside every place it's started.
 fn renewal_terms(cents: i64) -> String {
     format!(
-        "Renews automatically every month at ${}.{:02} until you cancel. Cancel anytime from the channel's Subscribe panel; benefits last to the end of the paid month.",
+        "Renews automatically every month at ${}.{:02} until you cancel. Cancel anytime from your wallet; benefits last to the end of the paid month.",
         cents / 100,
         cents % 100
     )
@@ -51,19 +51,19 @@ async fn acknowledge(
     tier: i16,
     paid_through: i64,
 ) -> Res<()> {
-    let names: Option<(String, String)> =
-        sqlx::query_as("SELECT username,display_name FROM channel_users WHERE id=$1")
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT display_name FROM channel_users WHERE id=$1")
             .bind(channel)
             .fetch_optional(&mut *tx)
             .await?;
-    let Some((username, display_name)) = names else {
+    let Some(display_name) = name else {
         return Ok(());
     };
     let next = chrono::DateTime::from_timestamp(paid_through, 0)
         .map_or_else(String::new, |at| at.format("%B %-d, %Y").to_string());
     let subject = format!("Your subscription to {display_name} on S.V.E.R");
     let body = format!(
-        "You subscribed to {display_name} at Tier {tier}.\n\n{}\nYour next charge is on {next}.\n\nTo cancel, open {}/{username}, choose Subscribed, then Cancel renewal.",
+        "You subscribed to {display_name} at Tier {tier}.\n\n{}\nYour next charge is on {next}.\n\nTo cancel, open {}/wallet and choose Cancel renewal.",
         renewal_terms(price(tier)),
         app.config.origin
     );
@@ -156,7 +156,8 @@ async fn grant(
 }
 
 /// Card revenue shares (tenths of a cent): each streamer at their own tier split, the money split
-/// equally among a merged co-stream's members.
+/// equally among a merged co-stream's members. A restricted streamer's share is 0: it stays with
+/// S.V.E.R.
 async fn card_shares(
     db: &mut PgConnection,
     members: &[String],
@@ -164,7 +165,11 @@ async fn card_shares(
 ) -> Res<Vec<(String, i64)>> {
     let mut shares = Vec::new();
     for (member, part) in split_equally(members, cents * 10) {
-        let split = tiers::split(db, &member).await?;
+        let split = if support::restricted(db, &member).await? {
+            0
+        } else {
+            tiers::split(db, &member).await?
+        };
         shares.push((member, part * split / 100));
     }
     Ok(shares)
@@ -361,6 +366,7 @@ async fn subscribe(
         }
         "card" => {
             let cents = price(tier);
+            support::ensure_can_renew(&mut tx, &user.id).await?;
             // One renewing subscription per channel. A lapsed one Stripe is still retrying ends
             // now, so its late charge can't land beside the new subscription's.
             if let Some((lapsed, _)) = &card {
@@ -480,7 +486,7 @@ async fn subscribe(
     }
 }
 
-/// The viewer's auto-renewing Stripe subscription in a channel.
+/// The viewer's auto-renewing Stripe subscription in a channel, inside its paid month.
 async fn renewing(db: impl sqlx::PgExecutor<'_>, channel: &str, user: &str) -> Res<(String, i16)> {
     sqlx::query_as("SELECT stripe_subscription,tier FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND stripe_subscription IS NOT NULL AND paid_through>now()")
         .bind(channel).bind(user).fetch_optional(db).await?
@@ -526,6 +532,12 @@ async fn upgrade(
             "Choose a higher tier. To move down, cancel and subscribe again when this month ends.",
         ));
     }
+    // The row's last change, in Stripe's idempotency key: a try after a decline gets a new one.
+    let version: String = sqlx::query_scalar("SELECT (extract(epoch FROM updated_at)*1000000)::bigint::text FROM channel_subs WHERE channel_id=$1 AND user_id=$2")
+        .bind(&channel)
+        .bind(&user.id)
+        .fetch_one(&mut *tx)
+        .await?;
     // The new tier is set first, so a renewal still due this month counts at its new price toward
     // the under-18 cap. A refusal, or a charge Stripe declines, rolls all of this back.
     sqlx::query(
@@ -546,12 +558,25 @@ async fn upgrade(
         &format!("subscriptions/{subscription}"),
     )
     .await?;
+    // A trial's proration charges nothing, so a kept gift month could move up for free.
+    if sub["status"] == "trialing" {
+        return Err(Fail::conflict(
+            "Your current month is already paid for. You can upgrade after your first card charge.",
+        ));
+    }
+    // Inside a gifted or Valor month, with the renewal still being retried: the upgrade's paid
+    // invoice would hide the unpaid one from `stripe::stop_charges`.
+    if sub["status"] == "past_due" {
+        return Err(Fail::conflict(
+            "Your last renewal payment hasn't gone through. Cancel this subscription, then subscribe again at the tier you want.",
+        ));
+    }
     let item = &sub["items"]["data"][0];
     let (Some(item_id), Some(product)) = (item["id"].as_str(), item["price"]["product"].as_str())
     else {
         return Err(Fail::unavailable("Stripe sent an unexpected response."));
     };
-    stripe::post(
+    let changed = stripe::post(
         &app.http,
         &app.config.stripe,
         &format!("subscriptions/{subscription}"),
@@ -566,15 +591,25 @@ async fn upgrade(
             ("payment_behavior", "error_if_incomplete".into()),
             ("metadata[sver_tier]", tier.to_string()),
         ],
-        Some(&format!("sver-upgrade-{subscription}-{tier}")),
+        Some(&format!("sver-upgrade-{subscription}-{tier}-{version}")),
     )
-    .await?;
+    .await;
+    if let Err(failed) = changed {
+        // Stripe keeps a declined call's answer under its key, so the next try needs a new one.
+        drop(tx);
+        sqlx::query("UPDATE channel_subs SET updated_at=clock_timestamp() WHERE channel_id=$1 AND user_id=$2")
+            .bind(&channel)
+            .bind(&user.id)
+            .execute(&app.db)
+            .await?;
+        return Err(failed);
+    }
     tx.commit().await?;
     Ok(Json(json!({"tier": tier})))
 }
 
 /// POST /api/channels/{username}/subscription/cancel: stops auto-renewal; benefits run to the end
-/// of the paid month.
+/// of the paid month. One past its paid month, whose card Stripe is still retrying, ends now.
 async fn cancel(
     State(app): State<App>,
     jar: CookieJar,
@@ -589,19 +624,27 @@ async fn cancel(
             .fetch_optional(&app.db)
             .await?
             .ok_or_else(Fail::channel_missing)?;
-    let (subscription, _) = renewing(&app.db, &channel, &user.id).await?;
-    stripe::post(
-        &app.http,
-        &app.config.stripe,
-        &format!("subscriptions/{subscription}"),
-        &[("cancel_at_period_end", "true".into())],
-        None,
-    )
-    .await?;
+    let (subscription, paid_through): (String, chrono::DateTime<chrono::Utc>) = sqlx::query_as("SELECT stripe_subscription,paid_through FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND stripe_subscription IS NOT NULL")
+        .bind(&channel).bind(&user.id).fetch_optional(&app.db).await?
+        .ok_or_else(|| Fail::conflict("You don't have an auto-renewing subscription here."))?;
+    let ended =
+        stripe::stop_charges(&app.http, &app.config.stripe, &subscription, paid_through).await?;
     // The viewer's own cancel is final: `resume_restored` must never turn it back on.
-    sqlx::query("UPDATE channel_subs SET cancel_at_period_end=true,stopped_by_deletion=false,updated_at=now() WHERE stripe_subscription=$1")
-        .bind(&subscription).execute(&app.db).await?;
+    mark_stopped(&mut *app.db.acquire().await?, &subscription, ended, false).await?;
     Ok(Json(json!({"auto_renew": false})))
+}
+
+/// Records that nothing more is charged for a subscription. An `ended` one is forgotten, since
+/// Stripe no longer has it; the paid month stands either way.
+async fn mark_stopped(
+    db: &mut PgConnection,
+    subscription: &str,
+    ended: bool,
+    by_deletion: bool,
+) -> Res<()> {
+    sqlx::query("UPDATE channel_subs SET stripe_subscription=CASE WHEN $2 THEN NULL ELSE stripe_subscription END,cancel_at_period_end=NOT $2,stopped_by_deletion=$3 AND NOT $2,updated_at=now() WHERE stripe_subscription=$1")
+        .bind(subscription).bind(ended).bind(by_deletion).execute(db).await?;
+    Ok(())
 }
 
 /// Who can receive a gift in channel $1 from gifter $2: verified, gifts allowed, not banned or
@@ -883,31 +926,97 @@ pub(crate) async fn invoice_paid(app: &App, tx: &mut PgConnection, invoice: &Val
 
 /// Stops renewal of every card subscription a deleted account still pays for, and of those to a
 /// channel that is about to be erased, so nobody is charged with no account or channel to cancel
-/// from. Benefits run to the end of the paid month. Runs when an account is deleted and before
+/// from. Benefits run to the end of the paid month; one past it, whose card Stripe is still
+/// retrying, ends now. Runs when an account is deleted and before
 /// each erasure pass; an error leaves the rest for the next pass. A stop made only because the
 /// subscriber's account is deleted is marked, so `resume_restored` can undo it; subscribers to a
 /// channel about to be erased are told once instead.
 pub async fn stop_deleted(app: &App) -> Res<()> {
     // `gone`: the channel is about to be erased. That outranks a deleted subscriber, so restoring
     // the subscriber's account never turns such a renewal back on.
-    let due: Vec<(String, bool)> = sqlx::query_as("SELECT s.stripe_subscription,coalesce(c.deleted_at<=now()-interval '14 days',false) FROM channel_subs s JOIN users u ON u.id=s.user_id JOIN users c ON c.id=s.channel_id WHERE (u.deleted_at IS NOT NULL OR c.deleted_at<=now()-interval '14 days') AND s.stripe_subscription IS NOT NULL AND NOT s.cancel_at_period_end")
+    let due: Vec<(String, chrono::DateTime<chrono::Utc>, bool)> = sqlx::query_as("SELECT s.stripe_subscription,s.paid_through,coalesce(c.deleted_at<=now()-interval '14 days',false) FROM channel_subs s JOIN users u ON u.id=s.user_id JOIN users c ON c.id=s.channel_id WHERE (u.deleted_at IS NOT NULL OR c.deleted_at<=now()-interval '14 days') AND s.stripe_subscription IS NOT NULL AND NOT s.cancel_at_period_end")
         .fetch_all(&app.db)
         .await?;
     // One subscription Stripe refuses must not hold up the rest; any failure still fails the pass,
     // so erasure waits.
     let mut outcome = Ok(());
-    for (subscription, gone) in due {
+    for (subscription, paid_through, gone) in due {
         let stopped: Res<()> = async {
-            stripe::stop_renewal(&app.http, &app.config.stripe, &subscription).await?;
+            let ended = stripe::stop_charges(
+                &app.http,
+                &app.config.stripe,
+                &subscription,
+                paid_through,
+            )
+            .await?;
             // The mark and the notice land together: a row marked stopped is not visited again.
             let mut tx = app.db.begin().await?;
-            sqlx::query("UPDATE channel_subs SET cancel_at_period_end=true,stopped_by_deletion=$2,updated_at=now() WHERE stripe_subscription=$1")
-                .bind(&subscription).bind(!gone).execute(&mut *tx).await?;
             if gone {
                 // Addressed to the subscriber themself, so it outlives the channel's row.
-                sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) SELECT gen_random_uuid()::text,s.user_id,'sub_ending',s.user_id,'sub_channel_deleted:'||s.stripe_subscription,jsonb_build_object('title','Your '||coalesce(c.display_name,o.username)||' subscription won''t renew','body','The channel''s account is being deleted. Your benefits last until '||to_char(s.paid_through AT TIME ZONE 'UTC','FMMonth FMDD, YYYY')||', and you won''t be charged again.','url','/wallet') FROM channel_subs s JOIN users o ON o.id=s.channel_id LEFT JOIN channel_users c ON c.id=s.channel_id WHERE s.stripe_subscription=$1 ON CONFLICT DO NOTHING")
+                sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) SELECT gen_random_uuid()::text,s.user_id,'sub_ending',s.user_id,'sub_channel_deleted:'||s.stripe_subscription,jsonb_build_object('title','Your '||coalesce(c.display_name,o.username)||' subscription won''t renew','body','The channel''s account is being deleted. '||CASE WHEN s.paid_through>now() THEN 'Your benefits last until '||to_char(s.paid_through AT TIME ZONE 'UTC','FMMonth FMDD, YYYY')||', and you' ELSE 'You' END||' won''t be charged again.','url','/wallet') FROM channel_subs s JOIN users o ON o.id=s.channel_id LEFT JOIN channel_users c ON c.id=s.channel_id WHERE s.stripe_subscription=$1 ON CONFLICT DO NOTHING")
                     .bind(&subscription).execute(&mut *tx).await?;
             }
+            mark_stopped(&mut tx, &subscription, ended, !gone).await?;
+            tx.commit().await?;
+            Ok(())
+        }
+        .await;
+        outcome = outcome.and(stopped);
+    }
+    outcome
+}
+/// The card subscriptions `stop_restricted` ends ($1: `safety::indefinite`). Not ones already
+/// stopped, unless only a deletion since cancelled stopped them: those would come back. While the
+/// subscriber's account is deleted they are `stop_deleted`'s.
+const RESTRICTED: &str = "s.stripe_subscription IS NOT NULL AND (NOT s.cancel_at_period_end OR s.stopped_by_deletion)
+    AND EXISTS(SELECT 1 FROM users u WHERE u.id=s.user_id AND u.deleted_at IS NULL)
+    AND EXISTS(SELECT 1 FROM profiles p WHERE p.user_id IN (s.user_id,s.channel_id) AND p.restricted_until>=$1)";
+/// Ends every card subscription from or to an account restricted with no end date (Joe, December
+/// 23, 2026); a restriction that has an end date stops nothing. It ends at Stripe now, not with the
+/// month, so no renewal, retried card or kept gift's first charge can still land. `paid_through`
+/// stands, so the paid month runs on, and once the restriction is lifted the member can subscribe
+/// again without waiting for it to run out. Forgetting the subscription and queueing its one email
+/// commit together, so neither happens twice. Runs on every jobs pass; an error leaves the rest for
+/// the next pass. A pass takes at most 10, since each waits for Stripe and outgoing mail shares the
+/// loop (20 a pass, these first); picked at random, so ones Stripe refuses never hold up the rest.
+pub async fn stop_restricted(app: &App) -> Res<()> {
+    // RESTRICTED is fixed SQL; every value is bound.
+    let due: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT s.stripe_subscription FROM channel_subs s WHERE {RESTRICTED} ORDER BY random() LIMIT 10"
+    )))
+    .bind(crate::safety::indefinite())
+    .fetch_all(&app.db)
+    .await?;
+    let mut outcome = Ok(());
+    for subscription in due {
+        let stopped: Res<()> = async {
+            let mut tx = app.db.begin().await?;
+            // Checked again under the row's lock, since the restriction may have been lifted. The
+            // lock also holds Stripe's webhook for this row until the email is queued.
+            let row: Option<(String, String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT s.user_id,s.channel_id,s.paid_through FROM channel_subs s WHERE s.stripe_subscription=$2 AND {RESTRICTED} FOR UPDATE OF s"
+            )))
+            .bind(crate::safety::indefinite())
+            .bind(&subscription)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some((user, channel, paid_through)) = row else {
+                return Ok(());
+            };
+            stripe::cancel(&app.http, &app.config.stripe, &subscription).await?;
+            mark_stopped(&mut tx, &subscription, true, false).await?;
+            let name: String =
+                sqlx::query_scalar("SELECT display_name FROM channel_users WHERE id=$1")
+                    .bind(&channel)
+                    .fetch_one(&mut *tx)
+                    .await?;
+            let why = if support::restricted_for_good(&mut tx, &channel).await? {
+                "The channel is unavailable.".to_owned()
+            } else {
+                support::standing_reason(app)
+            };
+            let what = format!("Your subscription to {name}");
+            support::stopped_notice(app, &mut tx, &user, &what, &why, paid_through).await?;
             tx.commit().await?;
             Ok(())
         }
@@ -918,10 +1027,11 @@ pub async fn stop_deleted(app: &App) -> Res<()> {
 }
 /// Turns renewal back on where `stop_deleted` stopped it only because the subscriber's account
 /// was pending deletion, once that deletion is cancelled. A channel about to be erased stays
-/// stopped. Runs when an account is restored and on every jobs pass; an error leaves the rest for
+/// stopped, and so does anything `stop_restricted` is about to end. Runs when an account is restored and on every jobs pass; an error leaves the rest for
 /// the next pass.
 pub async fn resume_restored(app: &App) -> Res<()> {
-    let due: Vec<String> = sqlx::query_scalar("SELECT s.stripe_subscription FROM channel_subs s JOIN users u ON u.id=s.user_id JOIN users c ON c.id=s.channel_id WHERE u.deleted_at IS NULL AND s.stopped_by_deletion AND s.stripe_subscription IS NOT NULL AND s.paid_through>now() AND (c.deleted_at IS NULL OR c.deleted_at>now()-interval '14 days')")
+    let due: Vec<String> = sqlx::query_scalar("SELECT s.stripe_subscription FROM channel_subs s JOIN users u ON u.id=s.user_id JOIN users c ON c.id=s.channel_id WHERE u.deleted_at IS NULL AND s.stopped_by_deletion AND s.stripe_subscription IS NOT NULL AND s.paid_through>now() AND (c.deleted_at IS NULL OR c.deleted_at>now()-interval '14 days') AND NOT EXISTS(SELECT 1 FROM profiles p WHERE p.user_id IN (s.user_id,s.channel_id) AND p.restricted_until>=$1)")
+        .bind(crate::safety::indefinite())
         .fetch_all(&app.db)
         .await?;
     // One subscription Stripe refuses must not hold up the rest; it keeps its mark for the next
@@ -947,21 +1057,29 @@ pub async fn resume_restored(app: &App) -> Res<()> {
     outcome
 }
 /// Three days before a gifted or Valor month ends, an in-site reminder offers to keep it
-/// (docs/CHANNEL_ADDITIONS.md "Keep a gifted subscription"); once per month that ends.
+/// (docs/CHANNEL_ADDITIONS.md "Keep a gifted subscription"); once per month that ends. A member
+/// `support::ensure_can_renew` would refuse isn't asked.
 pub async fn remind(app: &App) -> Res<()> {
-    sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) SELECT gen_random_uuid()::text,s.user_id,'sub_ending',s.channel_id,'sub_ending:'||s.channel_id||':'||extract(epoch FROM s.paid_through)::bigint,jsonb_build_object('title','Your '||c.display_name||' subscription ends in 3 days','body','Keep it by card; nothing is charged until it ends.','url','/'||c.username) FROM channel_subs s JOIN channel_users c ON c.id=s.channel_id AND c.eligible WHERE s.stripe_subscription IS NULL AND s.paid_through BETWEEN now()+interval '2 days' AND now()+interval '3 days' ON CONFLICT DO NOTHING")
+    sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) SELECT gen_random_uuid()::text,s.user_id,'sub_ending',s.channel_id,'sub_ending:'||s.channel_id||':'||extract(epoch FROM s.paid_through)::bigint,jsonb_build_object('title','Your '||c.display_name||' subscription ends in 3 days','body','Keep it by card; nothing is charged until it ends.','url','/'||c.username) FROM channel_subs s JOIN channel_users c ON c.id=s.channel_id AND c.eligible WHERE s.stripe_subscription IS NULL AND s.paid_through BETWEEN now()+interval '2 days' AND now()+interval '3 days' AND NOT EXISTS(SELECT 1 FROM profiles p WHERE p.user_id=s.user_id AND p.restricted_until>=$1) ON CONFLICT DO NOTHING")
+        .bind(crate::safety::indefinite())
         .execute(&app.db)
         .await?;
     Ok(())
 }
-/// GET /api/me/subscriptions: the viewer's active subscriptions (the wallet lists them).
+/// GET /api/me/subscriptions: the viewer's subscriptions for the wallet, whatever state the channel
+/// is in: those inside a paid month, and `lapsed` ones whose card Stripe is still retrying, which
+/// can still be charged. `available`: the channel has a page to open. `renewal_blocked`: the member
+/// can't keep one by card (`support::ensure_can_renew`).
 async fn my_subscriptions(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let user = profiles::signed_in(&app, &jar).await?;
-    let items: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('username',c.username,'display_name',c.display_name,'tier',s.tier,'months',s.months,'paid_through',s.paid_through,'card',s.stripe_subscription IS NOT NULL,'auto_renew',s.stripe_subscription IS NOT NULL AND NOT s.cancel_at_period_end) ORDER BY s.paid_through),'[]') FROM channel_subs s JOIN channel_users c ON c.id=s.channel_id WHERE s.user_id=$1 AND s.paid_through>now()")
+    let items: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(jsonb_build_object('username',c.username,'display_name',c.display_name,'tier',s.tier,'months',s.months,'paid_through',s.paid_through,'card',s.stripe_subscription IS NOT NULL,'auto_renew',s.stripe_subscription IS NOT NULL AND NOT s.cancel_at_period_end,'lapsed',s.paid_through<=now(),'available',c.eligible) ORDER BY s.paid_through),'[]') FROM channel_subs s JOIN channel_users c ON c.id=s.channel_id WHERE s.user_id=$1 AND (s.paid_through>now() OR s.stripe_subscription IS NOT NULL AND NOT s.cancel_at_period_end)")
         .bind(&user.id)
         .fetch_one(&app.db)
         .await?;
-    Ok(Json(json!({"subscriptions": items})))
+    let blocked = support::restricted_for_good(&mut *app.db.acquire().await?, &user.id).await?;
+    Ok(Json(
+        json!({"subscriptions": items, "renewal_blocked": blocked}),
+    ))
 }
 
 /// `customer.subscription.updated` / `.deleted`: auto-renewal state; an ended subscription keeps

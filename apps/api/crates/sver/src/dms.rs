@@ -218,7 +218,9 @@ async fn read(
         .bind(&other.id)
         .fetch_one(&mut *db)
         .await?;
-    let id = conversation(&mut db, &me.id, &other.id).await?;
+    let id = conversation(&mut db, &me.id, &other.id)
+        .await?
+        .filter(|_| !blocked);
     let (private, changed): (bool, Value) = match &id {
         Some(id) => sqlx::query_as("SELECT c.private,CASE WHEN c.private_changed_at IS NULL THEN 'null'::jsonb ELSE jsonb_build_object('at',c.private_changed_at,'by',u.username) END FROM dm_conversations c LEFT JOIN users u ON u.id=c.private_changed_by WHERE c.id=$1")
             .bind(id)
@@ -227,12 +229,16 @@ async fn read(
         None => (false, Value::Null),
     };
     // A new device on the other side is worth knowing about in a private conversation.
-    let their_device_at: Option<DateTime<Utc>> =
-        sqlx::query_scalar("SELECT max(created_at) FROM dm_devices WHERE user_id=$1")
-            .bind(&other.id)
-            .fetch_one(&mut *db)
-            .await?;
-    let (messages, muted) = match id.filter(|_| !blocked) {
+    let their_device_at: Option<DateTime<Utc>> = match private {
+        true => {
+            sqlx::query_scalar("SELECT max(created_at) FROM dm_devices WHERE user_id=$1")
+                .bind(&other.id)
+                .fetch_one(&mut *db)
+                .await?
+        }
+        false => None,
+    };
+    let (messages, muted) = match id {
         None => (Vec::new(), false),
         Some(id) => {
             let muted: bool = sqlx::query_scalar(

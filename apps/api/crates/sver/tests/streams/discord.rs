@@ -5,6 +5,32 @@ use super::*;
 
 type Calls = Arc<Mutex<Vec<String>>>;
 
+/// The bot was removed from server 900, and how many calls Discord has refused since.
+static REMOVED: Mutex<Option<usize>> = Mutex::new(None);
+/// The roles on server 900 of 600, who adds the bot, and the Myria role's permissions.
+static LINKER: Mutex<(&str, &str)> = Mutex::new(("25", "0"));
+fn server_roles() -> Value {
+    json!([
+        {"id": "900", "name": "@everyone", "position": 0, "permissions": "0"},
+        {"id": "20", "name": "Subs", "position": 1, "permissions": "0"},
+        {"id": "21", "name": "Myria", "position": 2, "permissions": LINKER.lock().unwrap().1},
+        {"id": "22", "name": "Guild", "position": 3, "permissions": "0"},
+        {"id": "24", "name": "Helper", "position": 4, "permissions": "8192"},
+        {"id": "25", "name": "Manager", "position": 8, "permissions": "32"},
+        {"id": "23", "name": "Admin", "position": 9, "permissions": "8"},
+        {"id": "30", "name": "S.V.E.R", "position": 5, "managed": true, "permissions": "268435456"}
+    ])
+}
+fn unless_removed(answer: Value) -> (StatusCode, Json<Value>) {
+    match &mut *REMOVED.lock().unwrap() {
+        Some(refused) => {
+            *refused += 1;
+            (StatusCode::FORBIDDEN, Json(json!({"code": 50001})))
+        }
+        None => (StatusCode::OK, Json(answer)),
+    }
+}
+
 fn fake(calls: Calls) -> Router {
     let log = move |line: String| calls.lock().unwrap().push(line);
     let (a, b, c, d) = (log.clone(), log.clone(), log.clone(), log.clone());
@@ -51,7 +77,7 @@ fn fake(calls: Calls) -> Router {
             "/oauth2/token",
             post(|body: String| async move {
                 if body.contains("code=good") {
-                    Json(json!({"guild": {"id": "900", "name": "Test Server"}}))
+                    Json(json!({"access_token": "synthetic-linker", "guild": {"id": "900", "name": "Test Server"}}))
                 } else {
                     Json(json!({"error": "invalid_grant"}))
                 }
@@ -60,23 +86,29 @@ fn fake(calls: Calls) -> Router {
         .route(
             "/guilds/900/channels",
             get(|| async {
-                Json(json!([{"id": "10", "name": "live", "type": 0}, {"id": "11", "name": "voice", "type": 2}]))
+                unless_removed(json!([{"id": "10", "name": "live", "type": 0}, {"id": "11", "name": "voice", "type": 2}]))
             }),
         )
         .route(
             "/guilds/900/roles",
-            get(|| async {
-                Json(json!([
-                    {"id": "900", "name": "@everyone", "position": 0},
-                    {"id": "20", "name": "Subs", "position": 1},
-                    {"id": "21", "name": "Myria", "position": 2},
-                    {"id": "22", "name": "Guild", "position": 3},
-                    {"id": "23", "name": "Admin", "position": 9},
-                    {"id": "30", "name": "S.V.E.R", "position": 5, "managed": true, "permissions": "268435456"}
-                ]))
+            get(|| async { Json(server_roles()) }),
+        )
+        .route(
+            "/guilds/900",
+            get(|| async { unless_removed(json!({"owner_id": "601", "roles": server_roles()})) }),
+        )
+        .route(
+            "/guilds/900/members/600",
+            get(|| async { Json(json!({"roles": [LINKER.lock().unwrap().0]})) }),
+        )
+        // The bot, or the person whose sign-in asks.
+        .route(
+            "/users/@me",
+            get(|headers: axum::http::HeaderMap| async move {
+                let person = headers["authorization"] == "Bearer synthetic-linker";
+                Json(json!({"id": if person { "600" } else { "500" }}))
             }),
         )
-        .route("/users/@me", get(|| async { Json(json!({"id": "500"})) }))
         .route(
             "/guilds/900/members/500",
             get(|| async { Json(json!({"roles": ["30"]})) }),
@@ -175,7 +207,7 @@ pub async fn exercise(e: &Env) {
     let url = url::Url::parse(&url).unwrap();
     let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
     assert_eq!(query["permissions"], "268454912");
-    assert_eq!(query["scope"], "bot");
+    assert_eq!(query["scope"], "bot identify");
     let state = &query["state"];
     let back = |code: &str, state: &str| {
         format!(
@@ -217,7 +249,7 @@ pub async fn exercise(e: &Env) {
         json!([{"id": "10", "name": "live"}])
     );
     let roles = mine["server"]["roles"].as_array().unwrap();
-    assert_eq!(roles.len(), 4);
+    assert_eq!(roles.len(), 6);
     assert_eq!(
         roles.iter().find(|r| r["id"] == "23").unwrap()["givable"],
         false
@@ -229,6 +261,7 @@ pub async fn exercise(e: &Env) {
     for bad in [
         json!({"post_channel": "11"}),
         json!({"post_channel": "10", "sub_role": "23"}),
+        json!({"post_channel": "10", "sub_role": "24"}),
         json!({"post_channel": "10", "faction_roles": {"myria": "999"}}),
         json!({"post_channel": "10", "faction_roles": {"wolves": "21"}}),
     ] {
@@ -311,6 +344,165 @@ pub async fn exercise(e: &Env) {
         problem.as_str().unwrap().contains("drag the S.V.E.R role"),
         "{problem}"
     );
+    taken(&calls);
+
+    // Taken out of the server in Discord: one refused call per look, not one per list, and looks
+    // are limited.
+    *REMOVED.lock().unwrap() = Some(0);
+    let looks = "UPDATE rate_limits SET expires_at=now()-interval '1 second' WHERE key='discord-lists:stream-owner'";
+    e.sql(looks).await;
+    for n in 0..25 {
+        let view = e.call("GET", "/api/me/discord", Value::Null).await;
+        let problem = view["server"]["problem"].as_str().unwrap().to_string();
+        assert_eq!(problem.contains("Too many attempts"), n >= 20, "{problem}");
+        assert_eq!(view["server"]["roles"], json!([]));
+    }
+    assert_eq!(REMOVED.lock().unwrap().take(), Some(20));
+    let (status, _) = e
+        .request(
+            "PUT",
+            "/api/me/discord",
+            json!({"post_channel": "10"}),
+            true,
+            true,
+            false,
+        )
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    e.sql(looks).await;
+
+    // A picked role that gains staff permissions is taken back, and Studio says why.
+    e.sql("UPDATE discord_servers SET problem=NULL").await;
+    e.sql("DELETE FROM identities WHERE subject='702'").await;
+    LINKER.lock().unwrap().1 = "2";
+    sweep(e).await;
+    assert_eq!(taken(&calls), ["DELETE 700 21"]);
+    let view = e.call("GET", "/api/me/discord", Value::Null).await;
+    let problem = view["server"]["problem"].as_str().unwrap();
+    assert!(problem.contains("staff permissions"), "{problem}");
+    LINKER.lock().unwrap().1 = "0";
+
+    // Whoever added the bot lost Manage Server, or the link predates the check: nothing is listed
+    // or changed, and disconnecting only forgets the link.
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('dc-held','stream-owner','dc-held',2,'LIVE','s','v','c2',now(),now(),now())").await;
+    for (role, linked_by) in [("20", "600"), ("25", "")] {
+        LINKER.lock().unwrap().0 = role;
+        sqlx::query("UPDATE discord_servers SET problem=NULL,linked_by=nullif($1,'')")
+            .bind(linked_by)
+            .execute(&e.app.db)
+            .await
+            .unwrap();
+        e.sql("DELETE FROM discord_posts").await;
+        e.sql(
+            "INSERT INTO discord_posts(broadcast_id,channel_id) VALUES('dc-held','stream-owner')",
+        )
+        .await;
+        sweep(e).await;
+        let view = e.call("GET", "/api/me/discord", Value::Null).await;
+        let problem = view["server"]["problem"].as_str().unwrap();
+        assert!(problem.contains("Add the bot again"), "{problem}");
+        assert_eq!(view["server"]["channels"], json!([]));
+        assert_eq!(view["server"]["roles"], json!([]));
+        for (method, path) in [("PUT", "/api/me/discord"), ("POST", "/api/me/discord/test")] {
+            let body = json!({"post_channel": "10", "sub_role": "20"});
+            let (status, _) = e.request(method, path, body, true, true, false).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{method} {path}");
+        }
+        assert!(taken(&calls).is_empty());
+    }
+    let dropped: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM discord_posts WHERE available_at='infinity' AND delivered_at IS NULL",
+    )
+    .fetch_one(&e.app.db)
+    .await
+    .unwrap();
+    assert_eq!(dropped, 1);
+    e.sql("DELETE FROM discord_posts").await;
+    e.sql("DELETE FROM broadcasts WHERE id='dc-held'").await;
+    // Adding it again keeps the choices, and syncing picks up where it stopped.
+    let readd = async || {
+        let (status, _) = e
+            .request("GET", &back("good", state), Value::Null, true, true, false)
+            .await;
+        assert!(status.is_redirection());
+    };
+    readd().await;
+    sweep(e).await;
+    assert_eq!(taken(&calls), ["PUT 700 21"]);
+    let view = e.call("GET", "/api/me/discord", Value::Null).await;
+    assert_eq!(view["server"]["problem"], Value::Null);
+    assert_eq!(view["server"]["post_channel"], "10");
+    // The bot never leaves the home server, and adding it there asks for all it needs there.
+    e.sql("INSERT INTO discord_home(singleton,guild_id,settings) VALUES(true,'900','{}')")
+        .await;
+    let url = e.call("POST", "/api/me/discord/install", Value::Null).await["url"].to_string();
+    assert!(
+        url.contains("guild_id=900&disable_guild_select=true"),
+        "{url}"
+    );
+    assert!(!url.contains("permissions=268454912&"), "{url}");
+    let gone = e.call("DELETE", "/api/me/discord", Value::Null).await;
+    assert_eq!(gone["left"], false);
+    assert_eq!(taken(&calls), ["DELETE 700 21"]);
+    // Removed and added again, it still asks for all of that: staff start on the home server, and
+    // anyone else who picks it there goes back to Discord for the rest.
+    let full = (268_454_912 | sver::discord::home::needed()).to_string();
+    let asks = |url: &str| -> std::collections::HashMap<String, String> {
+        let url = url::Url::parse(url).unwrap();
+        url.query_pairs().into_owned().collect()
+    };
+    let install = async || {
+        let view = e.call("POST", "/api/me/discord/install", Value::Null).await;
+        asks(view["url"].as_str().unwrap())
+    };
+    e.sql("INSERT INTO staff_roles(user_id,role) VALUES('stream-owner','admin')")
+        .await;
+    let page = install().await;
+    assert_eq!((&page["permissions"], &*page["guild_id"]), (&full, "900"));
+    assert_eq!(page["disable_guild_select"], "false");
+    e.sql("DELETE FROM staff_roles WHERE user_id='stream-owner'")
+        .await;
+    let page = install().await;
+    assert_eq!(page["permissions"], "268454912");
+    assert!(!page.contains_key("guild_id"));
+    let returned = async |state: &str| {
+        let request = Request::builder()
+            .uri(back("good", state))
+            .header("cookie", format!("sver_dev={}", e.cookie))
+            .extension(ConnectInfo(
+                "127.0.0.1:12345".parse::<SocketAddr>().unwrap(),
+            ))
+            .body(Body::empty())
+            .unwrap();
+        let response = sver::router(e.app.clone()).oneshot(request).await.unwrap();
+        response.headers()["location"].to_str().unwrap().to_string()
+    };
+    let page = asks(&returned(&page["state"]).await);
+    assert_eq!((&page["permissions"], &*page["guild_id"]), (&full, "900"));
+    assert_eq!(
+        returned(&page["state"]).await,
+        "/studio/discord?linked=1",
+        "asked for everything, so once is enough"
+    );
+    e.call("DELETE", "/api/me/discord", Value::Null).await;
+    taken(&calls);
+    e.sql("DELETE FROM discord_home").await;
+    // Nor a server another channel linked too.
+    readd().await;
+    e.sql("INSERT INTO discord_servers(channel_id,guild_id) VALUES('dc-fan','900')")
+        .await;
+    let gone = e.call("DELETE", "/api/me/discord", Value::Null).await;
+    assert_eq!(gone["left"], false);
+    e.sql("DELETE FROM discord_servers").await;
+    assert!(taken(&calls).is_empty());
+    readd().await;
+    e.call(
+        "PUT",
+        "/api/me/discord",
+        json!({"post_channel": "10", "faction_roles": {"myria": "21"}}),
+    )
+    .await;
+    sweep(e).await;
     taken(&calls);
 
     // Removing it takes back its own roles and leaves the server.
@@ -596,6 +788,23 @@ async fn levels(e: &Env, calls: &Calls) {
 
 /// Every call as "METHOD path body", against members 910 (linked, holds role 66 by hand) and 912
 /// (linked, unverified); anyone else isn't in the server.
+fn home_roles() -> Value {
+    let role = |id: &str, position: i64, permissions: &str| json!({"id": id, "name": id, "position": position, "permissions": permissions});
+    let mut roles: Vec<Value> = ["61", "62", "63", "64", "65", "66", "67"]
+        .map(|id| role(id, 1, "0"))
+        .into();
+    roles.extend([
+        role("900", 0, "0"),
+        role("68", 2, "4"),
+        role("69", 9, "8"),
+        // Staff who can give roles below their own, and staff who can't give any.
+        role("70", 4, "268435488"),
+        role("71", 4, "32"),
+        role("72", 4, "0"),
+        json!({"id": "30", "name": "S.V.E.R", "position": 5, "managed": true, "permissions": "268435456"}),
+    ]);
+    json!(roles)
+}
 async fn fake_home(
     State(calls): State<Calls>,
     method: axum::http::Method,
@@ -621,13 +830,12 @@ async fn fake_home(
         ("GET", ["guilds", "900", "channels"]) => json!([
             {"id": "10", "name": "general", "type": 0}, {"id": "11", "name": "voice", "type": 2},
             {"id": "14", "name": "category", "type": 4}, {"id": "15", "name": "off-topic", "type": 0}]),
-        ("GET", ["guilds", "900", "roles"]) => json!([
-            {"id": "900", "name": "@everyone", "position": 0, "permissions": "0"},
-            {"id": "61", "name": "Myria", "position": 1}, {"id": "62", "name": "Aetheron", "position": 1},
-            {"id": "63", "name": "Glint", "position": 1}, {"id": "64", "name": "Wolfsworn", "position": 1},
-            {"id": "65", "name": "Founder", "position": 1}, {"id": "66", "name": "Level 1", "position": 1},
-            {"id": "67", "name": "Level 5", "position": 1}, {"id": "69", "name": "Admin", "position": 9},
-            {"id": "30", "name": "S.V.E.R", "position": 5, "managed": true, "permissions": "268435456"}]),
+        ("GET", ["guilds", "900"]) => json!({"owner_id": "44", "roles": home_roles()}),
+        ("GET", ["guilds", "900", "roles"]) => home_roles(),
+        // A channel the bot can't post in.
+        ("POST", ["channels", "403", "messages"]) => {
+            return (StatusCode::FORBIDDEN, Json(json!({"code": 50013})));
+        }
         ("POST", ["channels", _, "messages"]) => json!({"id": "m1"}),
         _ => json!({}),
     };
@@ -660,7 +868,7 @@ async fn factions(e: &Env) {
     // or a deferred update) the edit that follows it. Each interaction's token is its id.
     let ask = async |id: &str, user: &str, staff: bool, kind: u64, data: Value| {
         interaction(&e.app, json!({"id": id, "token": id, "type": kind, "guild_id": "900", "channel_id": "10",
-            "member": {"user": {"id": user}, "permissions": if staff { "32" } else { "0" }, "roles": []}, "data": data}))
+            "member": {"user": {"id": user}, "permissions": if staff { "268435488" } else { "0" }, "roles": match user { "42" => json!(["70"]), "43" => json!(["71"]), _ => json!([]) }}, "data": data}))
             .await;
         let edit = format!("PATCH /webhooks/app1/{id}/messages/@original");
         for _ in 0..200 {
@@ -954,6 +1162,41 @@ async fn factions(e: &Env) {
     let reply = ask("t1", "913", false, 2, json!({"name": "territories"})).await;
     assert!(reply.contains("**Fighting** · Glint"), "{reply}");
 
+    // The war season's result: nothing while it runs, then posted once in the break.
+    factions::season_result(&e.app).await.unwrap();
+    assert!(!has(&taken(), "is over"));
+    e.sql("UPDATE faction_seasons SET finished_at=now(),winners='{myria,glint}',next_starts_at='2100-01-12T03:13:57Z'").await;
+    // A post Discord refuses is reported and tried again: the bot can't post in this channel.
+    let settings: Value = sqlx::query_scalar("SELECT settings FROM discord_home")
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    e.sql(r#"UPDATE discord_home SET settings=settings||'{"factions_channel":"403"}'"#)
+        .await;
+    assert!(factions::season_result(&e.app).await.is_err());
+    sqlx::query("UPDATE discord_home SET settings=$1")
+        .bind(settings)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    taken();
+    factions::season_result(&e.app).await.unwrap();
+    factions::season_result(&e.app).await.unwrap();
+    let c = taken();
+    assert_eq!(
+        c.iter()
+            .filter(|l| l.contains("Myria and Glint share the light.\\n\\nSeason 1 is over. You can switch factions until <t:4103406837:F>, when Season 2 starts."))
+            .count(),
+        1,
+        "{c:#?}"
+    );
+    // A season whose break is over isn't announced late.
+    e.sql("DELETE FROM discord_season_posts").await;
+    e.sql("UPDATE faction_seasons SET next_starts_at=now()-interval '1 minute',ends_at=now()-interval '2 minutes'").await;
+    factions::season_result(&e.app).await.unwrap();
+    assert!(!has(&taken(), "is over"));
+    e.sql("UPDATE faction_seasons SET finished_at=NULL,winners='{}',ends_at=now()+interval '30 days',next_starts_at=now()+interval '37 days'").await;
+
     // Role sync: Wolfsworn and the level band; the band role 910 already holds isn't the bot's.
     let reply = ask(
         "l1",
@@ -981,6 +1224,30 @@ async fn factions(e: &Env) {
     )
     .await;
     assert!(reply.contains("below the bot"), "{reply}");
+    // Neither a level band nor a quest hands out a staff role, or one the asker couldn't give:
+    // no server-wide Manage Roles (43), or no higher role of their own (72 is level with 42's).
+    for (n, (user, role, why)) in [
+        ("42", "68", "staff permissions"),
+        ("43", "67", "could give yourself"),
+        ("42", "72", "could give yourself"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let band = json!([{"name": "level", "value": 5}, {"name": "role", "value": role}]);
+        let data = sub("levelroles", "add", band);
+        let reply = ask(&format!("lx{n}"), user, true, 2, data).await;
+        assert!(reply.contains(why), "{reply}");
+        let quest = json!([{"name": "name", "value": "Climb"}, {"name": "period", "value": "once"}, {"name": "needs", "value": "chat_messages"},
+            {"name": "target", "value": 1}, {"name": "role", "value": role}]);
+        let data = sub("questadmin", "create", quest);
+        let reply = ask(&format!("qx{n}"), user, true, 2, data).await;
+        assert!(reply.contains(why), "{reply}");
+    }
+    assert_eq!(
+        count("SELECT count(*) FROM discord_quests WHERE name='Climb'").await,
+        0
+    );
     ask(
         "l3",
         "42",
@@ -1057,6 +1324,18 @@ async fn factions(e: &Env) {
             && l.contains(r#""allowed_mentions":{"parse":[]}"#)),
         "{c:#?}"
     );
+    // A band whose role now carries staff permissions stops, and its grant is taken back.
+    e.sql("INSERT INTO discord_home_grants(discord_user,role) VALUES('910','68')")
+        .await;
+    e.sql("UPDATE discord_level_roles SET role='68' WHERE level=5")
+        .await;
+    sync::one(&e.app, "910").await.unwrap();
+    let c = taken();
+    assert!(has(&c, "DELETE /guilds/900/members/910/roles/68"), "{c:#?}");
+    e.sql("UPDATE discord_level_roles SET role='67' WHERE level=5")
+        .await;
+    sync::one(&e.app, "910").await.unwrap();
+    taken();
     // Leaving strips every role, so the grants end; rejoining brings the faction, rank and synced
     // roles back.
     let member = json!({"guild_id": "900", "user": {"id": "910", "username": "fx"}, "joined_at": "2026-01-01T00:00:00Z"});
