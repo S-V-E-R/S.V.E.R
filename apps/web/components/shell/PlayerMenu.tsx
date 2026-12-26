@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { send } from "../../lib/client-api";
 import { linkPush } from "../../lib/push";
 import { FollowingIcon, SettingsIcon, ShieldIcon, StudioIcon, WalletIcon, HomeIcon } from "./Icons";
+import { forgetObs } from "../../lib/obs-mic";
 
 /**
  * The top-bar player menu (docs/DESIGN.md "Layout"): the player chip opens the account tools,
@@ -42,7 +43,7 @@ export function PlayerMenu({ username, chip }: { username: string; chip: React.R
     <nav className="player-menu-links panel" aria-label="Account">
       {items.map(([href, label, icon]) => <Link key={href} href={href} aria-current={pathname === href || (href !== `/${username}` && pathname?.startsWith(href + "/")) ? "page" : undefined}>{icon}{label}</Link>)}
       {editing.length > 0 && <><span className="eyebrow">Channels you edit</span>{editing.map(c => <Link key={c.username} href={`/${c.username}/live`}>{c.display_name}</Link>)}</>}
-      <button type="button" className="player-menu-signout" onClick={async () => { await send("POST", "/api/auth/logout", {}); window.location.assign("/login"); }}>Sign out</button>
+      <button type="button" className="player-menu-signout" onClick={async () => { await send("POST", "/api/auth/logout", {}); forgetObs(); window.location.assign("/login"); }}>Sign out</button>
     </nav>
   </details>;
 }

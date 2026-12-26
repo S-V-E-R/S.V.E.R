@@ -1105,6 +1105,35 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
             .iter()
             .any(|v| v["id"] == queued)
     );
+    // A long clip queue leaves the recordings in the list.
+    e.sql("INSERT INTO videos(id,owner_id,kind,status,approval,visibility,title,started_at) SELECT 'queue-'||n,'stream-owner','CLIP','READY','PENDING','PUBLIC','Synthetic',now() FROM generate_series(1,101) n").await;
+    let shared = call(e, "GET", "/api/me/videos", Some(&editor), Value::Null).await;
+    let shared = shared.1["editing"].as_array().unwrap();
+    assert!(shared.iter().any(|v| v["id"] == highlight));
+    assert_eq!(shared.iter().filter(|v| v["kind"] == "CLIP").count(), 100);
+    e.sql("DELETE FROM videos WHERE id LIKE 'queue-%'").await;
+    // An editor's own clip skips review.
+    let cut = json!({"kind":"CLIP","title":"Editor clip","start_ms":0,"end_ms":6000,"request_id":uuid::Uuid::new_v4().to_string()});
+    let cuts = format!("/api/videos/{highlight}/cuts");
+    let made = call(e, "POST", &cuts, Some(&editor), cut).await;
+    assert_eq!(made.0, StatusCode::OK, "{}", made.1);
+    let state: String = sqlx::query_scalar("SELECT approval FROM videos WHERE id=$1")
+        .bind(made.1["id"].as_str().unwrap())
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(state, "APPROVED");
+    while sver::videos::worker::run_one(&e.app, false).await.unwrap() {}
+    // A suspended editor can neither watch nor review.
+    e.sql("INSERT INTO profiles(user_id,display_name,restricted_until) VALUES('video-editor','VideoEditor',now()+interval '1 day') ON CONFLICT(user_id) DO UPDATE SET restricted_until=EXCLUDED.restricted_until").await;
+    assert_eq!(
+        call(e, "GET", &one, Some(&editor), Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let refused = call(e, "POST", &approval, Some(&editor), approve.clone()).await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    e.sql("UPDATE profiles SET restricted_until=NULL WHERE user_id='video-editor'")
+        .await;
     let (status, body) = call(e, "POST", &approval, Some(&editor), approve.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     e.call("PUT", "/api/me/videos/editors", appoint(false))

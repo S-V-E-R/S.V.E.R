@@ -16,7 +16,7 @@ const scopes = [
   ["chat:write", "Send chat messages as them"],
   ["channel:moderate", "Moderate their channel's chat"],
   ["channel:edit", "Change their stream's title, category, language, tags and labels"],
-  ["channel:run", "Run raids, polls, predictions, highlight markers and the board's pause"],
+  ["channel:run", "Run raids, polls, predictions, highlight markers, reaction clips and the board's pause"],
   ["events:private", "Receive their channel's private events, such as subscriptions and tributes"],
   ["board:control", "Control their CrowdSync board like a connected game (setting the whole board also needs their “May set my board”)"],
   ["whispers:read", "Read their direct messages as they arrive"],
@@ -53,6 +53,7 @@ const calls = [
   ["POST /api/channels/{name}/polls", "Start a poll or prediction (channel:run)"],
   ["POST /api/channels/{name}/polls/{id}/close", "Close one (channel:run)"],
   ["POST /api/channels/{name}/marker", "Add a highlight marker (channel:run)"],
+  ["POST /api/channels/{name}/reaction", "Suggest a clip when the streamer reacts (channel:run)"],
   ["PUT /api/channels/{name}/board/disabled", "Pause or resume the CrowdSync board (channel:run)"],
 ] as const;
 

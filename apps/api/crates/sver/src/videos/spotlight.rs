@@ -49,7 +49,8 @@ pub(crate) async fn live_source(db: &mut PgConnection, owner: &str) -> Res<Optio
 /// A clip of the `length` ms of a recording before `end`, waiting for its owner's approval: its id,
 /// or why there is none (`auto_moments.outcome`): clipping is off, the recording is held,
 /// that part is too short or isn't all copied yet (`GAPPED`), or another suggested clip ends within
-/// `gap` ms of where this one would start.
+/// `gap` ms of where this one would start. A win or an endgame gives way only to another of those, or
+/// to a clip that already shows it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn suggest(
     db: &mut PgConnection,
@@ -72,6 +73,8 @@ pub(crate) async fn suggest(
     let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
         return Ok(Err("SHORT"));
     };
+    // Before `end` is cut to what was recorded: a stream can stop seconds after a win.
+    let moment = end - super::auto::AFTER_MS;
     let start = first.1;
     let end = last.1 + last.2;
     let duration = end - start;
@@ -82,8 +85,9 @@ pub(crate) async fn suggest(
         return Ok(Err("SHORT"));
     }
     // Several lanes, or a lane and a detector, can catch one moment; it's offered only once.
-    let overlapping: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM videos WHERE parent_id=$1 AND kind='CLIP' AND (request_key LIKE 'magnet:%' OR request_key LIKE 'auto:%') AND source_end_ms>$2-$3)")
-        .bind(&source.id).bind(start).bind(gap).fetch_one(&mut *db).await?;
+    let ending = key.starts_with("auto:win:") || key.starts_with("auto:endgame:");
+    let overlapping: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM videos WHERE parent_id=$1 AND kind='CLIP' AND (request_key LIKE 'magnet:%' OR request_key LIKE 'auto:%') AND CASE WHEN $4 AND request_key NOT LIKE 'auto:win:%' AND request_key NOT LIKE 'auto:endgame:%' THEN $5 BETWEEN source_start_ms AND source_end_ms ELSE source_end_ms>$2-$3 END)")
+        .bind(&source.id).bind(start).bind(gap).bind(ending).bind(moment).fetch_one(&mut *db).await?;
     if overlapping {
         return Ok(Err("TOO_CLOSE"));
     }

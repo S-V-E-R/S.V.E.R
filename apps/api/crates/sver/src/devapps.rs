@@ -41,7 +41,7 @@ pub const SCOPES: [(&str, &str); 10] = [
     ("whispers:read", "Read your direct messages as they arrive"),
     (
         "channel:run",
-        "Run raids, polls, predictions, highlight markers and the board's pause on your channel",
+        "Run raids, polls, predictions, highlight markers, reaction clips and the board's pause on your channel",
     ),
 ];
 /// S.V.E.R Desktop's client ID: a built-in app with no owner (migration 0150).

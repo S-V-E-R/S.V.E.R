@@ -115,6 +115,35 @@ pub async fn exercise(e: &Env) {
     assert_eq!(noted(e).await, vec![row("win", 30_000, "GAPPED")]);
     clear(e).await;
 
+    // A win gives way to a clip that already shows it or to another win, not to a loud moment before.
+    for (kind, at) in [
+        ("loud", 60_000),
+        ("win", 64_000),
+        ("win", 80_000),
+        ("win", 117_000),
+    ] {
+        // One of a kind every 35 seconds: the first win is made older for the second.
+        e.sql(
+            "UPDATE auto_moments SET at_ms=0 WHERE video_id='xm-v' AND kind='win' AND at_ms=64000",
+        )
+        .await;
+        moment(app, "xm-b", kind, "Synthetic", Some(at), None)
+            .await
+            .unwrap();
+        decide(app).await.unwrap();
+    }
+    let outcomes: Vec<String> = noted(e).await.into_iter().map(|row| row.2).collect();
+    assert_eq!(
+        outcomes,
+        ["SUGGESTED", "TOO_CLOSE", "SUGGESTED", "TOO_CLOSE"]
+    );
+    // Notes older than 30 days go without a new one arriving.
+    e.sql("UPDATE auto_moments SET created_at=now()-interval '31 days' WHERE video_id='xm-v'")
+        .await;
+    decide(app).await.unwrap();
+    assert_eq!(noted(e).await, vec![]);
+    clear(e).await;
+
     // Desktop hears the microphone apart from the game: a reaction makes a clip, loud gameplay none.
     let voice = async |who: &str, reacted: bool| {
         let body = serde_json::json!({ "reacted": reacted });
@@ -136,6 +165,14 @@ pub async fn exercise(e: &Env) {
     assert!((125_000..190_000).contains(&rows[1].1), "{rows:?}");
     e.sql("UPDATE videos SET voice_at=NULL WHERE id='xm-v'")
         .await;
+    clear(e).await;
+
+    // The counter can be hidden for a while: the endgame waits longer than its clip needs.
+    moment(app, "xm-b", "endgame", "Endgame", Some(101_000), None)
+        .await
+        .unwrap();
+    decide(app).await.unwrap();
+    assert_eq!(noted(e).await, vec![row("endgame", 101_000, "PENDING")]);
     clear(e).await;
 
     // An endgame is one clip, of how it ended: it waits while the count is still being read, however
@@ -170,6 +207,37 @@ pub async fn exercise(e: &Env) {
         &("Victory".to_string(), 101_000, 130_000)
     );
     clear(e).await;
+
+    // Whether another clip shows a win is about the win itself, even when the stream ends seconds
+    // after it: a loud clip ending just before it, ending on it, or starting after it.
+    for (from, to, outcome) in [
+        (90_000, 125_000, "SUGGESTED"),
+        (91_000, 126_000, "TOO_CLOSE"),
+        (127_000, 130_000, "SUGGESTED"),
+    ] {
+        moment(app, "xm-b", "loud", "Loud moment", Some(60_000), loud)
+            .await
+            .unwrap();
+        decide(app).await.unwrap();
+        sqlx::query("UPDATE videos SET source_start_ms=$1,source_end_ms=$2 WHERE parent_id='xm-v' AND request_key LIKE 'auto:loud:%'")
+            .bind(from)
+            .bind(to)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        moment(app, "xm-b", "win", "Victory", Some(126_000), None)
+            .await
+            .unwrap();
+        decide(app).await.unwrap();
+        assert_eq!(
+            noted(e).await,
+            vec![
+                row("loud", 60_000, "SUGGESTED"),
+                row("win", 126_000, outcome)
+            ]
+        );
+        clear(e).await;
+    }
 
     // Once copying stalls, the recording's end is no longer what the room is reacting to.
     e.sql("UPDATE videos SET ended_at=NULL WHERE id='xm-v'")

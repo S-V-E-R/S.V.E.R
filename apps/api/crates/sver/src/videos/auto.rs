@@ -26,7 +26,9 @@ use std::{
 
 const LENGTH_MS: i64 = 35_000;
 /// How much of a loud moment's or a win's clip comes after it.
-const AFTER_MS: i64 = 10_000;
+pub(super) const AFTER_MS: i64 = 10_000;
+/// How much longer an endgame waits after its last count: a map or menu can hide the counter.
+const HIDDEN_MS: i64 = 20_000;
 /// How long a moment waits for its clip's segments before it is decided with what there is.
 const WAIT: &str = "90 seconds";
 /// Segments in a loudness baseline: about 3 minutes of 2-second segments.
@@ -442,8 +444,7 @@ pub async fn moment(
         }
     }
     sqlx::query(
-        "WITH old AS (DELETE FROM auto_moments WHERE created_at<now()-interval '30 days')
-         INSERT INTO auto_moments(broadcast_id,video_id,kind,title,at_ms,end_ms,level_db,usual_db)
+        "INSERT INTO auto_moments(broadcast_id,video_id,kind,title,at_ms,end_ms,level_db,usual_db)
          SELECT v.broadcast_id,v.id,$2,$3,m.at,m.at+CASE WHEN $4::bigint IS NULL THEN 0 ELSE $5::bigint END,$6,$7
          FROM videos v LEFT JOIN video_settings s ON s.owner_id=v.owner_id,
          LATERAL (SELECT coalesce($4,(SELECT max(g.start_ms+g.duration_ms) FROM video_segments g JOIN video_objects o ON o.key=g.object_key WHERE g.video_id=v.id AND o.ready AND g.wall_start+make_interval(secs=>g.duration_ms/1000.0)>now()-interval '60 seconds')) AS at) m
@@ -466,15 +467,19 @@ pub async fn moment(
 /// Suggests a clip for each noted moment whose segments are all copied, or that has waited long
 /// enough or whose stream ended, and records what came of it. Each is its own short transaction.
 pub async fn decide(app: &App) -> Res<()> {
+    sqlx::query("DELETE FROM auto_moments WHERE created_at<now()-interval '30 days'")
+        .execute(&app.db)
+        .await?;
     // Read without the suggestion lock: most passes find nothing to do.
     let due: Vec<i64> = sqlx::query_scalar(
         "SELECT m.id FROM auto_moments m LEFT JOIN videos v ON v.id=m.video_id
          WHERE m.outcome='PENDING' AND (m.created_at<=now()-$1::interval OR v.id IS NULL
            OR (v.ended_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM video_jobs j WHERE j.video_id=v.id AND j.kind='SEGMENT'))
-           OR EXISTS(SELECT 1 FROM video_segments g JOIN video_objects o ON o.key=g.object_key WHERE g.video_id=m.video_id AND o.ready AND g.start_ms+g.duration_ms>=m.end_ms))
+           OR EXISTS(SELECT 1 FROM video_segments g JOIN video_objects o ON o.key=g.object_key WHERE g.video_id=m.video_id AND o.ready AND g.start_ms+g.duration_ms>=m.end_ms+CASE WHEN m.kind='endgame' THEN $2::bigint ELSE 0 END))
          ORDER BY m.at_ms,m.id LIMIT 100",
     )
     .bind(WAIT)
+    .bind(HIDDEN_MS)
     .fetch_all(&app.db)
     .await?;
     for id in due {

@@ -363,6 +363,12 @@ async fn export(State(app): State<App>, jar: CookieJar) -> Result<impl IntoRespo
     if ledger.as_array().is_some_and(|r| !r.is_empty()) {
         data.insert("ledger".into(), ledger);
     }
+    // Keyed by the broadcast, not the account.
+    let moments: Value = sqlx::query_scalar("SELECT coalesce(jsonb_agg(to_jsonb(m) ORDER BY m.id),'[]') FROM auto_moments m JOIN broadcasts b ON b.id=m.broadcast_id WHERE b.owner_id=$1")
+        .bind(&user.id).fetch_one(&mut *db).await?;
+    if moments.as_array().is_some_and(|r| !r.is_empty()) {
+        data.insert("auto_moments".into(), moments);
+    }
     let messages = crate::dms::export(&app, &mut db, &user.id).await?;
     if messages.as_array().is_some_and(|r| !r.is_empty()) {
         data.insert("direct_messages".into(), messages);
