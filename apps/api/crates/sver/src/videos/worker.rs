@@ -100,7 +100,7 @@ async fn process(app: &App, job: &Job) -> Res<bool> {
             }
             tx.commit().await?;
             // After the commit, so a suggested clip can end with this segment.
-            if super::auto::segment(app, &job.video_id, bytes)
+            if super::auto::segment(app, &job.video_id, key, bytes)
                 .await
                 .is_err()
             {
