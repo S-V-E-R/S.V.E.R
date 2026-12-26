@@ -98,6 +98,14 @@ async function render(route, signedIn = false) {
     await act(async () => document.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     assert.equal(toggle().getAttribute("aria-expanded"), "false");
     assert.equal(document.activeElement, toggle());
+    // Creator Studio's Chat page keeps the site around it (/{name}/chat is the bare pop-out), and a
+    // drawer link closes the drawer even when only its query differs from this page.
+    await render("/studio/chat", true);
+    await act(async () => toggle().click());
+    assert.ok(document.querySelector("aside.open"));
+    document.addEventListener("click", event => event.preventDefault(), { once: true });
+    await act(async () => document.querySelector("aside.open .nav-item").click());
+    assert.equal(document.querySelector("aside.open"), null);
     await act(async () => toggle().click());
     await render("/following", true);
     assert.equal(toggle().getAttribute("aria-expanded"), "false");

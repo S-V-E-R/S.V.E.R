@@ -96,6 +96,7 @@ Load fonts with `next/font/google` so they're self-hosted and subset. No `@impor
 2. Navigation: Home, Browse, Beacons, War map, and the user's faction hub. The active item gets a 3 px `--accent` left bar and a `--tint` background.
 3. Daily orders panel (Phase 2).
 4. "Following · live" when signed in, "Picked for you" when signed out, marked with the MAGNet mark: three 4×10 px bars in the three faction colors (M.A.G. = Myria, Aetheron, Glint).
+5. "You moderate" (December 25, 2026), only for people appointed as a channel moderator: up to five channels, live first. The name opens the channel and Manage opens its chat tools (`/studio/chat?channel=`). "See all" goes to the full list on Following.
 
 **Home, in order:** the front-line banner (faction standing and a call to action written for the viewer's faction; "Pick a side" when signed out) → MAGNet rotation carousel → Live now → Beacons shelf (9:16 cards) → Just went live → Territories (categories, each with the holding faction's crest) → Latest clips → footer.
 
@@ -228,5 +229,5 @@ The channel Videos tab groups Highlights, Past broadcasts and Clips. The homepag
 - **MAGNet lanes.** A lane with nothing live is dimmed, never hidden.
 - **Phones.** Home's front-line banner drops its second sentence; Browse's genre groups scroll sideways as one row.
 - **Small things.** Scrollbars take the theme's accent. Valor packs sit four across (two on phones). The Beacons feed shows its up and down buttons only when there is more than one Beacon.
-- **Following.** A Live now section of stream cards first (or a one-line empty state), then everyone followed, one channel per row with live channels first, a LIVE tag, the follow date and a quiet Unfollow. "Last live" for offline channels waits on the API.
+- **Following.** A Live now section of stream cards first (or a one-line empty state), then everyone followed, one channel per row with live channels first, a LIVE tag, the follow date and a quiet Unfollow. "Last live" for offline channels waits on the API. Moderators also get "Channels you moderate" between the two, with Watch (View when offline) and Manage on each row.
 - **Faction hub.** Members get "Members' quarters" as the header's button, with Changing sides as a text link; visitors get Join. A row of chips under the header jumps to each part of the page. Order: standing, this week's objective (Vote and Read the board are buttons; in the break it is "Faction objective", without them), Live, Members' quarters (members), story, clips, contributions, genre standings (folded until opened), the member directory, then "After a loss" and "Across factions".

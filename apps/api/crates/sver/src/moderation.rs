@@ -1343,6 +1343,16 @@ pub async fn appoint(
     tx.commit().await?;
     Ok(Json(json!({"moderator": true})))
 }
+/// GET /api/me/moderating: the channels the signed-in person was appointed to moderate, live first.
+/// Same conditions as `role_of`, so every channel listed is one they can act in now.
+async fn moderating(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
+    let user = profiles::signed_in(&app, &jar).await?;
+    // Only chip_sql with a literal alias is interpolated; the person's id is bound.
+    let mut channels: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT chip FROM (SELECT {} AS chip,lower(c.username) AS name FROM channel_moderators m JOIN channel_users c ON c.id=m.channel_id AND c.eligible JOIN channel_users u ON u.id=m.user_id AND u.eligible AND u.email_verified WHERE m.user_id=$1) x ORDER BY (chip->>'live')::boolean DESC,name", profiles::chip_sql("c"))))
+        .bind(&user.id).fetch_all(&app.db).await?;
+    channels.iter_mut().for_each(|v| profiles::hydrate(&app, v));
+    Ok(Json(json!({"channels": channels})))
+}
 /// The owner (with step-up) manages appointments; staff may remove one for safety, audited.
 pub async fn dismiss(
     State(app): State<App>,
@@ -1565,6 +1575,7 @@ pub fn routes() -> Router<App> {
             "/api/channels/{username}/chat/restrictions/{target}/{kind}",
             delete(lift),
         )
+        .route("/api/me/moderating", get(moderating))
         .route("/api/channels/{username}/moderators", post(appoint))
         .route("/api/channels/{username}/vips", post(add_vip))
         .route("/api/channels/{username}/vips/{target}", delete(remove_vip))
