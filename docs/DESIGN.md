@@ -89,7 +89,7 @@ Load fonts with `next/font/google` so they're self-hosted and subset. No `@impor
 
 ## Layout
 
-**Top bar:** Cinzel S.V.E.R logo in `--accent-light` → flexible space → search field (channels, categories, Beacons) → flexible space. Signed in: Valor balances (Phase 2), notifications button with a count badge, and the player chip (crest, username, "Lv 14 · Veteran"). Signed out: Log in, and an "Enlist" primary button.
+**Top bar:** Cinzel S.V.E.R logo in `--accent-light` → flexible space → search field (channels, categories, Beacons), with a list of matching channels under it while typing → flexible space. Signed in: Valor balances (Phase 2), notifications button with a count badge, and the player chip (crest, username, "Lv 14 · Veteran"). Signed out: Log in, and an "Enlist" primary button.
 
 **Left sidebar (about 268 px; hidden below 960 px):**
 1. Player card (signed in): crest with a hex level badge, username, faction title, XP bar. Levels and XP arrive with Progression in Phase 2; until then the card shows the crest, name and faction.
