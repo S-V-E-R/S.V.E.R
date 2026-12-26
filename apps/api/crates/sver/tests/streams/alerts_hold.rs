@@ -214,7 +214,6 @@ async fn pushes_wait(e: &Env, app: &App, seen: &Seen) {
             .await
             .unwrap();
     assert_eq!(url, "/notifications?from=summary");
-    held_go_live(e, app, seen).await;
     // A single alert that waited arrives as itself.
     e.sql("DELETE FROM alert_sends").await;
     quiet(e, true).await;
@@ -224,39 +223,66 @@ async fn pushes_wait(e: &Env, app: &App, seen: &Seen) {
     assert_eq!(deliver(app, seen).await, ["alone"]);
 }
 
-/// A held go-live respects the channel's bell and an unfollow; a guild's go-live needs no follow.
+/// A held go-live respects what changed while it waited: the channel's bell, a follow, a ban and the
+/// mature label. A guild's go-live needs no follow, and has no email.
 async fn held_go_live(e: &Env, app: &App, seen: &Seen) {
     e.sql(
         "INSERT INTO guilds(id,slug,name,tag) VALUES('ho-guild','Hold_Guild','Hold Guild','HOLD')",
     )
     .await;
-    const HOLD: &str =
-        "INSERT INTO held_alerts(user_id,medium,broadcast_id) VALUES('ho-fan','push','ho-1')";
-    for (change, undo, arrives) in [
-        ("SELECT 1", "SELECT 1", true),
+    e.sql("INSERT INTO stream_settings(owner_id,title) VALUES('ho-owner','Hold') ON CONFLICT DO NOTHING")
+        .await;
+    for (change, push, email) in [
+        ("SELECT 1", true, true),
+        ("UPDATE follows SET alerts=false", false, false),
+        ("UPDATE follows SET alerts=true", true, true),
         (
-            "UPDATE follows SET alerts=false WHERE follower_id='ho-fan' AND following_id='ho-owner'",
-            "UPDATE follows SET alerts=true WHERE follower_id='ho-fan'",
+            "INSERT INTO channel_restrictions(channel_id,user_id,kind) VALUES('ho-owner','ho-fan','ban')",
+            false,
             false,
         ),
+        ("DELETE FROM channel_restrictions", true, true),
+        // An adult still hears about a mature stream; someone under 18 doesn't.
+        ("UPDATE stream_settings SET mature=true", true, true),
         (
-            "DELETE FROM follows WHERE follower_id='ho-fan' AND following_id='ho-owner'",
-            "SELECT 1",
+            "UPDATE users SET date_of_birth=current_date-interval '15 years' WHERE id='ho-fan'",
+            false,
+            false,
+        ),
+        ("UPDATE stream_settings SET mature=false", true, true),
+        ("UPDATE broadcasts SET mature=true", false, false),
+        ("UPDATE broadcasts SET mature=false", true, true),
+        (
+            "DELETE FROM follows WHERE following_id='ho-owner'",
+            false,
             false,
         ),
         (
             "UPDATE notifications SET kind='guild_live',guild_id='ho-guild' WHERE user_id='ho-fan' AND broadcast_id='ho-1'",
-            "INSERT INTO follows(follower_id,following_id) VALUES('ho-fan','ho-owner')",
             true,
+            false,
+        ),
+        // They then follow the channel with its bell off.
+        (
+            "INSERT INTO follows(follower_id,following_id,alerts) VALUES('ho-fan','ho-owner',false)",
+            false,
+            false,
         ),
     ] {
         e.sql("DELETE FROM alert_sends").await;
-        e.sql(HOLD).await;
+        e.sql("DELETE FROM mail_jobs").await;
+        e.sql("INSERT INTO held_alerts(user_id,medium,broadcast_id) SELECT 'ho-fan',m,'ho-1' FROM unnest(ARRAY['push','email']) m")
+            .await;
         e.sql(change).await;
-        assert_eq!(!deliver(app, seen).await.is_empty(), arrives, "{change}");
-        e.sql(undo).await;
+        assert_eq!(!deliver(app, seen).await.is_empty(), push, "push: {change}");
+        assert_eq!(
+            !mail(e, "ho-fan").await.is_empty(),
+            email,
+            "email: {change}"
+        );
     }
-    e.sql("UPDATE notifications SET kind='live',guild_id=NULL WHERE broadcast_id='ho-1'")
+    e.sql("UPDATE follows SET alerts=true").await;
+    e.sql("UPDATE users SET date_of_birth='1990-01-01' WHERE id='ho-fan'")
         .await;
 }
 
@@ -307,6 +333,7 @@ async fn emails(e: &Env, app: &App, seen: &Seen) {
         sent[0].1
     );
     assert!(sent[0].1.contains("/unsubscribe?token="));
+    held_go_live(e, app, seen).await;
 
     // With the digest on, each go-live waits for the chosen hour, ended or not.
     e.sql("DELETE FROM mail_jobs").await;

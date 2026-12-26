@@ -66,6 +66,10 @@ pub(super) fn quiet_now() -> String {
 const UNDER_CAPS: &str = "((SELECT count(*) FROM alert_sends a WHERE a.user_id=u.id AND a.sent_at>now()-interval '1 hour')<$2 AND (SELECT count(*) FROM alert_sends a WHERE a.user_id=u.id AND a.sent_at>now()-interval '1 day')<$3)";
 /// Neither the person ($1) nor the channel `c` has blocked the other.
 const UNBLOCKED: &str = "NOT EXISTS(SELECT 1 FROM user_blocks k WHERE (k.blocker_id=$1 AND k.blocked_id=c.id) OR (k.blocker_id=c.id AND k.blocked_id=$1))";
+/// The person ($1) isn't banned from the channel `c`, nor under 18 while it or its broadcast `b` is
+/// marked mature. `fan_out`
+/// checks both too, but either can change while an alert waits.
+const WELCOME: &str = "NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id=c.id AND r.user_id=$1 AND r.kind='ban') AND NOT ((b.mature OR coalesce((SELECT mature FROM stream_settings WHERE owner_id=c.id),false)) AND coalesce((SELECT date_of_birth>current_date-interval '18 years' FROM users WHERE id=$1),true))";
 
 /// The current name of a zone that browsers and phones still report by its old one. The database may
 /// know only the current name: Debian moved the old ones to a package its Postgres image lacks.
@@ -243,7 +247,7 @@ async fn release_push(app: &App) -> Res<()> {
         let broadcasts: Vec<String> = broadcasts.into_iter().flatten().collect();
         // Streams that ended, notices already read, and anything since muted, blocked or turned off
         // are left out, as they are when a push is sent. A guild's go-live needs no follow.
-        let live: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT b.id FROM broadcasts b JOIN channel_users c ON c.id=b.owner_id AND c.eligible LEFT JOIN notifications n ON n.broadcast_id=b.id AND n.user_id=$1 WHERE b.id=ANY($2) AND b.state<>'ENDED' AND n.read_at IS NULL AND (n.guild_id IS NOT NULL OR EXISTS(SELECT 1 FROM follows f WHERE f.follower_id=$1 AND f.following_id=c.id AND f.alerts)) AND {NOTIFY_ALLOWED} AND {UNBLOCKED} AND NOT EXISTS(SELECT 1 FROM notification_settings s WHERE s.user_id=$1 AND NOT s.push) AND NOT EXISTS(SELECT 1 FROM notification_type_settings t WHERE t.user_id=$1 AND t.kind=n.kind AND NOT t.push)")))
+        let live: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT b.id FROM broadcasts b JOIN channel_users c ON c.id=b.owner_id AND c.eligible LEFT JOIN notifications n ON n.broadcast_id=b.id AND n.user_id=$1 WHERE b.id=ANY($2) AND b.state<>'ENDED' AND n.read_at IS NULL AND coalesce((SELECT f.alerts FROM follows f WHERE f.follower_id=$1 AND f.following_id=c.id),n.guild_id IS NOT NULL) AND {NOTIFY_ALLOWED} AND {UNBLOCKED} AND {WELCOME} AND NOT EXISTS(SELECT 1 FROM notification_settings s WHERE s.user_id=$1 AND NOT s.push) AND NOT EXISTS(SELECT 1 FROM notification_type_settings t WHERE t.user_id=$1 AND t.kind=n.kind AND NOT t.push)")))
             .bind(&user).bind(&broadcasts).fetch_all(&mut *tx).await?;
         let other: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT n.id,n.kind FROM notifications n JOIN channel_users c ON c.id=n.channel_id AND c.eligible WHERE n.id=ANY($2) AND n.user_id=$1 AND n.read_at IS NULL AND NOT {STALE_DM} AND NOT {PUSH_OFF} AND {NOTIFY_ALLOWED} AND {UNBLOCKED}")))
             .bind(&user).bind(&notices).fetch_all(&mut *tx).await?;
@@ -300,7 +304,7 @@ async fn release_email(app: &App) -> Res<()> {
         let broadcasts: Vec<String> = sqlx::query_scalar("DELETE FROM held_alerts WHERE user_id=$1 AND medium='email' AND created_at<=$2 RETURNING broadcast_id")
             .bind(&user).bind(before).fetch_all(&mut *tx).await?;
         // One line per channel. After quiet hours only streams still live are worth an email.
-        let mut channels: Vec<(String, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT DISTINCT ON (c.id) c.username,c.display_name,b.state<>'ENDED' FROM broadcasts b JOIN channel_users c ON c.id=b.owner_id AND c.eligible JOIN follows f ON f.following_id=c.id AND f.follower_id=$1 AND f.alerts JOIN channel_users me ON me.id=$1 AND me.eligible AND me.email_verified WHERE b.id=ANY($2) AND ($3 OR b.state<>'ENDED') AND {UNBLOCKED} AND NOT EXISTS(SELECT 1 FROM notification_settings s WHERE s.user_id=$1 AND NOT s.email) ORDER BY c.id,(b.state<>'ENDED') DESC")))
+        let mut channels: Vec<(String, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT DISTINCT ON (c.id) c.username,c.display_name,b.state<>'ENDED' FROM broadcasts b JOIN channel_users c ON c.id=b.owner_id AND c.eligible JOIN follows f ON f.following_id=c.id AND f.follower_id=$1 AND f.alerts JOIN channel_users me ON me.id=$1 AND me.eligible AND me.email_verified WHERE b.id=ANY($2) AND ($3 OR b.state<>'ENDED') AND {UNBLOCKED} AND {WELCOME} AND NOT EXISTS(SELECT 1 FROM notification_settings s WHERE s.user_id=$1 AND NOT s.email) ORDER BY c.id,(b.state<>'ENDED') DESC")))
             .bind(&user).bind(&broadcasts).bind(digest).fetch_all(&mut *tx).await?;
         // Live channels first, then by name.
         channels.sort_by_key(|(_, name, live)| (!live, name.to_lowercase()));

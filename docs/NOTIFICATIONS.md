@@ -27,7 +27,7 @@ The goal is fewer, better notifications. Each one should be something the person
 - **Email digest:** instead of separate emails, a daily summary at a time the person picks. Required notices always send right away. Off by default; the hour starts at 6 PM.
 - **As built** (Joe chose this on December 26, 2026; `alerts/hold.rs`, migration 0234). The choices below are defaults Joe can change:
   - A push that has to wait is recorded once per person in `held_alerts`, and one summary push goes to all their devices: "While you were away: 2 channels are live. New messages in 3 conversations. 1 other notification." It opens `/notifications` and isn't a row in the list. If only one thing waited, that alert arrives as itself.
-  - The summary leaves out streams that ended, notices already read, and anything since unfollowed, muted, blocked or turned off. If nothing is left, nothing is sent.
+  - The summary leaves out streams that ended, notices already read, and anything since unfollowed, muted, blocked or turned off. It also leaves out a channel that has since banned the person, or been marked mature when they are under 18; so does the held email. If nothing is left, nothing is sent.
   - The only optional emails held are go-live emails. After quiet hours, one email lists the channels still live. The digest lists every followed channel that went live since the last one, ended or not, and quiet hours don't move it, because the person picked its hour. With nothing to list, no email is sent.
   - Guild leadership notices are required, so they ignore quiet hours and the caps. Report updates keep their own once-a-day email.
   - The website sets the times and the hour. The app has the two on/off switches.
