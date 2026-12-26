@@ -318,8 +318,10 @@ async fn status(app: &App, id: &str, status: &str, detail: Option<&str>) -> Resu
 type Wanted = (String, String, String, String, String);
 /// Where a relay connects: the output URL without the key, and the `-rtmp_tcurl` to send with it.
 type Target = (String, Option<String>);
-/// How a relay reaches `server`, given the addresses its host resolved to just now. None means it
-/// must not start: nothing resolved, or one of the addresses isn't public.
+/// How a relay reaches `server`, given the addresses its host resolved to just now. An RTMP relay
+/// connects to the first IPv4 address (the first address if there is none), so an IPv6 answer
+/// listed first doesn't send it down a route Docker's bridge lacks. None means it must not start:
+/// nothing resolved, or one of the addresses isn't public.
 fn target(server: &str, addrs: &[IpAddr]) -> Option<Target> {
     let mut url = url::Url::parse(server).ok()?;
     // Docker's default bridge has no IPv6 route, so prefer IPv4 when a host has both.
@@ -577,6 +579,23 @@ mod tests {
         assert_eq!(
             target(server, &[ip("8.8.8.8")]),
             to("rtmp://8.8.8.8:1936/live/extra", Some(server))
+        );
+    }
+    #[test]
+    fn rtmp_relays_prefer_ipv4() {
+        let server = "rtmp://live.example.com/app";
+        assert_eq!(
+            target(
+                server,
+                &[ip("2606:4700:4700::1111"), ip("1.1.1.1"), ip("8.8.8.8")]
+            ),
+            to("rtmp://1.1.1.1/app", Some(server))
+        );
+        // Every address is still checked, not only the one it connects to.
+        assert_eq!(
+            target(server, &[ip("8.8.8.8"), ip("fd00::1")]),
+            None,
+            "a private IPv6 address alongside a public IPv4 one"
         );
     }
     #[test]

@@ -141,6 +141,31 @@ async fn jobs(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
 pub struct Retry {
     note: Option<String>,
 }
+/// What a retry must also change for the worker to pick a job up again, the condition under which
+/// the worker would, and what staff are told when it wouldn't. Without these a retry could report
+/// "Retrying." and nothing would run: email gives up after 10 attempts unless the attempts are
+/// wound back, and expired email, webhooks that were turned off and Discord or Bluesky posts for an
+/// ended stream are never sent. Fixed SQL, never input.
+fn retry_rules(queue: &str) -> (&'static str, &'static str, &'static str) {
+    match queue {
+        "mail" => (
+            ",attempts=least(attempts,9)",
+            "expires_at>now()",
+            "That email has expired, so it won't be sent again.",
+        ),
+        "event_webhook" => (
+            "",
+            "EXISTS(SELECT 1 FROM event_hooks h WHERE h.id=hook_id AND h.disabled_at IS NULL)",
+            "That webhook is turned off, so nothing would send it.",
+        ),
+        "discord" | "bluesky" => (
+            "",
+            "created_at>=now()-interval '2 hours' AND NOT EXISTS(SELECT 1 FROM broadcasts b WHERE b.id=broadcast_id AND b.state='ENDED')",
+            "That stream has ended, so the post won't go out.",
+        ),
+        _ => ("", "true", ""),
+    }
+}
 /// POST /api/admin/jobs/{queue}/{id}/retry: due now. The worker's lease still runs it once.
 async fn retry(
     State(app): State<App>,
@@ -155,9 +180,10 @@ async fn retry(
         .find(|q| q.0 == queue)
         .copied()
         .ok_or_else(Fail::missing)?;
+    let (also_set, runnable, refusal) = retry_rules(queue.as_str());
     let mut tx = app.db.begin().await?;
     let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {table} SET available_at=now() WHERE id::text=$1 AND {}",
+        "UPDATE {table} SET available_at=now(){also_set} WHERE id::text=$1 AND {} AND {runnable}",
         pending(delivered)
     )))
     .bind(&id)
@@ -165,9 +191,18 @@ async fn retry(
     .await?
     .rows_affected();
     if updated == 0 {
-        return Err(Fail::conflict(
-            "That job already finished or no longer exists.",
-        ));
+        let waiting: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS(SELECT 1 FROM {table} WHERE id::text=$1 AND {})",
+            pending(delivered)
+        )))
+        .bind(&id)
+        .fetch_one(&mut *tx)
+        .await?;
+        return Err(Fail::conflict(if waiting {
+            refusal
+        } else {
+            "That job already finished or no longer exists."
+        }));
     }
     safety::audit(
         &mut tx,
