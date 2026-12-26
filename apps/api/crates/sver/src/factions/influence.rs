@@ -56,7 +56,7 @@ async fn award(
     at: DateTime<Utc>,
 ) -> Res<i64> {
     engine::lock(db).await?;
-    engine::advance(db, tuning, at).await?;
+    engine::try_advance(db, tuning, at).await?;
     let Some(week) = engine::current(db, at).await? else {
         return Ok(0);
     };

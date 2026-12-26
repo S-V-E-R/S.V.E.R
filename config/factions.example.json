@@ -10,5 +10,6 @@
   "minimum_divisor": 2,
   "flip_margin_bps": 100,
   "neutral_minimum": 10,
-  "board_slow_seconds": 30
+  "board_slow_seconds": 30,
+  "season_valor": 100
 }

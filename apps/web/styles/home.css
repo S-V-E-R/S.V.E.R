@@ -128,6 +128,8 @@ ul.browse-filters { list-style: none; padding: 0; }
 .front-line-status { flex: 1 1 320px; min-width: 0; }
 .front-line-status h2 { margin: 0 0 4px; font-size: 18px; letter-spacing: .04em; text-transform: uppercase; }
 .front-line-status p { margin: 0; font-size: 13px; color: var(--ink-muted); }
+.front-line-champions { display: flex; flex-wrap: wrap; align-items: center; gap: 0 12px; margin-top: 4px; font-size: 13px; color: var(--ink-muted); }
+.front-line-champions a { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; color: var(--accent); font-weight: 700; }
 .front-line-bar { flex: 1 1 280px; display: flex; gap: 3px; min-width: 0; }
 .front-line-bar span { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .front-line-bar i { display: block; height: 8px; background: var(--accent); }

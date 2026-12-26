@@ -24,6 +24,9 @@ pub struct Tuning {
     pub flip_margin_bps: i64,
     pub neutral_minimum: i64,
     pub board_slow_seconds: i64,
+    /// Bonus Valor for each member rewarded at a season's end (100: Joe, December 25, 2026). It is
+    /// real money: S.V.E.R pays the creators it is spent on. 0 leaves rewards owed.
+    pub season_valor: i64,
 }
 impl Default for Tuning {
     fn default() -> Self {
@@ -42,6 +45,7 @@ impl Default for Tuning {
             flip_margin_bps: 100,
             neutral_minimum: 10,
             board_slow_seconds: 30,
+            season_valor: 100,
         }
     }
 }
@@ -71,6 +75,7 @@ impl Tuning {
             || !(0..=10_000).contains(&value.flip_margin_bps)
             || !(1..=1_000_000_000).contains(&value.neutral_minimum)
             || !(1..=3600).contains(&value.board_slow_seconds)
+            || !(0..=10_000).contains(&value.season_valor)
             || (production && value.starts_at.is_none())
         {
             return Err("Invalid faction tuning bounds or season start".into());

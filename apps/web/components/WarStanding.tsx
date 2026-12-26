@@ -52,6 +52,8 @@ export function FrontLine({ war, faction, signedIn, replay }: { war: War | null;
   const lead = ranked.length > 1 && ranked[0].territories > ranked[1].territories ? ranked[0] : null;
   const contested = war ? war.genres.filter(g => contest(g, !!war.season?.finished).contested).length : 0;
   const finished = war?.season?.finished && war.season.winners.length ? war.season : null;
+  // The last season's winners are featured until the next one ends (docs/FACTIONS.md, "Rewards").
+  const champions = war?.season && !war.season.finished ? war.previous_winners : [];
   // Weeks run from the season start; the first may be partial.
   const week = war?.season && war.week ? Math.max(1, Math.ceil((Date.parse(war.week.ends_at) - Date.parse(war.season.starts_at)) / (7 * 86_400_000))) : null;
   const headline = !war ? "Three factions. One war for every category."
@@ -65,10 +67,12 @@ export function FrontLine({ war, faction, signedIn, replay }: { war: War | null;
     : signedIn ? "You haven\u2019t picked a side yet. Choose the faction that sounds like you."
       : "Pick a side, and everything you stream, watch and chat takes ground for it.";
   return <section className="front-line frame" aria-labelledby="front-line-title">
+    {champions.length > 0 && <i className="season-reveal-rule" aria-hidden="true">{champions.map(w => <span key={w} data-theme={w} />)}</i>}
     <div className="front-line-crests">{faction
       ? <Link href={`/factions/${faction}`} aria-label={`${factionInfo(faction).name} hub`}><Crest faction={faction} size={48} /></Link>
       : <>{factions.map(f => <Link key={f.slug} className="pick-side" data-theme={f.slug} href={signedIn ? `/welcome?pick=${f.slug}` : `/signup?faction=${f.slug}`} aria-label={`Enlist in ${f.name}`} title={`Enlist in ${f.name}`}><Crest faction={f.slug} size={40} /></Link>)}<span className="pick-side-caption">Pick a side</span></>}</div>
-    <div className="front-line-status">{war?.season && <span className="eyebrow">Season {war.season.number}{week ? ` · Week ${week}` : ""}</span>}<h2 id="front-line-title" tabIndex={-1}>{headline}</h2><p>{sub}{replay && <> {replay}</>}</p></div>
+    <div className="front-line-status">{war?.season && <span className="eyebrow">Season {war.season.number}{week ? ` · Week ${week}` : ""}</span>}<h2 id="front-line-title" tabIndex={-1}>{headline}</h2><p>{sub}{replay && <> {replay}</>}</p>
+      {champions.length > 0 && <div className="front-line-champions"><span>Season {war!.season!.number - 1} {champions.length === 1 ? "champion" : "champions"}</span>{champions.map(w => <Link key={w} data-theme={w} href={`/factions/${w}`}><Crest faction={w} size={24} />{factionInfo(w).name}</Link>)}</div>}</div>
     {total > 0 && <div className="front-line-bar" aria-label="Territories held this season">
       {board.map(s => <span key={s.faction} data-theme={s.faction} style={{ flexGrow: Math.max(s.territories, 0.0001) }}><i aria-hidden="true" /><small>{factionInfo(s.faction).name} {s.territories}</small></span>)}
     </div>}

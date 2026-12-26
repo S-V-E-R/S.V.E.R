@@ -1144,7 +1144,9 @@ async fn exercise(app: App) {
     for (faction, title, body, badge, _) in &notices {
         assert_eq!(title, "Season 1 is over: Myria won");
         let result = match (faction.as_str(), badge) {
-            (_, true) => "Your side won, and the Season 1 badge is on your profile.",
+            (_, true) => {
+                "Your side won. The Season 1 badge is on your profile, and 100 bonus Valor is on its way to your wallet."
+            }
             ("myria", false) => "Your side won.",
             _ => "Next season, the map is redrawn.",
         };
@@ -1212,6 +1214,12 @@ async fn exercise(app: App) {
     assert_eq!(new.number, 2);
     let reset:bool=sqlx::query_scalar("SELECT bool_and(t.holder IS NOT DISTINCT FROM g.home) FROM faction_territories t JOIN faction_genres g ON g.id=t.genre WHERE t.season_id=$1").bind(new.id).fetch_one(&mut *db).await.unwrap();
     assert!(reset);
+    // Home features last season's winners from this for the whole season.
+    let war = read::war_data(&mut db, &app, new.ends_at - Duration::hours(1))
+        .await
+        .unwrap();
+    assert_eq!(war["season"]["finished"], false);
+    assert_eq!(war["previous_winners"], json!(["myria"]));
     drop(db);
     // Down for longer than the next break: season 3 has already started, so nobody is told that
     // switching is open.
@@ -1225,8 +1233,128 @@ async fn exercise(app: App) {
     assert!(sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM faction_influence WHERE user_id IS NULL AND faction='glint')").fetch_one(&app.db).await.unwrap());
 }
 
+/// The path production takes at a season's end, on the real clock: the background job, a failed
+/// checkpoint, its retry, and the bonus Valor.
+async fn season_end(app: App) {
+    let start = app.config.factions.starts_at.unwrap();
+    advance(&app, start + Duration::hours(1)).await;
+    sql(&app.db, "UPDATE faction_seasons SET hill='unused'").await;
+    let mut db = app.db.acquire().await.unwrap();
+    let season = engine::latest(&mut db).await.unwrap().unwrap();
+    drop(db);
+    for (n, faction) in ["glint", "glint", "aetheron", "glint"].iter().enumerate() {
+        fixture(&app, n, Some(faction)).await;
+    }
+    // Every weekly checkpoint, then the last battle: Glint takes one Aetheron genre, so it holds
+    // six and wins. Member 3 is on the winning side but earned nothing.
+    let last_day = season.ends_at - Duration::minutes(1);
+    advance(&app, last_day).await;
+    sqlx::query("INSERT INTO faction_influence(event_key,user_id,faction,week_id,genre,source,points,happened_at) SELECT 'end-'||n,'faction-user-'||n,CASE WHEN n=2 THEN 'aetheron' ELSE 'glint' END,(SELECT id FROM faction_weeks WHERE completed_at IS NULL),'art','watch',CASE WHEN n=2 THEN 10 ELSE 500 END,$1 FROM generate_series(0,2) n")
+        .bind(last_day).execute(&app.db).await.unwrap();
+
+    // The checkpoint can't finish. Pages, chat and playback carry on, and earn nothing meanwhile.
+    sql(&app.db, "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$").await;
+    sql(&app.db, "CREATE TRIGGER refuse BEFORE INSERT ON faction_rewards FOR EACH ROW EXECUTE FUNCTION refuse()").await;
+    assert!(engine::tick(&app).await.is_err());
+    let failed: (i32, bool) = sqlx::query_as(
+        "SELECT attempts,last_error IS NOT NULL FROM faction_weeks WHERE completed_at IS NULL",
+    )
+    .fetch_one(&app.db)
+    .await
+    .unwrap();
+    assert_eq!(failed, (1, true), "staff see the failure");
+    let mut tx = app.db.begin().await.unwrap();
+    let points = influence::discord(&app, &mut tx, "faction-user-0", "art", "during-failure")
+        .await
+        .unwrap();
+    assert_eq!(points, 0);
+    tx.commit()
+        .await
+        .expect("the caller's own work still commits");
+    let (code, war) = call(&app, "GET", "/api/factions/war", None, Value::Null).await;
+    assert_eq!(code, StatusCode::OK, "{war}");
+    assert_eq!(war["season"]["finished"], false, "nothing half-done shows");
+
+    // The next pass finishes it, whole and once.
+    sql(&app.db, "DROP TRIGGER refuse ON faction_rewards").await;
+    engine::tick(&app).await.unwrap();
+    engine::tick(&app).await.unwrap();
+    let mut db = app.db.acquire().await.unwrap();
+    let ended = engine::latest(&mut db).await.unwrap().unwrap();
+    assert_eq!((ended.number, ended.winners), (1, vec!["glint".into()]));
+    assert!(ended.finished_at.is_some());
+    let rewarded: Vec<(String, bool)> =
+        sqlx::query_as("SELECT user_id,valor_pending FROM faction_rewards ORDER BY user_id")
+            .fetch_all(&mut *db)
+            .await
+            .unwrap();
+    assert_eq!(
+        rewarded,
+        [
+            ("faction-user-0".to_string(), true),
+            ("faction-user-1".to_string(), true)
+        ]
+    );
+
+    // With no amount set, rewards stay owed.
+    let mut unset = app.config.as_ref().clone();
+    unset.factions.season_valor = 0;
+    let unset = App::new(app.db.clone(), unset).await.unwrap();
+    engine::pay_rewards(&unset).await.unwrap();
+    let balance = async |n: usize| {
+        let mut db = app.db.acquire().await.unwrap();
+        crate::ledger::balance(&mut db, &format!("valor:faction-user-{n}"), "valor")
+            .await
+            .unwrap()
+    };
+    assert_eq!(balance(0).await, 0);
+    // Set, each winner is paid once, however often it runs; a restricted one once that lifts.
+    sql(&app.db, "UPDATE profiles SET restricted_until=now()+interval '1 day' WHERE user_id='faction-user-1'").await;
+    let (a, b) = tokio::join!(engine::pay_rewards(&app), engine::pay_rewards(&app));
+    a.unwrap();
+    b.unwrap();
+    assert_eq!((balance(0).await, balance(1).await), (100, 0));
+    sql(
+        &app.db,
+        "UPDATE profiles SET restricted_until=NULL WHERE user_id='faction-user-1'",
+    )
+    .await;
+    engine::pay_rewards(&app).await.unwrap();
+    engine::pay_rewards(&app).await.unwrap();
+    assert_eq!((balance(0).await, balance(1).await), (100, 100));
+    assert_eq!(
+        (balance(2).await, balance(3).await),
+        (0, 0),
+        "not the losing side, nor a winner who earned no influence"
+    );
+    assert_eq!(
+        crate::ledger::balance(&mut db, "valor:rewards", "valor")
+            .await
+            .unwrap(),
+        -200
+    );
+    let owed: i64 = sqlx::query_scalar("SELECT count(*) FROM faction_rewards WHERE valor_pending")
+        .fetch_one(&mut *db)
+        .await
+        .unwrap();
+    assert_eq!(owed, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn faction_lifecycle_permissions_and_replay() {
+    isolated(Utc::now() - Duration::hours(1), exercise).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn season_end_job_recovers_and_pays_once() {
+    // Three months and a day ago: the season ended one to four days ago, inside its break.
+    let start = Utc::now() - chrono::Months::new(3) - Duration::days(1);
+    isolated(start, season_end).await;
+}
+/// Runs `body` in its own schema, with a season that starts at `starts_at`.
+async fn isolated<F: Future<Output = ()> + Send + 'static>(
+    starts_at: DateTime<Utc>,
+    body: fn(App) -> F,
+) {
     let url = std::env::var("DATABASE_URL").expect("Use scripts/dev.ps1 test");
     let parsed = url::Url::parse(&url).unwrap();
     assert_eq!(parsed.path(), "/sver_rebuild");
@@ -1261,7 +1389,7 @@ async fn faction_lifecycle_permissions_and_replay() {
         .unwrap();
     let mut config = crate::Config::from_env().unwrap();
     config.factions = Tuning {
-        starts_at: Some(Utc::now() - Duration::hours(1)),
+        starts_at: Some(starts_at),
         points_per_second: [100, 50],
         chat_points: 2,
         supporter_points: 2,
@@ -1273,7 +1401,7 @@ async fn faction_lifecycle_permissions_and_replay() {
         ..Tuning::default()
     };
     let app = App::new(db.clone(), config).await.unwrap();
-    let result = tokio::spawn(exercise(app)).await;
+    let result = tokio::spawn(body(app)).await;
     db.close().await;
     sql(
         &admin,

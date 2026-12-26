@@ -1,11 +1,11 @@
 use super::{FACTIONS, Tuning};
 use crate::{
-    App,
+    App, ledger,
     profiles::{self, Res},
 };
 use chrono::{DateTime, Datelike, Duration, Months, Utc};
 use serde_json::{Value, json};
-use sqlx::{FromRow, PgConnection};
+use sqlx::{Connection, FromRow, PgConnection};
 
 #[derive(FromRow, Clone)]
 pub(super) struct Season {
@@ -43,7 +43,7 @@ pub(super) async fn catch_up(app: &App) -> Res<()> {
         .await?;
     if locked {
         let at = now(&mut tx).await?;
-        advance(&mut tx, &app.config.factions, at).await?;
+        try_advance(&mut tx, &app.config.factions, at).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -119,7 +119,7 @@ pub(super) async fn advance(db: &mut PgConnection, tuning: &Tuning, at: DateTime
                 let next = create_week(db, &season, week.ends_at).await?;
                 elect(db, week.id, next).await?;
             } else {
-                finish(db, &season, at).await?;
+                finish(db, tuning, &season, at).await?;
                 season.finished_at = Some(at);
             }
             continue;
@@ -129,6 +129,24 @@ pub(super) async fn advance(db: &mut PgConnection, tuning: &Tuning, at: DateTime
             continue;
         }
         break;
+    }
+    Ok(())
+}
+
+/// `advance` for work that must not fail with it (chat, playback, payments, pages): a checkpoint
+/// that fails is undone alone and logged, and `tick` retries it. Nothing counts until it succeeds,
+/// because the week that ended is still the open one.
+pub(super) async fn try_advance(
+    db: &mut PgConnection,
+    tuning: &Tuning,
+    at: DateTime<Utc>,
+) -> Res<()> {
+    let mut step = db.begin().await?;
+    if advance(&mut step, tuning, at).await.is_ok() {
+        step.commit().await?;
+    } else {
+        step.rollback().await?;
+        eprintln!("faction_event=checkpoint outcome=left_to_tick");
     }
     Ok(())
 }
@@ -288,7 +306,12 @@ async fn elect(db: &mut PgConnection, previous: i64, next: i64) -> Res<()> {
     }
     Ok(())
 }
-async fn finish(db: &mut PgConnection, season: &Season, at: DateTime<Utc>) -> Res<()> {
+async fn finish(
+    db: &mut PgConnection,
+    tuning: &Tuning,
+    season: &Season,
+    at: DateTime<Utc>,
+) -> Res<()> {
     let counts: Vec<(String,i64)> = sqlx::query_as("SELECT holder,count(*) FROM faction_territories WHERE season_id=$1 AND holder IS NOT NULL GROUP BY holder")
         .bind(season.id).fetch_all(&mut *db).await?;
     let history: Vec<(String,i64)> = sqlx::query_as("SELECT h,count(*) FROM faction_weeks w CROSS JOIN LATERAL jsonb_array_elements(w.result->'genres') g CROSS JOIN LATERAL (SELECT CASE WHEN g ? 'previous_holder' THEN g->>'previous_holder' ELSE g->>'holder' END AS h) x WHERE w.season_id=$1 AND h IS NOT NULL GROUP BY 1")
@@ -336,11 +359,22 @@ async fn finish(db: &mut PgConnection, season: &Season, at: DateTime<Utc>) -> Re
     } else {
         String::new()
     };
+    let badge = if tuning.season_valor > 0 {
+        format!(
+            "Your side won. The Season {} badge is on your profile, and {} bonus Valor is on its way to your wallet.",
+            season.number, tuning.season_valor
+        )
+    } else {
+        format!(
+            "Your side won, and the Season {} badge is on your profile.",
+            season.number
+        )
+    };
     sqlx::query("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload) SELECT gen_random_uuid()::text,m.user_id,'season',m.user_id,'season:'||$1,jsonb_build_object('title',$2::text,'body',CASE WHEN r.user_id IS NOT NULL THEN $3 WHEN m.faction=ANY($4) THEN 'Your side won.' ELSE 'Next season, the map is redrawn.' END||$5,'url','/war-map')
         FROM faction_members m JOIN channel_users c ON c.id=m.user_id AND c.eligible LEFT JOIN faction_rewards r ON r.season_id=$1 AND r.user_id=m.user_id ON CONFLICT DO NOTHING")
         .bind(season.id)
         .bind(format!("Season {} is over: {} won", season.number, super::names(&winners)))
-        .bind(format!("Your side won, and the Season {} badge is on your profile.", season.number))
+        .bind(badge)
         .bind(&winners)
         .bind(switching)
         .execute(db).await?;
@@ -364,6 +398,47 @@ pub async fn tick(app: &App) -> Res<()> {
             Err(error)
         }
     }
+}
+
+/// Credits the bonus Valor of every season reward still owed, once an amount is set. It runs apart
+/// from the checkpoint and holds no war lock: a tribute takes its wallet's lock before the war's.
+pub async fn pay_rewards(app: &App) -> Res<()> {
+    let valor = app.config.factions.season_valor;
+    if valor == 0 {
+        return Ok(());
+    }
+    // A member restricted since the season ended is paid if the restriction lifts.
+    let due: Vec<(i64, String)> = sqlx::query_as("SELECT r.season_id,r.user_id FROM faction_rewards r JOIN channel_users c ON c.id=r.user_id AND c.eligible WHERE r.valor_pending ORDER BY r.season_id,r.user_id LIMIT 500")
+        .fetch_all(&app.db).await?;
+    for (season, user) in due {
+        // One member's failure never holds up the others.
+        if pay_reward(app, season, &user, valor).await.is_err() {
+            eprintln!("faction_event=season_valor outcome=retry");
+        }
+    }
+    Ok(())
+}
+async fn pay_reward(app: &App, season: i64, user: &str, valor: i64) -> Res<()> {
+    let wallet = format!("valor:{user}");
+    let mut tx = app.db.begin().await?;
+    ledger::lock(&mut tx, &wallet).await?;
+    let owed = sqlx::query("UPDATE faction_rewards SET valor_pending=false WHERE season_id=$1 AND user_id=$2 AND valor_pending")
+        .bind(season).bind(user).execute(&mut *tx).await?.rows_affected();
+    if owed == 1 {
+        ledger::post(
+            &mut tx,
+            "season_reward",
+            &format!("season:{season}:{user}"),
+            json!({"user": user, "season": season, "valor": valor}),
+            &[
+                (&wallet, "valor", valor),
+                ("valor:rewards", "valor", -valor),
+            ],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]

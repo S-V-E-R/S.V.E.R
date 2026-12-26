@@ -80,6 +80,15 @@ const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote
   assert.match(await page(over(["myria", "glint"])), /Myria and Glint share the light\./);
   assert.match(await page({ ...base, season: { ...season, number: 2 }, previous_winners: ["myria", "glint"] }), /Season 1 was won by Myria and Glint\./);
 
+  // Home features the last season's winners all through the next one, never before there are any or in the break.
+  const home = w => show(h(standings.FrontLine, { war: w, faction: "myria", signedIn: true }));
+  const next = winners => ({ ...base, genres: [], season: { ...season, number: 2 }, previous_winners: winners });
+  assert.match(await home(next(["glint"])), /Season 1 championGlint/);
+  assert.equal(document.querySelector(".front-line-champions a").getAttribute("href"), "/factions/glint");
+  assert.match(await home(next(["myria", "glint"])), /Season 1 championsMyriaGlint/);
+  assert.doesNotMatch(await home({ ...base, genres: [] }), /champion/);
+  assert.doesNotMatch(await home({ ...over(["myria"]), genres: [], previous_winners: ["glint"] }), /champion/);
+
   // A member's hub left open across the season's end: nothing to vote for in the last battle, nor in the break.
   const hub = (votingOpen, lastBattle) => show(h(FactionCommunity, { faction: "myria", genres, votingOpen, lastBattle }));
   assert.match(await hub(true, false), /Vote for next week’s target\. Voting closes Jan 4, 2027, 10:13 PM.*Closes Jan 4, 2027, 10:13 PM.*Stand for election/);

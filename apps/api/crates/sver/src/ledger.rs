@@ -2,7 +2,8 @@
 //! the sum of its entries; positive means held by that account. The database rejects a
 //! transaction whose entries don't sum to zero per unit, and entries can't be changed afterwards.
 //!
-//! Accounts: `valor:<user>` (Purchased Valor), `valor:issued` (Valor sold), `valor:spent`;
+//! Accounts: `valor:<user>` (Purchased Valor), `valor:issued` (Valor sold), `valor:spent`,
+//! `valor:rewards` (season rewards given);
 //! `usd:stripe` (cash collected), `usd:sales`, `usd:platform`, `usd:earnings:<user>` (owed to a
 //! creator). USD is in tenths of a cent.
 use crate::profiles::Res;
