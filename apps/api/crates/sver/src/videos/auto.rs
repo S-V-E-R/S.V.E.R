@@ -426,7 +426,7 @@ pub fn loudest(pcm: &[u8]) -> Option<f32> {
 /// while copying is stalled: the recording's end is old then). One
 /// of a kind every 35 seconds: a win stays on screen and a loud fight goes on for many segments. An
 /// endgame moves along with its last count instead, so it is clipped once, when the count stops.
-/// `levels` are a loud moment's own and the stream's usual one.
+/// `levels` are a loud moment's own and the stream's usual one, or a reaction's voice and game sound.
 pub async fn moment(
     app: &App,
     broadcast: &str,
@@ -435,6 +435,11 @@ pub async fn moment(
     at: Option<i64>,
     levels: Option<(f32, f32)>,
 ) -> Res<()> {
+    let (volume, lift) = if kind == "reaction" {
+        (None, levels)
+    } else {
+        (levels, None)
+    };
     if kind == "endgame" {
         let moved = sqlx::query("UPDATE auto_moments SET at_ms=$2,end_ms=$2+$3,title=$4,created_at=now() WHERE broadcast_id=$1 AND kind='endgame' AND outcome='PENDING' AND at_ms BETWEEN $2-$5 AND $2")
             .bind(broadcast).bind(at).bind(AFTER_MS).bind(title).bind(LENGTH_MS)
@@ -444,21 +449,23 @@ pub async fn moment(
         }
     }
     sqlx::query(
-        "INSERT INTO auto_moments(broadcast_id,video_id,kind,title,at_ms,end_ms,level_db,usual_db)
-         SELECT v.broadcast_id,v.id,$2,$3,m.at,m.at+CASE WHEN $4::bigint IS NULL THEN 0 ELSE $5::bigint END,$6,$7
+        "INSERT INTO auto_moments(broadcast_id,video_id,kind,title,at_ms,end_ms,level_db,usual_db,voice_sd,game_sd)
+         SELECT v.broadcast_id,v.id,$2,$3,m.at,m.at+CASE WHEN $4::bigint IS NULL THEN 0 ELSE $5::bigint END,$6,$7,$9,$10
          FROM videos v LEFT JOIN video_settings s ON s.owner_id=v.owner_id,
          LATERAL (SELECT coalesce($4,(SELECT max(g.start_ms+g.duration_ms) FROM video_segments g JOIN video_objects o ON o.key=g.object_key WHERE g.video_id=v.id AND o.ready AND g.wall_start+make_interval(secs=>g.duration_ms/1000.0)>now()-interval '60 seconds')) AS at) m
          WHERE v.broadcast_id=$1 AND v.kind='VOD' AND v.status='RECORDING' AND coalesce(s.auto_clips,true) AND m.at IS NOT NULL
-         AND NOT EXISTS(SELECT 1 FROM auto_moments a WHERE a.video_id=v.id AND a.kind=$2 AND abs(a.at_ms-m.at)<$8)",
+         AND NOT EXISTS(SELECT 1 FROM auto_moments a WHERE a.video_id=v.id AND a.kind=$2 AND a.outcome<>'UNBACKED' AND abs(a.at_ms-m.at)<$8)",
     )
     .bind(broadcast)
     .bind(kind)
     .bind(title)
     .bind(at)
     .bind(AFTER_MS)
-    .bind(levels.map(|l| l.0))
-    .bind(levels.map(|l| l.1))
+    .bind(volume.map(|l| l.0))
+    .bind(volume.map(|l| l.1))
     .bind(LENGTH_MS)
+    .bind(lift.map(|l| l.0))
+    .bind(lift.map(|l| l.1))
     .execute(&app.db)
     .await?;
     Ok(())
@@ -490,6 +497,52 @@ pub async fn decide(app: &App) -> Res<()> {
     Ok(())
 }
 
+/// What else was going on around a reaction.
+#[derive(sqlx::FromRow)]
+struct Context {
+    voice: f32,
+    game: f32,
+    /// The last raid, subscription, tribute or Skill from 30 seconds before to 5 after. Not follows:
+    /// they come all the time.
+    alert: Option<String>,
+    /// People chatting from 15 seconds before to 10 after, and their usual number.
+    chat: f64,
+    usual_chat: f64,
+}
+impl Context {
+    /// The clip's title when something besides the voice stood out.
+    fn backing(&self) -> Option<String> {
+        if let Some(alert) = &self.alert {
+            let what = match alert.as_str() {
+                "sub" => "subscription",
+                "skill" => "Skill",
+                other => other,
+            };
+            return Some(format!("Reaction to a {what}"));
+        }
+        if self.chat >= 3.0 && self.chat >= 2.0 * self.usual_chat {
+            return Some("Reaction while chat goes off".into());
+        }
+        (self.game >= 2.0).then(|| "Reaction to a loud moment".into())
+    }
+}
+/// None for anything but a reaction whose app said how strong it was.
+async fn context(db: &mut PgConnection, moment: i64, owner: &str) -> Res<Option<Context>> {
+    // shortcut: usual chat is always over 10 minutes, so it reads low early in a stream; divide by
+    // the time live if early reactions make too many clips.
+    Ok(sqlx::query_as(
+        "SELECT m.voice_sd AS voice,coalesce(m.game_sd,0) AS game,
+           (SELECT a.kind FROM stream_activity a WHERE a.channel_id=$2 AND a.kind<>'follow' AND a.created_at BETWEEN m.created_at-interval '30 seconds' AND m.created_at+interval '5 seconds' ORDER BY a.id DESC LIMIT 1) AS alert,
+           (SELECT count(DISTINCT c.author_id) FROM chat_messages c WHERE c.channel_id=$2 AND c.author_id<>$2 AND c.deleted_at IS NULL AND c.created_at BETWEEN m.created_at-interval '15 seconds' AND m.created_at+interval '10 seconds')::float8 AS chat,
+           (SELECT count(DISTINCT (c.author_id,floor(extract(epoch FROM m.created_at-c.created_at)/25))) FROM chat_messages c WHERE c.channel_id=$2 AND c.author_id<>$2 AND c.deleted_at IS NULL AND c.created_at>=m.created_at-interval '615 seconds' AND c.created_at<m.created_at-interval '15 seconds')::float8/24 AS usual_chat
+         FROM auto_moments m WHERE m.id=$1 AND m.kind='reaction' AND m.voice_sd IS NOT NULL",
+    )
+    .bind(moment)
+    .bind(owner)
+    .fetch_optional(db)
+    .await?)
+}
+
 async fn clip(app: &App, id: i64) -> Res<()> {
     let t = &app.config.videos.tuning;
     let mut tx = app.db.begin().await?;
@@ -504,7 +557,7 @@ async fn clip(app: &App, id: i64) -> Res<()> {
     .bind(WAIT)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((video, kind, title, at, end, young)) = row else {
+    let Some((video, kind, mut title, at, end, young)) = row else {
         return Ok(());
     };
     let source: Option<Video> = sqlx::query_as(
@@ -523,10 +576,20 @@ async fn clip(app: &App, id: i64) -> Res<()> {
                 .bind(&source.id).fetch_one(&mut *tx).await?;
             let heard: bool = sqlx::query_scalar("SELECT coalesce(v.voice_at>m.created_at-interval '3 minutes',false) FROM videos v,auto_moments m WHERE v.id=$1 AND m.id=$2")
                 .bind(&source.id).bind(id).fetch_one(&mut *tx).await?;
+            let mut unbacked = false;
+            if let Some(context) = context(&mut tx, id, owner).await? {
+                let backing = context.backing();
+                unbacked = backing.is_none() && context.voice < t.auto_reaction_alone_sd;
+                if let Some(backing) = backing {
+                    title = backing;
+                }
+            }
             if !settings(&mut tx, owner).await?.auto_clips {
                 Err("OFF")
             } else if kind == "loud" && heard {
                 Err("REACTIONS_ONLY")
+            } else if unbacked {
+                Err("UNBACKED")
             } else if recent >= t.auto_clips_per_hour {
                 Err("HOURLY_CAP")
             } else {
@@ -552,12 +615,15 @@ async fn clip(app: &App, id: i64) -> Res<()> {
         Ok(clip) => ("SUGGESTED", Some(clip)),
         Err(why) => (*why, None),
     };
-    sqlx::query("UPDATE auto_moments SET outcome=$2,clip_id=$3,decided_at=now() WHERE id=$1")
-        .bind(id)
-        .bind(outcome)
-        .bind(clip)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE auto_moments SET outcome=$2,clip_id=$3,title=$4,decided_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .bind(outcome)
+    .bind(clip)
+    .bind(&title)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     eprintln!("auto_clip_event=decided kind={kind} outcome={outcome}");
     Ok(())

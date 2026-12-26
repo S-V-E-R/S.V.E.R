@@ -1,25 +1,41 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { obsAuth, peaks, Voice } from "./obs-mic.ts";
+import { obsAuth, peaks, Voice, type Reaction } from "./obs-mic.ts";
 
-/** Feeds one level every 50 ms for `seconds`; how many reactions it saw. */
-function feed(voice: Voice, clock: { t: number }, peak: number, seconds: number) {
-  let seen = 0;
-  for (let i = 0; i < seconds * 20; i++) if (voice.level(peak, clock.t += 0.05)) seen++;
+/** Feeds levels every 50 ms for `seconds`; the reactions seen. `talk` gives the voice's peak at a time. */
+function feed(voice: Voice, clock: { t: number }, talk: number | ((t: number) => number), game: number, seconds: number) {
+  const seen: Reaction[] = [];
+  for (let i = 0; i < seconds * 20; i++) {
+    clock.t += 0.05;
+    const reaction = voice.level(typeof talk === "number" ? talk : talk(clock.t), game, clock.t);
+    if (reaction) seen.push(reaction);
+  }
   return seen;
 }
+/** Speech: words and pauses, some sentences louder than others (about 3 dB either way). */
+const speech = (t: number) => t % 1.5 > 1.1 ? 0.01 : 0.3 * 10 ** (3 * Math.sin(t / 7) / 20);
 
-test("a shout over the usual voice is one reaction; a knock or talking after silence is none", () => {
+test("a shout over the usual voice is one reaction; ordinary talk, a knock or silence is none", () => {
   const voice = new Voice(), clock = { t: 0 };
-  assert.equal(feed(voice, clock, 0, 60), 0);
+  assert.equal(feed(voice, clock, 0, 0.1, 60).length, 0);
   assert.equal(voice.hearing(clock.t), false, "a silent mic is not listened to");
-  assert.equal(feed(voice, clock, 0.4, 60), 0, "talking for the first time");
+  assert.equal(feed(voice, clock, speech, 0.1, 300).length, 0, "talking");
   assert.equal(voice.hearing(clock.t), true);
-  assert.equal(feed(voice, clock, 1, 0.1), 0, "a knock");
-  assert.equal(feed(voice, clock, 0.4, 10), 0);
-  assert.equal(feed(voice, clock, 0.95, 4), 1);
-  feed(voice, clock, 0, 601);
-  assert.equal(voice.hearing(clock.t), false, "muted for 10 minutes");
+  assert.equal(feed(voice, clock, 1, 0.1, 0.1).length, 0, "a knock");
+  assert.equal(feed(voice, clock, speech, 0.1, 20).length, 0);
+  const [shout, ...more] = feed(voice, clock, 0.95, 0.1, 4).concat(feed(voice, clock, speech, 0.1, 10));
+  assert.equal(more.length, 0);
+  assert.ok(shout.voice >= 3 && shout.game < 2, JSON.stringify(shout));
+  feed(voice, clock, 0, 0.1, 601);
+  assert.equal(voice.hearing(clock.t), false, "quiet for 10 minutes");
+});
+
+test("the game getting loud just before is part of the reaction, and none by itself", () => {
+  const voice = new Voice(), clock = { t: 0 };
+  feed(voice, clock, speech, 0.1, 120);
+  assert.equal(feed(voice, clock, speech, 0.6, 3).length, 0, "the streamer isn't bothered");
+  const [shout] = feed(voice, clock, 0.95, 0.1, 4).concat(feed(voice, clock, speech, 0.1, 5));
+  assert.ok(shout.game >= 2, JSON.stringify(shout));
 });
 
 test("a muted source is not a quiet one", () => {
