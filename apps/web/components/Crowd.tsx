@@ -152,7 +152,7 @@ export function Crowd({ username, signedIn }: { username: string; signedIn?: boo
   };
   const surgeLeft = state.surge ? Math.max(0, Math.ceil((Date.parse(state.surge.ends_at) - now) / 1000)) : 0;
   return <div className="crowd">
-    {state.surge && <p className="surge-banner" role="status"><strong>Surge level {state.surge.level}</strong> · {state.surge.participants} taking part{state.surge.level < 5 && <> · next level at {state.surge.threshold * (state.surge.level + 1)}</>} · <span aria-live="off">{Math.floor(surgeLeft / 60)}:{String(surgeLeft % 60).padStart(2, "0")} left</span></p>}
+    {state.surge && <p className="surge-banner" role="status"><strong>Surge level {state.surge.level}</strong> · {state.surge.participants} taking part{state.surge.level < 5 && <> · next level at {state.surge.threshold * (state.surge.level + 1)}</>}<span aria-hidden="true"> · {Math.floor(surgeLeft / 60)}:{String(surgeLeft % 60).padStart(2, "0")} left</span><span className="sr-only"> · ends at {new Date(state.surge.ends_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</span></p>}
     {state.rally && <section className="crowd-card panel" aria-label="Faction rally">
       <span className="eyebrow">Faction rally</span>
       <p className="muted small rally-note">Viewers rally for their side on this stream.</p>

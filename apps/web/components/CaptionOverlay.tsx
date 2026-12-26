@@ -48,7 +48,8 @@ export function CaptionOverlay({ video, on, channel, isOwner }: { video: RefObje
     if (!element) return;
     const tracks = element.textTracks;
     const update = () => {
-      const fullscreen = document.fullscreenElement === element;
+      // iPhone Safari's fullscreen is the video's own (webkitDisplayingFullscreen), not the page's.
+      const fullscreen = document.fullscreenElement === element || !!(element as HTMLVideoElement & { webkitDisplayingFullscreen?: boolean }).webkitDisplayingFullscreen;
       const text: string[] = [];
       for (const t of Array.from(tracks)) {
         if (t.kind !== "captions" && t.kind !== "subtitles") continue;
@@ -61,9 +62,13 @@ export function CaptionOverlay({ video, on, channel, isOwner }: { video: RefObje
     attach();
     tracks.addEventListener("addtrack", attach);
     document.addEventListener("fullscreenchange", update);
+    element.addEventListener("webkitbeginfullscreen", update);
+    element.addEventListener("webkitendfullscreen", update);
     return () => {
       tracks.removeEventListener("addtrack", attach);
       document.removeEventListener("fullscreenchange", update);
+      element.removeEventListener("webkitbeginfullscreen", update);
+      element.removeEventListener("webkitendfullscreen", update);
       for (const t of Array.from(tracks)) t.oncuechange = null;
     };
   }, [video, on]);
