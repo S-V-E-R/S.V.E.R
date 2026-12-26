@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { Alert, FlatList, RefreshControl, StyleSheet, View } from "react-native";
+import { Alert, FlatList, Linking, RefreshControl, StyleSheet, View } from "react-native";
 import { router } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { send } from "../../src/api";
@@ -11,20 +11,24 @@ import { liveFirst } from "../../src/streams";
 import { bg, space } from "../../src/theme";
 import { isHomeFeed, streamCards, type ChannelChip, type StreamCard as Card } from "../../src/types";
 import { Button, CardSkeleton, EmptyState, Notice, PageHead, RowSkeleton, Screen, SectionHead } from "../../src/ui";
+import { manageUrl } from "../../src/urls";
 
 type Row = {
   user: ChannelChip & { live?: boolean; direct_follow?: boolean };
   followed_at: string;
   guilds?: { name: string; slug: string }[] | null;
 };
+/** A channel this account moderates (GET /api/me/moderating, live first). */
+type Moderated = ChannelChip & { username: string; live?: boolean };
 type Page = { items: Row[]; next_cursor: string | null };
 
-/** docs/DESIGN.md "Following": who's live as stream cards, then every followed channel, live first. */
+/** docs/DESIGN.md "Following": who's live as stream cards, the channels you moderate, then every followed channel, live first. */
 export default function FollowingScreen() {
   const insets = useSafeAreaInsets();
   const { account, colors } = useAuth();
   const [rows, setRows] = useState<Row[]>([]);
   const [live, setLive] = useState<Card[]>([]);
+  const [moderated, setModerated] = useState<Moderated[]>([]);
   const [minute, setMinute] = useState(0);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -52,6 +56,8 @@ export default function FollowingScreen() {
         setLive(streamCards(home.data.following));
         setMinute(Math.floor(Date.now() / 60000));
       }),
+      // Like the live cards: a failed fetch keeps the last list.
+      send<{ channels: Moderated[] }>("GET", "/api/me/moderating").then(mine => { if (mine.ok) setModerated(mine.data.channels); }),
     ]);
   }, [account, load]);
   useLoad(first, 60000);
@@ -93,6 +99,15 @@ export default function FollowingScreen() {
       {loading ? <><CardSkeleton /><CardSkeleton /></> : null}
       {live.length ? <SectionHead title="Live" /> : null}
       {live.map(stream => <StreamCard key={stream.username} stream={stream} size="full" minute={minute} viewerFaction={account?.faction ?? null} />)}
+      {account && moderated.length ? <SectionHead title="You moderate" /> : null}
+      {account && moderated.length ? <View>{moderated.map(channel => (
+        <View key={channel.username} style={styles.row}>
+          <View style={styles.grow}>
+            <ChannelRow user={channel} live={channel.live} meta={`@${channel.username}`} onPress={() => router.push(`/watch/${channel.username}`)} />
+          </View>
+          <View><Button label="Manage" accessibilityLabel={`Manage ${channel.display_name} on sver.tv`} tone="quiet" compact onPress={() => { void Linking.openURL(manageUrl(channel.username)); }} /></View>
+        </View>
+      ))}</View> : null}
       {loading || rows.length ? <SectionHead title="Channels" /> : null}
       {loading ? <><RowSkeleton /><RowSkeleton /><RowSkeleton /><RowSkeleton /></> : null}
     </View>

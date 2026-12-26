@@ -21,6 +21,11 @@ export function takeItDownUrl(item?: { type: string; id: string }): string {
   return `${webOrigin}/take-it-down?location=${encodeURIComponent(location)}`;
 }
 
+/** A channel's rules, bans and moderation log: Creator Studio's Chat page, which stays on the website. */
+export function manageUrl(username: string): string {
+  return `${webOrigin}/studio/chat?channel=${encodeURIComponent(username)}`;
+}
+
 export function crestUrl(slug: string): string {
   return `${webOrigin}/factions/${slug}.webp`;
 }
