@@ -15,7 +15,8 @@ import { themeFor } from "../lib/theme";
 import { factionOf } from "../lib/factions";
 import { Crest } from "../components/Crest";
 import { SupporterFrame, type SupporterMarks } from "../components/Supporter";
-import { currentAccount, hasAlerts, seesUrgentRemovals } from "./session";
+import { ModeratingSide } from "../components/Moderating";
+import { currentAccount, hasAlerts, moderatedChannels, seesUrgentRemovals } from "./session";
 import { JsonLd } from "../components/JsonLd";
 import { ReferralCapture } from "../components/ReferralCapture";
 import { DEFAULT_IMAGE, SITE_DESCRIPTION, websiteJsonLd } from "../lib/seo";
@@ -50,7 +51,7 @@ async function sidebarLive(signedIn: boolean): Promise<LiveCard[]> {
 
 export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   const account = await currentAccount();
-  const [alerts, live, progress, dms, site, supporter] = await Promise.all([account ? hasAlerts() : false, sidebarLive(!!account), account ? apiGet<{ xp: number; level: number; level_xp: number; next_xp: number | null; title?: string; frame?: number }>("/api/me/progression").then(r => r.data) : null, account ? apiGet<{ unread: number }>("/api/dms/unread").then(r => r.data?.unread ?? 0) : 0, apiGet<{ banner: Banner | null }>("/api/site").then(r => r.data), account ? apiGet<SupporterMarks>("/api/me/supporter").then(r => r.data) : null]);
+  const [alerts, live, progress, dms, site, supporter, moderated] = await Promise.all([account ? hasAlerts() : false, sidebarLive(!!account), account ? apiGet<{ xp: number; level: number; level_xp: number; next_xp: number | null; title?: string; frame?: number }>("/api/me/progression").then(r => r.data) : null, account ? apiGet<{ unread: number }>("/api/dms/unread").then(r => r.data?.unread ?? 0) : 0, apiGet<{ banner: Banner | null }>("/api/site").then(r => r.data), account ? apiGet<SupporterMarks>("/api/me/supporter").then(r => r.data) : null, account ? moderatedChannels() : []]);
   const staff = account ? await seesUrgentRemovals() : false;
   // Platform supporters' player card (docs/SUPPORTERS.md): silver frame and name while subscribed; a Founder number for good.
   const supporterCard = { "data-supporter": supporter?.tier ?? undefined };
@@ -100,6 +101,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
           <span className="side-channel-count"><span className="live-dot" aria-hidden="true" />{s.viewers > 0 ? <>{s.viewers.toLocaleString()}<span className="sr-only"> watching</span></> : "Live"}</span>
         </Link></li>)}</ul>}
     </section>}
+    <ModeratingSide channels={moderated} />
     {/* After the places to go: in the phone drawer the links come first. */}
     {account && <DailyOrders />}
   </>;

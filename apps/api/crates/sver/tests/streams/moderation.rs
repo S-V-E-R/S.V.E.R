@@ -122,6 +122,17 @@ pub async fn exercise(e: &Env) {
         "staff"
     );
 
+    // "Channels you moderate" is per person and empty until appointed; staff aren't listed.
+    let moderating = "/api/me/moderating";
+    assert_eq!(
+        call(e, "GET", moderating, None, Value::Null).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    for person in [&moderator, &staff] {
+        let (_, mine) = call(e, "GET", moderating, Some(person), Value::Null).await;
+        assert_eq!(mine["channels"], json!([]));
+    }
+
     // Appointment: owner only, verified accounts in good standing only.
     assert_eq!(
         call(
@@ -169,6 +180,16 @@ pub async fn exercise(e: &Env) {
         .1["role"],
         "moderator"
     );
+    let (_, mine) = call(e, "GET", moderating, Some(&moderator), Value::Null).await;
+    let names: Vec<&str> = mine["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["username"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Streamer"]);
+    let (_, others) = call(e, "GET", moderating, Some(&outsider), Value::Null).await;
+    assert_eq!(others["channels"], json!([]));
 
     // Deletes: reason required, idempotent, tombstoned out of history; moderators can't delete the owner.
     let (_, posted) = say(e, &chatter, "delete me").await;
@@ -753,6 +774,8 @@ pub async fn exercise(e: &Env) {
         .0,
         StatusCode::FORBIDDEN
     );
+    let (_, mine) = call(e, "GET", moderating, Some(&moderator), Value::Null).await;
+    assert_eq!(mine["channels"], json!([]), "removal takes effect at once");
     let (_, view) = owner(e, "GET", &format!("{BASE}/chat/moderation"), Value::Null).await;
     let actions: Vec<&str> = view["log"]
         .as_array()
