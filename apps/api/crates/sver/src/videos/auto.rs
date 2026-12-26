@@ -5,6 +5,9 @@
 //! - loud moments: a recorded segment's audio well above the stream's last 3 minutes;
 //! - MW4 wins: Call of Duty: Modern Warfare 4's own VICTORY and ROUND WIN screens, recognized with
 //!   the game detection model (CLIP) against labeled examples, so the clip is the fight that won it;
+//! - reactions: the streamer's own voice well above how they usually talk, sent by S.V.E.R Desktop,
+//!   which hears the microphone apart from the game. The recording is one mix, so while Desktop
+//!   listens, loud moments in it make no clips;
 //! - endgames: the last players (or squads) left in Fortnite, Warzone and Apex, one clip of how it
 //!   ended.
 //!
@@ -513,8 +516,12 @@ async fn clip(app: &App, id: i64) -> Res<()> {
         Some((source, owner)) => {
             let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM videos WHERE parent_id=$1 AND kind='CLIP' AND request_key LIKE 'auto:%' AND created_at>now()-interval '1 hour'")
                 .bind(&source.id).fetch_one(&mut *tx).await?;
+            let heard: bool = sqlx::query_scalar("SELECT coalesce(v.voice_at>m.created_at-interval '3 minutes',false) FROM videos v,auto_moments m WHERE v.id=$1 AND m.id=$2")
+                .bind(&source.id).bind(id).fetch_one(&mut *tx).await?;
             if !settings(&mut tx, owner).await?.auto_clips {
                 Err("OFF")
+            } else if kind == "loud" && heard {
+                Err("REACTIONS_ONLY")
             } else if recent >= t.auto_clips_per_hour {
                 Err("HOURLY_CAP")
             } else {

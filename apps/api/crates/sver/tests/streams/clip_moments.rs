@@ -1,6 +1,10 @@
 //! Automatic clip suggestions (docs/VODS_CLIPS.md): a clip shows the seconds after its moment, a
 //! moment that makes no clip says why, and a MAGNet turn where nothing happened suggests none.
-use super::{Env, chat::person};
+use super::{
+    Env,
+    chat::{call, person},
+};
+use axum::http::StatusCode;
 use sver::videos::auto::{decide, moment};
 
 type Clip = (String, i64, i64);
@@ -28,7 +32,8 @@ async fn clear(e: &Env) {
 }
 
 pub async fn exercise(e: &Env) {
-    person(e, "xm-owner", "XmOwner", true).await;
+    let owner = person(e, "xm-owner", "XmOwner", true).await;
+    let stranger = person(e, "xm-stranger", "XmStranger", true).await;
     e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,alert_state) VALUES('xm-b','xm-owner','xm-b',1,'LIVE','s','v','c',now()-interval '130 seconds',now(),now(),'skipped')").await;
     e.sql("INSERT INTO videos(id,owner_id,broadcast_id,kind,status,visibility,title,started_at,duration_ms) VALUES('xm-v','xm-owner','xm-b','VOD','RECORDING','PUBLIC','Synthetic',now()-interval '130 seconds',130000)").await;
     // 130 seconds in one-second segments, the last just copied.
@@ -108,6 +113,29 @@ pub async fn exercise(e: &Env) {
         .await;
     decide(app).await.unwrap();
     assert_eq!(noted(e).await, vec![row("win", 30_000, "GAPPED")]);
+    clear(e).await;
+
+    // Desktop hears the microphone apart from the game: a reaction makes a clip, loud gameplay none.
+    let voice = async |who: &str, reacted: bool| {
+        let body = serde_json::json!({ "reacted": reacted });
+        call(e, "POST", "/api/channels/XmOwner/reaction", Some(who), body)
+            .await
+            .0
+    };
+    assert_eq!(voice(&stranger, true).await, StatusCode::FORBIDDEN);
+    assert_eq!(voice(&owner, false).await, StatusCode::OK);
+    moment(app, "xm-b", "loud", "Loud moment", Some(60_000), loud)
+        .await
+        .unwrap();
+    assert_eq!(voice(&owner, true).await, StatusCode::OK);
+    decide(app).await.unwrap();
+    let rows = noted(e).await;
+    assert_eq!(rows[0], row("loud", 60_000, "REACTIONS_ONLY"));
+    assert_eq!((rows.len(), rows[1].0.as_str()), (2, "reaction"));
+    assert_eq!(rows[1].2, "PENDING", "the seconds after it come first");
+    assert!((125_000..190_000).contains(&rows[1].1), "{rows:?}");
+    e.sql("UPDATE videos SET voice_at=NULL WHERE id='xm-v'")
+        .await;
     clear(e).await;
 
     // An endgame is one clip, of how it ended: it waits while the count is still being read, however

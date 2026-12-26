@@ -118,6 +118,7 @@ fn app_callable(path: &str) -> bool {
                 "/polls",
                 "/close",
                 "/marker",
+                "/reaction",
                 "/board/disabled",
                 "/vote",
                 "/board/press",

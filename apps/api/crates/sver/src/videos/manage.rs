@@ -114,6 +114,37 @@ async fn add_marker(
     Ok(Json(json!({"saved":true})))
 }
 #[derive(Deserialize)]
+struct Reaction {
+    /// Whether the streamer just reacted, rather than only being listened to.
+    reacted: bool,
+}
+/// From an app that hears the microphone apart from the game (S.V.E.R Desktop): about once a minute
+/// while it listens, and when the streamer reacts. A clip only ever waits for their approval.
+async fn reaction(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    jar: CookieJar,
+    Path(name): Path<String>,
+    Json(input): Json<Reaction>,
+) -> Res<Json<Value>> {
+    let channel = profiles::eligible_by_name(&mut *app.db.acquire().await?, &name)
+        .await?
+        .ok_or_else(Fail::channel_missing)?;
+    moderation::actor_any(&app, &headers, &jar, &channel.id, "channel:run").await?;
+    let live: Option<(String, Option<i64>)> = sqlx::query_as("UPDATE videos v SET voice_at=now() WHERE owner_id=$1 AND kind='VOD' AND status='RECORDING' AND ended_at IS NULL RETURNING broadcast_id,(SELECT g.start_ms+(extract(epoch FROM now()-g.wall_start)*1000)::bigint FROM video_segments g WHERE g.video_id=v.id AND g.wall_start>now()-interval '60 seconds' ORDER BY g.start_ms DESC LIMIT 1)")
+        .bind(&channel.id)
+        .fetch_optional(&app.db)
+        .await?;
+    let Some((broadcast, at)) = live else {
+        return Err(Fail::bad("There is no live recording."));
+    };
+    // Without a recent segment, copying has stalled and there is no telling where this is.
+    if input.reacted && at.is_some() {
+        super::auto::moment(&app, &broadcast, "reaction", "Streamer reaction", at, None).await?;
+    }
+    Ok(Json(json!({"saved":true})))
+}
+#[derive(Deserialize)]
 struct Chapter {
     id: String,
     label: Option<String>,
@@ -307,6 +338,7 @@ pub fn routes() -> Router<App> {
         .route("/api/me/videos/editors", put(editor_set))
         .route("/api/channels/{name}/recording", get(live))
         .route("/api/channels/{name}/marker", post(add_marker))
+        .route("/api/channels/{name}/reaction", post(reaction))
         .route("/api/videos/{id}/chapters", put(chapter_edit))
         .route("/api/videos/{id}/thumbnail", post(thumbnail))
         .route("/api/videos/{id}/chat", get(replay))
