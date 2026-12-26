@@ -17,7 +17,8 @@ const names: Record<CommunityKind, string> = { guild_application: "New guild app
 /** A go-live from a channel you follow ("live") or from a member of a guild you follow ("guild_live", with that guild). */
 type GoLive = { live: boolean; channel: { username: string; display_name: string; avatar: Sizes }; guild: { slug: string; name: string } | null };
 type Item = { id: string; created_at: string; read: boolean } & ({ kind: "live" } & GoLive | { kind: "guild_live" } & GoLive | { kind: Exclude<NoticeKind, "guild_live">; payload: { title: string; body: string; url: string } });
-type Settings = { site: boolean; push: boolean; email: boolean; push_devices: number; push_key: string; community: { kind: CommunityKind; site: boolean; push: boolean }[] };
+type QuietHours = { on: boolean; start: string; end: string };
+type Settings = { site: boolean; push: boolean; email: boolean; push_devices: number; push_key: string; quiet: QuietHours; digest: { on: boolean; hour: number }; timezone: string; community: { kind: CommunityKind; site: boolean; push: boolean }[] };
 
 /** The notifications list (last 30 days), with one go-live row per channel. Opening it marks everything read. */
 export function NotificationList({ reports, strikes }: { reports: number; strikes: number }) {
@@ -45,6 +46,25 @@ export function NotificationList({ reports, strikes }: { reports: number; strike
   </>;
 }
 
+const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+/** "6:00 PM", or "18:00" where that's how the reader writes times. */
+const hourLabel = (hour: number) => new Date(2000, 0, 1, hour).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+/** Quiet hours, with the times saved together: a time field passes through half-typed values. */
+function QuietForm({ quiet, timezone, busy, save }: { quiet: QuietHours; timezone: string; busy: boolean; save: (quiet: QuietHours) => void }) {
+  const [start, setStart] = useState(quiet.start);
+  const [end, setEnd] = useState(quiet.end);
+  return <Section title="Quiet hours" intro="Push alerts and go-live emails wait, then arrive as one summary afterward. The bell still collects everything, and required notices always arrive.">
+    <label className="checkbox"><input type="checkbox" disabled={busy} checked={quiet.on} onChange={e => save({ ...quiet, on: e.target.checked })} /> Use quiet hours</label>
+    {quiet.on && <form onSubmit={e => { e.preventDefault(); save({ on: true, start, end }); }}>
+      <label className="field narrow"><span>From</span><input type="time" required disabled={busy} value={start} onChange={e => setStart(e.target.value)} /></label>
+      <label className="field narrow"><span>To</span><input type="time" required disabled={busy} value={end} onChange={e => setEnd(e.target.value)} /></label>
+      <button type="submit" className="small" disabled={busy || (start === quiet.start && end === quiet.end)}>Save times</button>
+    </form>}
+    {quiet.on && <p className="muted">Times are in {timezone.replaceAll("_", " ")}.</p>}
+  </Section>;
+}
+
 /** Subscribes this browser to push through the site's service worker. */
 async function subscribe(publicKey: string) {
   if (!("serviceWorker" in navigator) || !("PushManager" in window)) throw new Error("This browser doesn't support push alerts. On iPhone or iPad, add S.V.E.R to your home screen first.");
@@ -70,12 +90,12 @@ export function NotificationSettings() {
     setHere(await linkPush());
   }, []);
   useLoad(load);
-  async function save(change: Partial<Settings>) {
+  async function save(change: Partial<Pick<Settings, "site" | "push" | "email" | "community" | "quiet" | "digest">>) {
     // One save at a time (the inputs are disabled meanwhile), so a quick second change can't overwrite the first.
     if (!settings || busy) return;
     setBusy(true);
     const next = { ...settings, ...change };
-    const result = await send<Settings>("PUT", "/api/me/notifications/settings", { site: next.site, push: next.push, email: next.email, community: next.community });
+    const result = await send<Settings>("PUT", "/api/me/notifications/settings", { site: next.site, push: next.push, email: next.email, community: next.community, quiet: change.quiet, digest: change.digest, timezone: zone() });
     if (result.ok) { setSettings(result.data); setMessage("Saved."); } else setMessage(result.error);
     setBusy(false);
   }
@@ -106,7 +126,10 @@ export function NotificationSettings() {
       <label className="checkbox"><input type="checkbox" disabled={busy} checked={settings.site} onChange={e => save({ site: e.target.checked })} /> In-site notifications (the bell at the top)</label>
       <label className="checkbox"><input type="checkbox" disabled={busy} checked={settings.push} onChange={e => save({ push: e.target.checked })} /> Push notifications</label>
       <label className="checkbox"><input type="checkbox" disabled={busy} checked={settings.email} onChange={e => save({ email: e.target.checked })} /> Email (every email has a one-click unsubscribe)</label>
+      {settings.email && <label className="checkbox"><input type="checkbox" disabled={busy} checked={settings.digest.on} onChange={e => save({ digest: { ...settings.digest, on: e.target.checked } })} /> Send one daily email instead of one per stream</label>}
+      {settings.email && settings.digest.on && <label className="field narrow"><span>Send it at</span><select disabled={busy} value={settings.digest.hour} onChange={e => save({ digest: { on: true, hour: Number(e.target.value) } })}>{Array.from({ length: 24 }, (_, hour) => <option key={hour} value={hour}>{hourLabel(hour)}</option>)}</select></label>}
     </Section>
+    <QuietForm quiet={settings.quiet} timezone={settings.timezone} busy={busy} save={quiet => save({ quiet })} />
     <Section title="Guilds & co-streams" intro="Choose how each team event reaches you. You can also mute a guild from its page.">
       {settings.community.map(t => <fieldset key={t.kind}><legend>{names[t.kind]}</legend>{(["site", "push"] as const).map(channel => <label key={channel} className="checkbox"><input type="checkbox" disabled={busy} checked={t[channel]} onChange={e => save({ community: settings.community.map(c => c.kind === t.kind ? { ...c, [channel]: e.target.checked } : c) })} />{channel === "site" ? "In-site" : "Push"}</label>)}</fieldset>)}
     </Section>

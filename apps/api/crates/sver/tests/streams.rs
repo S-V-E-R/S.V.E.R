@@ -26,6 +26,8 @@ mod adnet;
 mod ads;
 #[path = "streams/alerts.rs"]
 mod alerts;
+#[path = "streams/alerts_hold.rs"]
+mod alerts_hold;
 #[path = "streams/analytics.rs"]
 mod analytics;
 #[path = "streams/app_store.rs"]
@@ -985,6 +987,23 @@ async fn guild_live_alerts() {
         .unwrap();
     let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
     let result = tokio::spawn(async move { alerts::guild_live(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+/// Quiet hours, push caps and the email digest (tests/streams/alerts_hold.rs).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn alerts_that_wait() {
+    let (admin, db, schema) = isolated_database().await;
+    let app = App::new(db.clone(), Config::from_env().unwrap())
+        .await
+        .unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { alerts_hold::exercise(&env).await }).await;
     db.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)

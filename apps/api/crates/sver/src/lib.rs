@@ -155,6 +155,7 @@ pub struct Config {
     pub integrity: integrity::Tuning,
     pub networks: ipinfo::Networks,
     pub magnet: magnet::Tuning,
+    pub alerts: alerts::Tuning,
     pub engagement: engagement::Tuning,
     pub factions: factions::Tuning,
     pub take_down: take_down::Config,
@@ -249,6 +250,7 @@ impl Config {
             integrity: integrity::Tuning::from_env()?,
             networks: ipinfo::Networks::from_env()?,
             magnet: magnet::Tuning::from_env()?,
+            alerts: alerts::Tuning::from_env()?,
             engagement: engagement::Tuning::from_env()?,
             factions: factions::Tuning::from_env(production)?,
             take_down: take_down::Config::from_env(),
@@ -331,6 +333,9 @@ pub async fn connect(database_url: &str) -> std::result::Result<PgPool, String> 
         .run(&db)
         .await
         .map_err(|e| format!("Login migration failed: {e}"))?;
+    alerts::forget_unknown_zones(&db)
+        .await
+        .map_err(|e| format!("Time zone check failed: {e}"))?;
     Ok(db)
 }
 #[derive(Debug)]

@@ -24,11 +24,11 @@ async fn count(e: &Env, query: &'static str) -> i64 {
 async fn go_live(e: &Env, id: &'static str, state: &'static str, started: &'static str) {
     start(e, "al-owner", id, state, started).await;
 }
-async fn start(e: &Env, owner: &str, id: &str, state: &str, started: &str) {
+pub async fn start(e: &Env, owner: &str, id: &str, state: &str, started: &str) {
     sqlx::query("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES($1,$4,$1,1,$2,'s','v','c',now()-$3::interval,now(),now())")
         .bind(id).bind(state).bind(started).bind(owner).execute(&e.app.db).await.unwrap();
 }
-async fn end(e: &Env, id: &str) {
+pub async fn end(e: &Env, id: &str) {
     sqlx::query("UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test' WHERE id=$1")
         .bind(id)
         .execute(&e.app.db)
@@ -45,7 +45,7 @@ async fn fan_out(e: &Env) {
 
 /// A stand-in for Expo's push service, with an app that sends to it: the messages it was sent, the
 /// app, and the server to stop.
-async fn fake_expo(
+pub async fn fake_expo(
     e: &Env,
 ) -> (
     Arc<Mutex<Vec<Value>>>,

@@ -330,6 +330,38 @@ pub async fn exercise(e: &Env) {
         StatusCode::BAD_REQUEST
     );
 
+    // The search box's list: names that start with what's typed, from one letter, each letter
+    // narrowing it. Live channels first, then A to Z.
+    let starts = async |q: &str, viewer: Option<&str>| -> Vec<String> {
+        let (status, found) = get(e, &format!("/api/search/channels?q={q}"), viewer).await;
+        assert_eq!(status, StatusCode::OK, "{q}");
+        let names = found["channels"].as_array().unwrap().iter();
+        names
+            .map(|c| c["username"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let one = starts("D", None).await;
+    assert_eq!(
+        one[..4],
+        ["DvArtist", "DvNewcomer", "DvShooter", "DvVeteran"]
+    );
+    assert!(
+        one.len() <= 50 && one.iter().all(|n| n.starts_with(['D', 'd'])),
+        "{one:?}"
+    );
+    assert_eq!(starts("DVO", None).await, ["DvOffline"]);
+    assert!(starts("dvh", None).await.is_empty(), "restricted");
+    assert_eq!(starts("dva", None).await, ["DvArtist"]);
+    assert!(
+        starts("artist", None).await.is_empty(),
+        "only from the start of a name"
+    );
+    assert!(starts("%25", None).await.is_empty(), "% is literal");
+    for q in ["", "%20", &"x".repeat(51)] {
+        let (status, _) = get(e, &format!("/api/search/channels?q={q}"), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
     // Suggestions: same genre, then same faction, then anything live; never the channel itself.
     let (_, next) = get(e, "/api/channels/DvArtist/suggestions", None).await;
     let next = names(&next["items"]);
