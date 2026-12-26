@@ -50,6 +50,12 @@ impl Default for Tuning {
     }
 }
 impl Tuning {
+    /// The season influence a winner needs for the bonus Valor: what 10 hours of watching gives
+    /// (Joe, December 25, 2026), counted as an hour a day so the daily cap can't put it out of
+    /// reach, and before any bonus.
+    pub(super) fn season_valor_minimum(&self) -> i64 {
+        10 * (3600 * self.points_per_second[1]).min(self.daily_caps[1])
+    }
     pub fn from_env(production: bool) -> Result<Self, String> {
         let value = match std::env::var("FACTIONS_TUNING_FILE") {
             Ok(path) if !path.is_empty() => serde_json::from_str::<Self>(

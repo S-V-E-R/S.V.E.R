@@ -1144,9 +1144,7 @@ async fn exercise(app: App) {
     for (faction, title, body, badge, _) in &notices {
         assert_eq!(title, "Season 1 is over: Myria won");
         let result = match (faction.as_str(), badge) {
-            (_, true) => {
-                "Your side won. The Season 1 badge is on your profile, and 100 bonus Valor is on its way to your wallet."
-            }
+            (_, true) => "Your side won, and the Season 1 badge is on your profile.",
             ("myria", false) => "Your side won.",
             _ => "Next season, the map is redrawn.",
         };
@@ -1242,15 +1240,23 @@ async fn season_end(app: App) {
     let mut db = app.db.acquire().await.unwrap();
     let season = engine::latest(&mut db).await.unwrap().unwrap();
     drop(db);
-    for (n, faction) in ["glint", "glint", "aetheron", "glint"].iter().enumerate() {
+    for (n, faction) in ["glint", "glint", "aetheron", "glint", "glint"]
+        .iter()
+        .enumerate()
+    {
         fixture(&app, n, Some(faction)).await;
     }
     // Every weekly checkpoint, then the last battle: Glint takes one Aetheron genre, so it holds
-    // six and wins. Member 3 is on the winning side but earned nothing.
+    // six and wins. Member 3 is on the winning side but earned nothing; member 4 is one point short
+    // of the bonus Valor, and member 1 reaches it over two weeks and two sources.
+    let enough = app.config.factions.season_valor_minimum();
+    assert_eq!(enough, 25_000, "ten days at the daily cap");
+    sqlx::query("INSERT INTO faction_influence(event_key,user_id,faction,week_id,genre,source,points,happened_at) SELECT 'first-week','faction-user-1','glint',id,'music','stream',$1,starts_at FROM faction_weeks WHERE completed_at IS NULL")
+        .bind(enough - 500).execute(&app.db).await.unwrap();
     let last_day = season.ends_at - Duration::minutes(1);
     advance(&app, last_day).await;
-    sqlx::query("INSERT INTO faction_influence(event_key,user_id,faction,week_id,genre,source,points,happened_at) SELECT 'end-'||n,'faction-user-'||n,CASE WHEN n=2 THEN 'aetheron' ELSE 'glint' END,(SELECT id FROM faction_weeks WHERE completed_at IS NULL),'art','watch',CASE WHEN n=2 THEN 10 ELSE 500 END,$1 FROM generate_series(0,2) n")
-        .bind(last_day).execute(&app.db).await.unwrap();
+    sqlx::query("INSERT INTO faction_influence(event_key,user_id,faction,week_id,genre,source,points,happened_at) SELECT 'end-'||n,'faction-user-'||n,CASE WHEN n=2 THEN 'aetheron' ELSE 'glint' END,(SELECT id FROM faction_weeks WHERE completed_at IS NULL),'art','watch',CASE n WHEN 0 THEN $2 WHEN 1 THEN 500 WHEN 2 THEN 10 ELSE $2-1 END,$1 FROM unnest(ARRAY[0,1,2,4]) n")
+        .bind(last_day).bind(enough).execute(&app.db).await.unwrap();
 
     // The checkpoint can't finish. Pages, chat and playback carry on, and earn nothing meanwhile.
     sql(&app.db, "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$").await;
@@ -1292,9 +1298,14 @@ async fn season_end(app: App) {
         rewarded,
         [
             ("faction-user-0".to_string(), true),
-            ("faction-user-1".to_string(), true)
-        ]
+            ("faction-user-1".to_string(), true),
+            ("faction-user-4".to_string(), false)
+        ],
+        "all who fought get the badge, but member 4 no Valor"
     );
+    let told: Vec<bool> = sqlx::query_scalar("SELECT payload->>'body' LIKE '%badge%100 bonus Valor%' FROM notifications WHERE kind='season' AND user_id IN ('faction-user-0','faction-user-1','faction-user-4') ORDER BY user_id")
+        .fetch_all(&mut *db).await.unwrap();
+    assert_eq!(told, [true, true, false]);
 
     // With no amount set, rewards stay owed.
     let mut unset = app.config.as_ref().clone();
@@ -1323,9 +1334,9 @@ async fn season_end(app: App) {
     engine::pay_rewards(&app).await.unwrap();
     assert_eq!((balance(0).await, balance(1).await), (100, 100));
     assert_eq!(
-        (balance(2).await, balance(3).await),
-        (0, 0),
-        "not the losing side, nor a winner who earned no influence"
+        (balance(2).await, balance(3).await, balance(4).await),
+        (0, 0, 0),
+        "not the losing side, nor a winner short of the minimum"
     );
     assert_eq!(
         crate::ledger::balance(&mut db, "valor:rewards", "valor")
