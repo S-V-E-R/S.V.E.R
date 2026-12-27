@@ -14,8 +14,13 @@ export type LiveCard = {
   language?: string | null;
   /** The streamer's tags (docs/CHANNEL_ADDITIONS.md "Stream tags"), lowercase. */
   tags?: string[];
+  /** Who they are co-streaming with (docs/SUPPORT.md "Co-streams"), host first. */
+  costream?: string[];
 };
 export type Recent = { user: { username: string | null; display_name: string; avatar: Sizes }; ended_at: string };
+
+/** "Co-stream with Oak, Nova and Flint". */
+export const costreamLine = (names: string[]) => `Co-stream with ${names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0]}`;
 
 /** Uptime like "1h 05m", or "12 min" under an hour. */
 export function uptime(startedAt: string, now = Date.now()): string {

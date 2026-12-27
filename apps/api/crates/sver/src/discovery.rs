@@ -57,6 +57,10 @@ pub struct Stream {
     /// Started within 30 minutes of the owner's previous broadcast ending: a restart, not a new
     /// stream, so it doesn't count as "just went live".
     pub restarted: bool,
+    /// Who it is co-streaming with, host first: display names this viewer can see. Only
+    /// `rotation_for` fills it; it changes the card, never the order.
+    #[sqlx(default)]
+    pub costream: Vec<String>,
 }
 
 /// Every public live stream: LIVE, or RECONNECTING inside its grace window, on an eligible channel.
@@ -237,7 +241,7 @@ pub fn card(app: &App, s: &Stream, now: DateTime<Utc>) -> Value {
         "avatar":profiles::avatar_json(app,s.avatar_key.as_deref()),"faction":s.faction,"title":s.title,
         "category":s.category,"category_id":s.category_id,"genre":s.genre,"started_at":s.started_at,"viewers":s.viewers,
         "thumbnail":format!("/api/discovery/thumbnails/{}",s.broadcast_id),"label":label,"charity":s.charity,
-        "fresh":!s.restarted && now-s.started_at<Duration::minutes(FRESH_MINUTES),"mature":s.mature,"paid_promotion":s.paid_promotion,"language":s.language,"tags":s.tags})
+        "fresh":!s.restarted && now-s.started_at<Duration::minutes(FRESH_MINUTES),"mature":s.mature,"paid_promotion":s.paid_promotion,"language":s.language,"tags":s.tags,"costream":s.costream})
 }
 
 /// Resolve at image-load time: a lazy card must not point at a still already replaced by capture.
@@ -299,6 +303,13 @@ async fn rotation_for(
         &creators
     };
     let lead = leader(&mut db, turns, slot(at)).await?;
+    // A co-stream is over once its host's stream is, even before the worker records it.
+    let mut squads = crate::squads::active(&mut db).await?;
+    squads.retain(|q| {
+        q.members
+            .first()
+            .is_some_and(|host| streams.iter().any(|s| s.broadcast_id == host.1))
+    });
     let blocked = hidden(&mut db, viewer).await?;
     streams.retain(|s| !blocked.contains(&s.owner_id));
     let home = home_genres(&mut db, faction).await?;
@@ -307,7 +318,29 @@ async fn rotation_for(
     let mature = crate::streams::mature_hidden(&mut db, viewer).await?;
     ordered.retain(|s| !mature.contains(&s.owner_id));
     plays_last(&mut ordered, plays.as_deref());
+    name_costreams(&mut ordered, &squads);
     Ok(ordered)
+}
+/// Puts each co-streaming stream's partners on it, from the streams left in this viewer's list, so
+/// a blocked or hidden partner is never named.
+fn name_costreams(streams: &mut [Stream], squads: &[crate::squads::Active]) {
+    for squad in squads {
+        let shown: Vec<(String, String)> = squad
+            .members
+            .iter()
+            .filter_map(|m| streams.iter().find(|s| s.broadcast_id == m.1))
+            .map(|s| (s.broadcast_id.clone(), s.display_name.clone()))
+            .collect();
+        for s in streams.iter_mut() {
+            if shown.iter().any(|(id, _)| *id == s.broadcast_id) {
+                s.costream = shown
+                    .iter()
+                    .filter(|(id, _)| *id != s.broadcast_id)
+                    .map(|(_, name)| name.clone())
+                    .collect();
+            }
+        }
+    }
 }
 
 /// S.V.E.R Plays stays in every list, so viewers can find it and play along, but after every
@@ -733,6 +766,7 @@ async fn suggestions(
         language: None,
         tags: Vec::new(),
         restarted: false,
+        costream: Vec::new(),
     };
     // Plays is offered only after every live creator, whatever its genre.
     let plays = crate::plays::owner(&mut *app.db.acquire().await?).await?;
@@ -898,6 +932,7 @@ mod tests {
             language: None,
             tags: Vec::new(),
             restarted: false,
+            costream: Vec::new(),
         }
     }
     fn ids(v: &[Stream]) -> Vec<String> {

@@ -693,6 +693,43 @@ async fn listing(e: &Env, viewer: &str) {
     e.sql("UPDATE broadcasts SET state='LIVE',ended_at=NULL,end_reason=NULL WHERE id='team-3'")
         .await;
 }
+/// Live cards name who a stream is co-streaming with: host first, never someone the viewer can't
+/// see, and nobody once the host's stream is over. team-0 hosts 1 to 3; 4 and 5 stream alone.
+async fn costream_cards(e: &Env, viewer: &str) {
+    let partners = |v: &Value, name: &str| -> Vec<String> {
+        let card = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["username"] == name)
+            .unwrap();
+        serde_json::from_value(card["costream"].clone()).unwrap()
+    };
+    let live = ok(e, viewer, "GET", "/api/discovery/live", Value::Null).await;
+    let others = |leave: usize| -> Vec<String> {
+        (0..4)
+            .filter(|n| *n != leave)
+            .map(|n| format!("TeamPerson{n}"))
+            .collect()
+    };
+    assert_eq!(partners(&live, "TeamPerson2").first(), others(2).first());
+    let mut named = partners(&live, "TeamPerson2");
+    named.sort();
+    assert_eq!(named, others(2));
+    assert!(partners(&live, "TeamPerson4").is_empty());
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('team-fan','team-1')")
+        .await;
+    let live = ok(e, viewer, "GET", "/api/discovery/live", Value::Null).await;
+    assert!(!partners(&live, "TeamPerson2").contains(&"TeamPerson1".to_owned()));
+    assert_eq!(partners(&live, "TeamPerson2").len(), 2);
+    e.sql("DELETE FROM user_blocks WHERE blocker_id='team-fan'")
+        .await;
+    end(e, "team-0").await;
+    let live = ok(e, viewer, "GET", "/api/discovery/live", Value::Null).await;
+    assert!(partners(&live, "TeamPerson2").is_empty());
+    e.sql("UPDATE broadcasts SET state='LIVE',ended_at=NULL,end_reason=NULL WHERE id='team-0'")
+        .await;
+}
 pub async fn exercise(e: &Env) {
     let mut tokens = Vec::new();
     for n in 0..6 {
@@ -1190,6 +1227,7 @@ pub async fn exercise(e: &Env) {
             .len(),
         4
     );
+    costream_cards(e, &fan).await;
     // Pages and shared chat never wait on the membership lock.
     let mut held = e.app.db.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('squad-membership',0))")

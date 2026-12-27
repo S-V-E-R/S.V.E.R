@@ -42,7 +42,7 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 - **Directory and search (Joe, December 26, 2026):** `/guilds` lists guilds with a member live first, marked "Live now", then A to Z. Site search finds active guilds by name or tag in the same order, up to 10. Neither ever sorts by members, followers or viewers.
   - The guild's 2 to 5 character tag (for example `NOW`) stays as the emblem's label: it's what screen readers announce, and it shows in place of the emblem where images can't (Linked chat replies, notifications, plain-text views).
   - Emblems are square PNG or WebP, at least 112 px, shown at 18 px in chat and larger on the guild page and member lists. They follow the same review, report and removal rules as custom emotes, and can't imitate S.V.E.R, faction crests or verified marks.
-- **Team shortcuts:** in Creator Studio, quick raid, host and co-stream invite with guildmates who are live, and an option to add guildmates to the auto-host list.
+- **Team shortcuts:** in Creator Studio, quick raid, host and co-stream invite with guildmates who are live (the invite starts a co-stream when the streamer isn't in one, and closes it again if the invitation can't be sent; Joe, December 26, 2026), and an option to add guildmates to the auto-host list.
 - **Verified orgs:** staff can verify a guild that represents a real organization (esports team, creator collective, company), shown with a verified mark. Verification requests go through the admin queue.
 
 ## Names and safety
