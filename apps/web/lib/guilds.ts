@@ -1,5 +1,5 @@
 import type { Chip, Sizes, Occurrence } from "./types";
-export type Guild = { id: string; slug: string; name: string; tag: string; tagline: string; about: string; status: string; recruiting: boolean; verified: boolean; avatar: string | null; banner: Sizes; revision: number; role?: string | null };
+export type Guild = { id: string; slug: string; name: string; tag: string; tagline: string; about: string; status: string; recruiting: boolean; verified: boolean; avatar: string | null; banner: Sizes; revision: number; role?: string | null; /** A member is live now (directory and search only). */ live?: boolean };
 export type GuildPage = {
   guild: Guild;
   members: { user: Chip; live: boolean; role: string; title: string; joined_at: string }[];

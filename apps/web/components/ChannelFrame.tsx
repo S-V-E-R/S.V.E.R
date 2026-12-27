@@ -10,6 +10,7 @@ import { Crowd } from "./Crowd";
 import { LivePlayer } from "./LivePlayer";
 import { SongPlayer } from "./SongPlayer";
 import { Crest } from "./Crest";
+import { GuildLink } from "./Guilds";
 import { factionInfo, factionOf } from "../lib/factions";
 import { DonateLink } from "./DonateLink";
 import { JsonLd } from "./JsonLd";
@@ -63,6 +64,7 @@ export async function ChannelFrame({ data, path, children }: { data: Channel; pa
           <h1>{c.display_name}{c.live && <Link className="live-mark" href={`/${c.username}/live`}>Live</Link>}</h1>
           <p className="handle">@{c.username}{!!c.level && <span className="level-hex player-level" data-frame={c.frame ?? 0} title={`Level ${c.level}`}>Lv {c.level}{c.title && <> · {c.title}</>}</span>}{!!c.creator_tier && <Link href="/help/creator-tiers" className="badge tier-badge" title={`${CREATOR_TIERS[c.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[c.creator_tier]}</Link>}{c.supporter?.tier && <SupporterBadge tier={c.supporter.tier} monthsSupported={c.supporter.months ?? undefined} />}{!!c.supporter?.founder && <FounderMark number={c.supporter.founder} />}{c.discord_rank && <span className="badge discord-rank" title={`Discord rank on the S.V.E.R server · Level ${c.discord_rank.level}`}>Discord · {c.discord_rank.name}</span>}</p>
           {faction && <p className="faction-line"><Link href={`/factions/${faction.slug}`}><Crest faction={faction.slug} initial="" size={22} />{faction.name} · {faction.title}</Link></p>}
+          {c.guild && <p className="guild-line"><GuildLink guild={c.guild} /></p>}
           {!c.live && next && <p className="next-line">{next}</p>}
           {data.header?.welcome && <p className="welcome-line">{data.header.welcome}</p>}
           {(c.mood_emoji || c.status_text || currently) && <p className="status-line">{c.mood_emoji && <span aria-label="Mood">{c.mood_emoji}</span>}{currently && <span className="currently"><strong>{currently.label}</strong> {currently.text}</span>}{c.status_text && <span>{c.status_text}</span>}</p>}

@@ -619,8 +619,8 @@ async fn search_starts(
     let channels = search_channels(&app, &mut db, id, q, true).await?;
     Ok(Json(json!({"query":q,"channels":channels})))
 }
-/// GET /api/search?q=: channels (live first) and categories by name, and the tags on live streams
-/// that contain the query (each with how many streams carry it, for the Browse tag filter).
+/// GET /api/search?q=: channels (live first), categories and guilds (someone live first) by name,
+/// guilds by tag too, and the tags on live streams that contain the query (each with how many streams carry it, for the Browse tag filter).
 async fn search(
     State(app): State<App>,
     jar: CookieJar,
@@ -637,12 +637,13 @@ async fn search(
         .bind(q)
         .fetch_all(&mut *db)
         .await?;
+    let guilds = crate::guilds::search(&app, &mut db, q, 0, 10).await?;
     let beacons = crate::beacons::search(&app, &mut db, viewer.as_ref(), &pattern).await?;
     let mut unseen = crate::streams::mature_hidden(&mut db, viewer_id).await?;
     unseen.extend(hidden(&mut db, viewer_id).await?);
     let tags = live_tags(&live_streams(&mut db).await?, &unseen, q);
     Ok(Json(
-        json!({"query":q,"channels":channels,"categories":categories,"tags":tags,"beacons":beacons}),
+        json!({"query":q,"channels":channels,"categories":categories,"guilds":guilds,"tags":tags,"beacons":beacons}),
     ))
 }
 

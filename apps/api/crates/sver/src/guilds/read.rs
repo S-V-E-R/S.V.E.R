@@ -34,16 +34,47 @@ pub(super) async fn list(State(app): State<App>, Query(q): Query<ListQuery>) -> 
         return Err(Fail::bad("Invalid guild search."));
     }
     let mut db = app.db.acquire().await?;
-    let rows:Vec<Guild>=sqlx::query_as("SELECT * FROM guilds WHERE status='ACTIVE' AND (strpos(lower(name),lower($1))>0 OR strpos(lower(tag),lower($1))>0) ORDER BY lower(name),id LIMIT 31 OFFSET $2")
-        .bind(q.q.trim()).bind(q.offset).fetch_all(&mut *db).await?;
-    let more = rows.len() > 30;
-    let mut items = Vec::new();
-    for g in rows.into_iter().take(30) {
-        items.push(card(&app, &mut db, &g).await?);
-    }
+    let mut items = search(&app, &mut db, q.q.trim(), q.offset, 31).await?;
+    let more = items.len() > 30;
+    items.truncate(30);
     Ok(Json(
         json!({"items":items,"next_offset":more.then_some(q.offset+30)}),
     ))
+}
+#[derive(FromRow)]
+struct Hit {
+    #[sqlx(flatten)]
+    guild: Guild,
+    live: bool,
+}
+/// Active guilds whose name or tag contains `q` (all of them when empty), those with a member live
+/// first (`live`), then A to Z. Never by size: how many members or viewers they have is no input.
+pub async fn search(
+    app: &App,
+    db: &mut PgConnection,
+    q: &str,
+    offset: i64,
+    limit: i64,
+) -> Res<Vec<Value>> {
+    // Only the fixed live-state fragment is interpolated; the text and page are bound.
+    let rows: Vec<Hit> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT g.*,EXISTS(SELECT 1 FROM guild_members m JOIN channel_users c ON c.id=m.user_id AND c.eligible WHERE m.guild_id=g.id AND {}) AS live
+         FROM guilds g WHERE g.status='ACTIVE' AND (strpos(lower(fold_accents(g.name)),lower(fold_accents($1)))>0 OR strpos(lower(g.tag),lower($1))>0)
+         ORDER BY live DESC,lower(g.name),g.id LIMIT $3 OFFSET $2",
+        crate::playback::live_sql("m.user_id")
+    )))
+    .bind(q)
+    .bind(offset)
+    .bind(limit)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut items = Vec::new();
+    for hit in rows {
+        let mut item = card(app, db, &hit.guild).await?;
+        item["live"] = json!(hit.live);
+        items.push(item);
+    }
+    Ok(items)
 }
 pub(super) async fn page(
     State(app): State<App>,
@@ -233,6 +264,32 @@ pub fn badge_sql(user: &'static str) -> String {
     format!(
         "(SELECT jsonb_build_object('slug',g.slug,'name',g.name,'tag',g.tag,'guild_image',CASE WHEN g.emblem_visible THEN g.avatar_key END) FROM guild_badges b JOIN guilds g ON g.id=b.guild_id AND g.status='ACTIVE' WHERE b.user_id={user} AND EXISTS(SELECT 1 FROM guild_members m WHERE m.guild_id=b.guild_id AND m.user_id=b.user_id))"
     )
+}
+/// The guild a streamer chose to show beside their name, for their channel header (null when they
+/// hide it): the same choice and shape as their chat badge.
+pub async fn shown(app: &App, db: &mut PgConnection, user: &str) -> Res<Value> {
+    // `badge_sql` is fixed SQL around the $1 placeholder; the user is bound.
+    let Some(mut guild) = sqlx::query_scalar::<_, Option<Value>>(sqlx::AssertSqlSafe(format!(
+        "SELECT {}",
+        badge_sql("$1")
+    )))
+    .bind(user)
+    .fetch_one(&mut *db)
+    .await?
+    else {
+        return Ok(Value::Null);
+    };
+    let key = guild
+        .as_object_mut()
+        .and_then(|g| g.remove("guild_image"))
+        .and_then(|k| k.as_str().map(str::to_owned));
+    guild["image"] = match key {
+        Some(k) if !media::removal::held(db, &k).await? => {
+            json!(profiles::media_url(app, &format!("{k}/28.webp")))
+        }
+        _ => Value::Null,
+    };
+    Ok(guild)
 }
 pub async fn hydrate_badges(app: &App, items: &mut [Value]) -> Res<()> {
     let roots: Vec<String> = items

@@ -28,7 +28,7 @@ Carried over from the plan:
 - **Homepage, signed in:** Following (live first), Live now, From your faction, Just went live, and the war map.
 - **Fair rotation:** Live now and every category list are ordered by rotation. Every few minutes the order reshuffles so each live stream spends time in the top row. Streams in the viewer's faction's home genres get extra rotation weight (the home-turf boost).
 - **Browse:** by genre, then category, each in fair rotation with a faction filter.
-- **Search:** channels and categories by name, live channels first. The top-bar search box also lists channels as you type (Joe, December 26, 2026): from the first letter, every channel whose username or display name starts with what's typed, live ones first, then A to Z, narrowing with each letter.
+- **Search:** channels and categories by name, live channels first, and guilds by name or tag, those with someone live first ([GUILDS.md](GUILDS.md)). The top-bar search box also lists channels as you type (Joe, December 26, 2026): from the first letter, every channel whose username or display name starts with what's typed, live ones first, then A to Z, narrowing with each letter.
 - **Watch page:** suggests other live streams: same genre first, then same faction, then anything live.
 - **Stream end:** viewers are offered the next stream (same order) with a 10-second countdown and Cancel. A raid in progress takes priority over this.
 - **Nothing live:** never an empty grid; show recently live channels and the war map.
