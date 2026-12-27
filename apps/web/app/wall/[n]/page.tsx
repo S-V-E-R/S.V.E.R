@@ -6,6 +6,7 @@ import { ReportButton } from "../../../components/Report";
 import { ShareButton } from "../../../components/ShareButton";
 import { currentAccount } from "../../session";
 import { TileOwner } from "../../../components/WallTileOwner";
+import { publicMeta } from "../../../lib/seo";
 import { apiGet } from "../../../lib/server-api";
 import { place, sizeLabel, tileLinkRel, type MyTile, type WallTile } from "../../../lib/wall";
 import "../../../styles/wall.css";
@@ -17,7 +18,7 @@ export async function generateMetadata({ params }: { params: Promise<{ n: string
   const n = number((await params).n);
   const { data } = n ? await apiGet<Page>(`/api/wall/${n}`) : { data: null };
   const title = data?.tile.state === "live" ? `${data.tile.name} on the Wall | S.V.E.R` : "The Wall | S.V.E.R";
-  return { title, description: "One of 1,000 seats on the S.V.E.R Wall.", alternates: { canonical: `https://sver.tv/wall/${n}` }, robots: data?.tile.state === "live" ? undefined : { index: false } };
+  return { ...publicMeta(title, "One of 1,000 seats on the S.V.E.R Wall.", `/wall/${n}`, data?.tile.state === "live" ? `https://sver.tv/wall/${n}/opengraph-image` : undefined), robots: data?.tile.state === "live" ? undefined : { index: false } };
 }
 
 export default async function WallTilePage({ params, searchParams }: { params: Promise<{ n: string }>; searchParams: Promise<{ checkout?: string }> }) {

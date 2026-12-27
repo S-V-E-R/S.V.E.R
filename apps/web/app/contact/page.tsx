@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import SitePage from "../../components/SitePage";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Contact | S.V.E.R",
-  description: "Contact S.V.E.R for account help, safety reports, privacy requests, copyright and appeals.",
-  alternates: { canonical: "https://sver.tv/contact" },
-};
+export const metadata = publicMeta("Contact | S.V.E.R", "Contact S.V.E.R for account help, safety reports, privacy requests, copyright and appeals.", "/contact");
 
 export default function ContactPage() {
   return <SitePage path="/contact" title="Contact S.V.E.R" intro="We read everything. Choose the right contact for your question; you do not need an account to email us.">

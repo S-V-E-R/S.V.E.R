@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { PolicyPage } from "../../components/SitePage";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Privacy Policy | S.V.E.R",
-  description: "What information S.V.E.R collects, how it is used, and how to manage your data.",
-  alternates: { canonical: "https://sver.tv/privacy" },
-};
+export const metadata = publicMeta("Privacy Policy | S.V.E.R", "What information S.V.E.R collects, how it is used, and how to manage your data.", "/privacy");
 
 export default function PrivacyPage() {
   return <PolicyPage path="/privacy" title="Privacy Policy" intro="What we collect, why we need it, and the choices you have." summary={[
@@ -47,7 +43,9 @@ export default function PrivacyPage() {
     { title: "Public information and sharing", content: <>
       <p>Your channel, username, display name, published profile details, public posts, and follower and following lists are visible to other people. Public chat can be read without an account. Do not publish information you want to keep private. Your email, date of birth and account security details are not part of your public profile.</p>
       <p>We do not sell your personal information or use third-party advertising cookies. We share information with service providers as needed to run S.V.E.R, and may disclose information when legally required or necessary to protect people, enforce our terms or address abuse.</p>
-      <p>Providers include OVH for hosting, Cloudflare for network protection and Turnstile bot checks, Resend for email, and Google, Twitch, Discord and Kick when you choose their sign-in options. Media delivery may use object storage and Bunny CDN as those features become available. Fonts are served directly by S.V.E.R. These providers process connection information and other data needed to deliver their services under their own privacy policies.</p>
+      <p>Providers include OVH for hosting, Cloudflare for network protection, Turnstile bot checks, file storage and visitor statistics, Bunny CDN for delivering live video, Stripe for card payments and creator payouts, Resend for email, and Google, Twitch, Discord and Kick when you choose their sign-in options. Fonts are served directly by S.V.E.R. These providers process connection information and other data needed to deliver their services under their own privacy policies.</p>
+      <p><strong>Payments:</strong> when you buy something with a card or set up payouts, you enter your card, bank, identity and tax details with Stripe, and we never receive them. We give Stripe your S.V.E.R account ID and what you&apos;re buying, and for payouts your channel link and whether a parent or guardian owns the payout account. We keep a record of your purchases, refunds, earnings and payouts. Valor bought in our app is paid for through the App Store or Google Play, which handle your payment details.</p>
+      <p><strong>Visitor statistics:</strong> Cloudflare Web Analytics runs a small script on our pages that measures visits and how fast pages load. Cloudflare says it uses no cookies or browser storage and doesn&apos;t fingerprint visitors.</p>
       <p>If you open external links or choose to load an embedded profile song, that third-party service receives your connection information and handles it under its own policy.</p>
     </> },
     { title: "Cookies and browser storage", content: <>

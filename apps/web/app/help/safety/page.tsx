@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import SitePage from "../../../components/SitePage";
+import { publicMeta } from "../../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Safety and fair discovery | S.V.E.R",
-  description: "The chat moderation tools every S.V.E.R channel has, how shield mode and hate-raid defenses work, how viewbots are kept out of counts, and how MAGNet keeps discovery fair.",
-  alternates: { canonical: "https://sver.tv/help/safety" },
-};
+export const metadata = publicMeta("Safety and fair discovery | S.V.E.R", "The chat moderation tools every S.V.E.R channel has, how shield mode and hate-raid defenses work, how viewbots are kept out of counts, and how MAGNet keeps discovery fair.", "/help/safety");
 
 /** Public summary of channel moderation, viewer integrity and MAGNet fairness (docs/LIVE_STREAMS.md, docs/MAGNET.md). */
 export default function SafetyPage() {
