@@ -1,15 +1,11 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import SitePage from "../../components/SitePage";
 import RoadmapProgress from "./progress";
 import { parseRoadmap, type Roadmap } from "./data";
 import { apiOrigin } from "../../lib/server-api";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Roadmap | S.V.E.R",
-  description: "What is available on S.V.E.R and what comes next: accounts, profiles, live streams, factions and fair discovery.",
-  alternates: { canonical: "https://sver.tv/roadmap" },
-};
+export const metadata = publicMeta("Roadmap | S.V.E.R", "What is available on S.V.E.R and what comes next: accounts, profiles, live streams, factions and fair discovery.", "/roadmap");
 
 export default async function RoadmapPage() {
   let roadmap: Roadmap | null = null;

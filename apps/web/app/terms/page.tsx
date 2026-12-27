@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { PolicyPage } from "../../components/SitePage";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Terms of Service | S.V.E.R",
-  description: "The terms for accounts, content and community participation on S.V.E.R.",
-  alternates: { canonical: "https://sver.tv/terms" },
-};
+export const metadata = publicMeta("Terms of Service | S.V.E.R", "The terms for accounts, content and community participation on S.V.E.R.", "/terms");
 
 export default function TermsPage() {
   return <PolicyPage path="/terms" title="Terms of Service" intro="The rules for using S.V.E.R and sharing your work here." summary={[

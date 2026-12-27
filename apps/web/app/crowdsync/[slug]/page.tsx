@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Avatar } from "../../../components/Avatar";
 import { AddToBoards, ListingBody, type ListingContent } from "../../../components/Catalog";
+import { publicMeta } from "../../../lib/seo";
 import { apiGet } from "../../../lib/server-api";
 import "../../../styles/profiles.css";
 import "../../../styles/teams.css";
@@ -15,7 +16,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
   const listing = await load(slug);
   if (!listing) return { title: "CrowdSync catalog | S.V.E.R" };
-  return { title: `${listing.name} | CrowdSync catalog | S.V.E.R`, description: listing.summary, alternates: { canonical: `https://sver.tv/crowdsync/${listing.slug}` } };
+  return publicMeta(`${listing.name} | CrowdSync catalog | S.V.E.R`, listing.summary, `/crowdsync/${listing.slug}`);
 }
 
 // One catalog listing (docs/CROWDSYNC.md "Catalog"). No mockup: built from docs/DESIGN.md with plain panels.

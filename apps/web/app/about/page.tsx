@@ -1,11 +1,7 @@
-import type { Metadata } from "next";
 import Link from "next/link";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "About | S.V.E.R",
-  description: "A live streaming community for people who play, build and make. Why S.V.E.R exists and how it works.",
-  alternates: { canonical: "https://sver.tv/about" },
-};
+export const metadata = publicMeta("About | S.V.E.R", "A live streaming community for people who play, build and make. Why S.V.E.R exists and how it works.", "/about");
 
 const how = [
   ["Fair discovery", "MAGNet gives every live stream a turn at the top of the homepage, whether it has 3 viewers or 3,000. Viewer count never decides who gets seen."],

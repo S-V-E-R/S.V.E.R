@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import SitePage from "../../components/SitePage";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Developers | S.V.E.R",
-  description: "Build apps, bots, overlays and tools on S.V.E.R: sign-in, scopes, the API, live events and webhooks.",
-  alternates: { canonical: "https://sver.tv/developers" },
-};
+export const metadata = publicMeta("Developers | S.V.E.R", "Build apps, bots, overlays and tools on S.V.E.R: sign-in, scopes, the API, live events and webhooks.", "/developers");
 
 // Mirrors devapps.rs SCOPES and events.rs PUBLIC/PRIVATE (docs/DEVELOPER_PLATFORM.md); update both together.
 const scopes = [

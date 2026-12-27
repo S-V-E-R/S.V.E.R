@@ -1,17 +1,13 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { Avatar } from "../../components/Avatar";
 import { BoardPreview, type BoardDef } from "../../components/Board";
 import { apiGet } from "../../lib/server-api";
 import type { Sizes } from "../../lib/types";
+import { publicMeta } from "../../lib/seo";
 import "../../styles/profiles.css";
 import "../../styles/teams.css";
 
-export const metadata: Metadata = {
-  title: "CrowdSync: play along with live streams | S.V.E.R",
-  description: "Press a button beside the stream and it happens on the stream, for everyone watching. How boards work, for viewers, streamers and game makers.",
-  alternates: { canonical: "https://sver.tv/crowdsync" },
-};
+export const metadata = publicMeta("CrowdSync: play along with live streams | S.V.E.R", "Press a button beside the stream and it happens on the stream, for everyone watching. How boards work, for viewers, streamers and game makers.", "/crowdsync");
 
 type Item = { slug: string; name: string; summary: string; icon: Sizes; sets_own_board: boolean; developer: { username: string; display_name: string } | null; installs: number };
 

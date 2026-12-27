@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { PolicyPage } from "../../components/SitePage";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Community Guidelines | S.V.E.R",
-  description: "What you can stream and share on S.V.E.R, community conduct, reports and appeals.",
-  alternates: { canonical: "https://sver.tv/guidelines" },
-};
+export const metadata = publicMeta("Community Guidelines | S.V.E.R", "What you can stream and share on S.V.E.R, community conduct, reports and appeals.", "/guidelines");
 
 export default function GuidelinesPage() {
   return <PolicyPage path="/guidelines" title="Community Guidelines" intro="Make something. Share the moment. Respect the people around you." summary={[

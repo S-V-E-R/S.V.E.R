@@ -782,6 +782,7 @@ The import ran once, on October 3, 2026, and was verified (see the status note u
   - Dropped and counted: URLs that fail the new rules (not https, wrong host, `javascript:`).
   - `http://` on an allowed host is upgraded to `https://`.
   - If more than 5 remain, the 5 oldest are kept and the rest are counted.
+  - Migration 0239 (December 27, 2026) repaired imported links that held a full address inside the platform's own, such as `https://discord.gg/https://discord.gg/abc`: the inner address is kept.
 
 **Wall**
 - **Posts and replies:** imported with the same IDs, status, timestamps and soft-deletion time.

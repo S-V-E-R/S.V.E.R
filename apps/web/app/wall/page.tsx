@@ -1,15 +1,11 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import WallSeats from "../../components/WallSeats";
 import { apiGet } from "../../lib/server-api";
 import { stageName, type WallData } from "../../lib/wall";
+import { publicMeta } from "../../lib/seo";
 import "../../styles/wall.css";
 
-export const metadata: Metadata = {
-  title: "The Wall | S.V.E.R",
-  description: "1,000 seats on one wall, bought once to help build S.V.E.R. A seat buys this tile and nothing else.",
-  alternates: { canonical: "https://sver.tv/wall" },
-};
+export const metadata = publicMeta("The Wall | S.V.E.R", "1,000 seats on one wall, bought once to help build S.V.E.R. A seat buys this tile and nothing else.", "/wall");
 
 // The Wall (docs/WALL.md). Neutral theme, one framed header, no mockup: built from docs/DESIGN.md.
 export default async function WallPage() {

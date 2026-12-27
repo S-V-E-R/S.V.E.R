@@ -1,13 +1,9 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import SitePage from "../../../components/SitePage";
 import CreatorTierTable from "../../../components/CreatorTiers";
+import { publicMeta } from "../../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Creator tiers and payouts | S.V.E.R",
-  description: "What each S.V.E.R creator tier pays, when and how payouts arrive, who pays the fees, and how refunds and disputes are handled.",
-  alternates: { canonical: "https://sver.tv/help/creator-tiers" },
-};
+export const metadata = publicMeta("Creator tiers and payouts | S.V.E.R", "What each S.V.E.R creator tier pays, when and how payouts arrive, who pays the fees, and how refunds and disputes are handled.", "/help/creator-tiers");
 
 /** Public creator tier ladder (docs/SUPPORT.md "Creator tiers"; numbers from tiers.rs). */
 export default function CreatorTiersPage() {

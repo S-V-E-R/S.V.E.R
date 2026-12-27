@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import SitePage from "../../components/SitePage";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Help & FAQ | S.V.E.R",
-  description: "Help with S.V.E.R accounts, profiles, watching, streaming setup, safety and support.",
-  alternates: { canonical: "https://sver.tv/help" },
-};
+export const metadata = publicMeta("Help & FAQ | S.V.E.R", "Help with S.V.E.R accounts, profiles, watching, streaming setup, safety and support.", "/help");
 
 export default function HelpPage() {
   return <SitePage path="/help" title="Help & FAQ" intro="Answers that get you unstuck: accounts, channels, streaming and support.">
