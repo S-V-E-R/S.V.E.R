@@ -10,7 +10,7 @@ A guild runs its own tournament on S.V.E.R: signups, check-in, matches, results,
 | --- | --- |
 | Guild leader and officers | Host, edit, seed, start and cancel; check in or remove entries; set and correct results; set match times; invite casters and give them matches |
 | Any verified account in good standing | Sign up, or join a team by its captain's link. They don't need to be in the guild. Someone the guild blocked, or who has a block with its leader, can't |
-| Captain (whoever signed the team up; a solo player is their own) | Share the team link, remove teammates, check in, report scores, withdraw |
+| Captain (whoever signed the team up; a solo player is their own) | Share the team link (its code is in the `#` part, so it never reaches a server log), remove teammates, check in, report scores, withdraw |
 | Caster | Accept or decline, take matches, choose the match on the cast |
 | Everyone, signed out included | See the page, bracket, standings, teams, casters and overlays |
 
@@ -29,7 +29,7 @@ A guild runs its own tournament on S.V.E.R: signups, check-in, matches, results,
 2. **Check-in** opens an hour before the start. A team needs its full size to check in, and a teammate leaving undoes it.
 3. **Start** is a manager's button, from the start time on. Entries that didn't check in are removed. Seeds the managers set come first; the rest are drawn at random. Two entries are enough.
 4. **Scores:** both captains report. The same score from both stands; different scores go to the managers. A manager can set a result, or a forfeit, at any time.
-5. **Corrections:** a manager can change a result until a match that depends on it has been played. Correcting a Swiss result draws the next round again.
+5. **Corrections:** a manager can change a result until a match that depends on it has been played or has a score reported. Correcting a Swiss result draws the next round again.
 6. **Withdrawals** after the start give the opponent the match. A tournament ends when no match is left, and shows its champion and places.
 
 A tournament nobody starts within a day of its start time is cancelled, as is any open or running one when its guild closes.
@@ -60,7 +60,7 @@ A player's matches won and lost show beside their name in a tournament. Finished
 - Tournaments change nothing in MAGNet, XP, Valor or faction influence.
 - The form tells hosts to check the publisher's tournament rules, since some games need a license.
 - A tournament can be reported and removed like a guild page (`tournament` in `safety.rs`), and carries the Take It Down link.
-- Notifications ([NOTIFICATIONS.md](NOTIFICATIONS.md)) go only to people taking part or running it. Every manager action that changes who plays or wins is in the guild's log.
+- Notifications ([NOTIFICATIONS.md](NOTIFICATIONS.md)) go only to people taking part or running it. Hosting and cancelling are in the guild's log. Starts, removals and results set by a manager are in the tournament's own log, which its managers see.
 
 ## Not built
 
@@ -73,6 +73,6 @@ A guild hosts a tournament in each format; solo players and teams with substitut
 
 ## Implementation
 
-- API: `guilds/tournaments.rs` (rules and routes), `guilds/bracket.rs` (matches and standings, no database). Migration `0238_guild_tournaments.sql`: `tournaments`, `tournament_entries`, `tournament_players`, `tournament_casters`, `tournament_matches`, `tournament_cast`. Every action locks the tournament's row.
-- `GET /api/tournaments` (open and running), `GET` and `POST /api/guilds/{slug}/tournaments`, `GET` and `PATCH /api/tournaments/{id}`, `POST /api/tournaments/{id}/actions`, `GET /api/channels/{username}/tournaments`.
+- API: `guilds/tournaments.rs` (rules and routes), `guilds/bracket.rs` (matches and standings, no database). Migration `0238_guild_tournaments.sql`: `tournaments`, `tournament_entries`, `tournament_players`, `tournament_casters`, `tournament_matches`, `tournament_cast`, `tournament_events`. Every action locks the tournament's row.
+- `GET /api/tournaments` (open, and running ones that started in the last two weeks), `GET` and `POST /api/guilds/{slug}/tournaments`, `GET` and `PATCH /api/tournaments/{id}`, `POST /api/tournaments/{id}/actions`, `GET /api/channels/{username}/tournaments`.
 - Web: `/g/{name}/tournaments/new`, `/g/{name}/tournaments/{id}` and `/edit`; lists on the guild page and `/guilds`, only once there is one.

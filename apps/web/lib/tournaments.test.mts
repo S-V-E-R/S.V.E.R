@@ -10,7 +10,7 @@ test("single elimination rounds are named from the final back", () => {
 });
 test("double elimination names both brackets, and an empty side says where its player comes from", () => {
   const all = [
-    match(1, "UPPER", 1, { win_to: 3, lose_to: 4 }), match(2, "UPPER", 1, { a: "x", winner: "x", state: "done", win_to: 3, win_b: true, lose_to: 4, lose_b: true }),
+    match(1, "UPPER", 1, { win_to: 3, lose_to: 4 }), match(2, "UPPER", 1, { a: "x", a_set: true, b_set: true, winner: "x", state: "done", win_to: 3, win_b: true, lose_to: 4, lose_b: true }),
     match(3, "UPPER", 2, { win_to: 6, lose_to: 5, lose_b: true }), match(4, "LOWER", 1, { win_to: 5 }), match(5, "LOWER", 2, { win_to: 6, win_b: true }), match(6, "FINAL", 3), match(7, "RESET", 4),
   ];
   assert.deepEqual(all.map(m => roundName(m, all)), ["Upper round 1", "Upper round 1", "Upper final", "Lower round 1", "Lower final", "Grand final", "Grand final reset"]);
@@ -19,6 +19,16 @@ test("double elimination names both brackets, and an empty side says where its p
   assert.equal(awaiting(all[3], false, all, labels), "Loser of W1");
   assert.equal(awaiting(all[5], true, all, labels), "Winner of L2");
   assert.equal(awaiting(all[6], true, all, labels), "If needed");
+});
+test("a coming bye is never numbered, and the next match looks past it", () => {
+  const all = [
+    match(1, "UPPER", 1, { state: "done", a: "x", winner: "x", a_set: true, b_set: true, win_to: 5, lose_to: 3 }), match(2, "UPPER", 1, { a: "y", b: "z", a_set: true, b_set: true, state: "ready", win_to: 5, win_b: true, lose_to: 3, lose_b: true }),
+    match(3, "LOWER", 1, { a_set: true, win_to: 4 }), match(4, "LOWER", 2, { win_to: 6, win_b: true }), match(5, "UPPER", 2, { win_to: 6, lose_to: 4, lose_b: true }), match(6, "FINAL", 3),
+  ];
+  const labels = matchLabels(all);
+  assert.equal(labels.has(3), false);
+  assert.equal(labels.get(4), "L1");
+  assert.equal(awaiting(all[3], false, all, labels), "Loser of W1");
 });
 test("a two-entry double final is still a grand final", () => {
   const all = [match(1, "UPPER", 1, { win_to: 2, lose_to: 2, lose_b: true }), match(2, "FINAL", 2)];

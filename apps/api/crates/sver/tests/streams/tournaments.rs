@@ -150,8 +150,13 @@ async fn solo(e: &Env, t: &[String], boss: &str, officer: &str) {
     change["team_size"] = json!(1);
     let (s, _) = call(e, "PATCH", &path, Some(&t[1]), change.clone()).await;
     assert_eq!(s, StatusCode::FORBIDDEN);
-    let (s, v) = call(e, "PATCH", &path, Some(boss), change).await;
+    // A block with whoever moves it doesn't hide the change.
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('cup-1','cup-8')")
+        .await;
+    let (s, v) = call(e, "PATCH", &path, Some(officer), change).await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    e.sql("DELETE FROM user_blocks WHERE blocker_id='cup-1'")
+        .await;
     assert_eq!(told(e, "cup-1", "Tournament start time changed").await, 1);
 
     // Check-in opens an hour before; only entries that check in play.
@@ -251,6 +256,17 @@ async fn solo(e: &Env, t: &[String], boss: &str, officer: &str) {
         (&json!(ids[3]), &json!(true))
     );
     assert_eq!(cup.game(3).await["b"], ids[3].as_str());
+
+    // A score reported in the final holds the matches before it.
+    cup.ok(&t[1], report(3, 3, 1)).await;
+    cup.refused(boss, StatusCode::CONFLICT, result(2, 1, 2))
+        .await;
+    let log = cup.page(Some(boss)).await["log"].clone();
+    assert_eq!(
+        (&log[0]["n"], &log[0]["detail"]),
+        (&json!(2), &json!("1–2"))
+    );
+    assert_eq!(cup.page(Some(&t[1])).await["log"], json!([]));
 
     // The final is best of five and ends it; its own result can still be corrected.
     cup.refused(boss, StatusCode::BAD_REQUEST, result(3, 2, 0))
@@ -379,6 +395,13 @@ async fn teams(e: &Env, t: &[String], boss: &str) {
     assert_eq!(told(e, "cup-7", "You're invited to cast").await, 1);
     assert_eq!(cup.page(None).await["casters"], json!([]));
     assert_eq!(cup.page(Some(&t[7])).await["viewer"]["casting"], false);
+    // Declining and being invited again is news again; changing the role isn't.
+    let again = json!({"action":"invite_caster","username":"CupPerson7","role":"analyst"});
+    cup.ok(boss, again.clone()).await;
+    assert_eq!(told(e, "cup-7", "You're invited to cast").await, 1);
+    cup.ok(&t[7], json!({"action":"decline_cast"})).await;
+    cup.ok(boss, again).await;
+    assert_eq!(told(e, "cup-7", "You're invited to cast").await, 2);
     cup.begins("-interval '1 minute'").await;
     cup.ok(boss, json!({"action":"start"})).await;
     let feature = json!({"action":"feature","n":2});
@@ -610,6 +633,17 @@ async fn upkeep(e: &Env, t: &[String], boss: &str) {
     assert_eq!(s, StatusCode::CONFLICT);
     let (_, all) = call(e, "GET", "/api/tournaments", None, Value::Null).await;
     assert_eq!(all["items"].as_array().unwrap().len(), 3);
+    // One left running for weeks stays on its guild's page only.
+    let old = "UPDATE tournaments SET status='LIVE',started_at=now()-interval '15 days' WHERE id=";
+    let sql = format!("{old}'{}'", cups[2].id);
+    e.sql(sqlx::AssertSqlSafe(sql)).await;
+    let (_, all) = call(e, "GET", "/api/tournaments", None, Value::Null).await;
+    assert_eq!(all["items"].as_array().unwrap().len(), 2);
+    let sql = format!(
+        "UPDATE tournaments SET status='OPEN',started_at=NULL WHERE id='{}'",
+        cups[2].id
+    );
+    e.sql(sqlx::AssertSqlSafe(sql)).await;
     let enter = json!({"action":"enter","handle":"p"});
     for cup in &cups {
         cup.ok(&t[1], enter.clone()).await;

@@ -507,14 +507,14 @@ pub(super) fn decide(
 /// from this result, to be drawn again. On false, throw `games` away.
 pub(super) fn reopen(games: &mut Vec<Game>, plan: &Plan, i: usize) -> bool {
     let g = games[i].clone();
+    let played = |x: &Game| {
+        let touched = x.decided || x.reported(false).or(x.reported(true)).is_some();
+        touched && x.a_entry.is_some() && x.b_entry.is_some()
+    };
     if g.stage == "TABLE" {
         let swiss = plan.format == "SWISS";
         let after = |x: &Game| x.stage != "TABLE" || swiss && x.round > g.round;
         let keep = games.iter().position(after).unwrap_or(games.len());
-        let played = |x: &Game| {
-            let touched = x.decided || x.reported(false).or(x.reported(true)).is_some();
-            touched && x.a_entry.is_some() && x.b_entry.is_some()
-        };
         if games[keep..].iter().any(played) {
             return false;
         }
@@ -527,18 +527,15 @@ pub(super) fn reopen(games: &mut Vec<Game>, plan: &Plan, i: usize) -> bool {
         let Some(to) = to.map(|n| n as usize - 1) else {
             continue;
         };
-        if games[to].decided {
-            let bye = games[to].a_entry.is_none() || games[to].b_entry.is_none();
-            if !bye || !reopen(games, plan, to) {
-                return false;
-            }
+        if played(&games[to]) || games[to].decided && !reopen(games, plan, to) {
+            return false;
         }
         games[to].put(b, None, false);
     }
     if g.stage == "FINAL"
         && let Some(reset) = games.get_mut(i + 1).filter(|r| r.stage == "RESET")
     {
-        if reset.winner_entry.is_some() {
+        if played(reset) {
             return false;
         }
         reset.put(false, None, false);

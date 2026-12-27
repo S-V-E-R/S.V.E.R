@@ -23,6 +23,8 @@ export type Tournament = {
 /** GET /api/tournaments/{id}. */
 export type TournamentPage = {
   tournament: Tournament; guild: Guild; entries: Entry[]; matches: Match[]; standings: Standing[]; casters: Caster[];
+  /** Managers only; empty for everyone else. */
+  log: { id: number; action: "started" | "removed" | "result"; n: number | null; detail: string; actor: string | null; created_at: string }[];
   viewer: { signed_in: boolean; can_manage: boolean; entry: string | null; captain: boolean; join_code: string | null; casting: boolean | null };
 };
 /** GET /api/tournaments and /api/guilds/{slug}/tournaments. */
@@ -69,7 +71,7 @@ export function roundName(m: Pick<Match, "stage" | "round">, matches: Match[]) {
 export function matchLabels(matches: Match[]) {
   const double = isDouble(matches), count: Record<string, number> = {}, labels = new Map<number, string>();
   for (const m of matches) {
-    if (m.state === "void" || m.state === "done" && (!m.a || !m.b)) continue;
+    if (!played(m)) continue;
     const letter = double && m.stage === "UPPER" ? "W" : m.stage === "LOWER" ? "L" : "M";
     count[letter] = (count[letter] ?? 0) + 1;
     labels.set(m.n, m.stage === "FINAL" && double ? "GF" : m.stage === "RESET" ? "GF2" : `${letter}${count[letter]}`);
@@ -80,10 +82,12 @@ export function matchLabels(matches: Match[]) {
 export function awaiting(m: Match, b: boolean, matches: Match[], labels: Map<number, string>) {
   const won = matches.find(x => x.win_to === m.n && x.win_b === b), lost = matches.find(x => x.lose_to === m.n && x.lose_b === b);
   const from = won ?? lost;
+  // Through a bye: whoever that match is itself waiting for.
+  if (won && !played(won) && won.state === "waiting") return awaiting(won, won.a_set, matches, labels);
   return from && labels.has(from.n) ? `${won ? "Winner" : "Loser"} of ${labels.get(from.n)}` : m.stage === "RESET" ? "If needed" : "To be decided";
 }
-/** Matches somebody plays: not byes, and not ones that turned out not to be needed. */
-export const played = (m: Match) => m.state !== "void" && !(m.state === "done" && (!m.a || !m.b));
+/** Matches somebody plays: not byes (a side already settled as nobody), and not ones that turned out not to be needed. */
+export const played = (m: Match) => m.state !== "void" && !(m.a_set && !m.a) && !(m.b_set && !m.b);
 /** A datetime-local value in the viewer's own zone. */
 export function localInput(iso: string) {
   const d = new Date(iso);

@@ -106,7 +106,18 @@ function Person({ user, children }: { user: Chip; children?: ReactNode }) {
 const Watch = ({ user }: { user: Chip }) => user.live && user.username ? <Link className="button small quiet" href={`/${user.username}/live`}><span className="badge live">LIVE</span> {user.display_name}</Link> : null;
 type Act = (body: Record<string, unknown>, done?: string) => Promise<boolean>;
 
-export function TournamentHub({ initial, joinCode }: { initial: TournamentPage; joinCode: string }) {
+/** The team link's code. It's in the fragment, which browsers never send, so it stays out of server
+ *  logs; this tab remembers it through signing in. */
+function useJoinCode(id: string) {
+  const browser = useBrowser(), key = `join-${id}`;
+  let saved = "";
+  try { if (browser) saved = sessionStorage.getItem(key) ?? ""; } catch { /* storage is off: the link still works while signed in */ }
+  const code = browser && new URLSearchParams(location.hash.slice(1)).get("join") || saved;
+  useEffect(() => { try { if (code) sessionStorage.setItem(key, code); } catch { /* as above */ } }, [key, code]);
+  return code;
+}
+export function TournamentHub({ initial }: { initial: TournamentPage }) {
+  const joinCode = useJoinCode(initial.tournament.id);
   const [page, setPage] = useState(initial);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -184,24 +195,26 @@ function Yours({ page, mine, joinCode, now, busy, act, labels }: { page: Tournam
   const open = t.status === "OPEN", full = entries.length >= t.capacity;
   const submit = (event: FormEvent<HTMLFormElement>, action: string, done: string, more = {}) => { event.preventDefault(); void act({ ...Object.fromEntries(new FormData(event.currentTarget)), action, ...more }, done); };
   const handle = <label className="field"><span>Your in-game name</span><input name="handle" required maxLength={40} /><small>Shown to the players and the guild&apos;s team, not the public.</small></label>;
-  const game = mine && matches.find(m => m.state !== "done" && m.state !== "void" && (m.a === mine.id || m.b === mine.id));
+  // In a round robin every match is open at once; elsewhere there is one, or one still waiting for an opponent.
+  const unplayed = matches.filter(m => mine && m.state !== "done" && played(m) && (m.a === mine.id || m.b === mine.id));
+  const ready = unplayed.filter(m => m.a && m.b), games = ready.length ? ready : unplayed.slice(0, 1);
   return <>
     {v.casting === false && (open || t.status === "LIVE") && <section className="panel section"><h2>You&apos;re invited to cast</h2><p>Accept to be listed as a caster and choose which match is on the cast.</p><div className="row"><button disabled={busy} onClick={() => act({ action: "accept_cast" }, "You're casting this tournament.")}>Accept</button><button className="quiet" disabled={busy} onClick={() => act({ action: "decline_cast" }, "Invitation declined.")}>Decline</button></div></section>}
     {v.casting && (open || t.status === "LIVE") && <section className="panel section"><h2>You&apos;re casting</h2><p>Take matches and set the one on the cast under Matches. To show the players&apos; streams beside yours, <Link href="/studio/guilds#co-streams">start a co-stream</Link>.</p><OverlayLinks t={t} /><button className="small quiet" disabled={busy} onClick={() => { if (window.confirm("Stop casting this tournament?")) void act({ action: "decline_cast" }, "You're no longer casting."); }}>Stop casting</button></section>}
-    {open && !v.signed_in && <p><Link className="button" href={`/login?next=${encodeURIComponent(joinCode ? `${here}?join=${joinCode}` : here)}`}>{joinCode ? "Sign in to join the team" : "Sign in to sign up"}</Link></p>}
+    {open && !v.signed_in && <p><Link className="button" href={`/login?next=${encodeURIComponent(here)}`}>{joinCode ? "Sign in to join the team" : "Sign in to sign up"}</Link></p>}
     {open && v.signed_in && !mine && (team && joinCode ? <section className="panel section"><h2>Join your team</h2><form onSubmit={e => submit(e, "join", "You're on the team.", { code: joinCode })}>{handle}<button disabled={busy}>Join team</button></form></section>
       : full ? <p className="muted">This tournament is full.</p>
       : <section className="panel section"><h2>{team ? "Sign up a team" : "Sign up"}</h2>{team && <p>You&apos;ll be the captain. After this you get a link to send your teammates. Joining someone else&apos;s team? Ask their captain for the link.</p>}<form onSubmit={e => submit(e, "enter", "You're signed up. Check in during the hour before the start.")}>{team && <label className="field"><span>Team name</span><input name="name" required minLength={2} maxLength={30} /></label>}{handle}<button disabled={busy}>Sign up</button></form></section>)}
     {open && mine && <section className="panel section"><h2>{team ? mine.name : "You're signed up"}</h2>
       {team && <p>{mine.players.length} of {t.team_size} players{t.substitutes > 0 && `, plus up to ${t.substitutes} ${t.substitutes === 1 ? "substitute" : "substitutes"}`}.</p>}
-      {v.join_code && mine.players.length < t.team_size + t.substitutes && browser && <p>Send this link to your teammates: <code className="cup-link">{`${location.origin}${here}?join=${v.join_code}`}</code> <CopyButton value={`${location.origin}${here}?join=${v.join_code}`} label="team link" /></p>}
+      {v.join_code && mine.players.length < t.team_size + t.substitutes && browser && <p>Send this link to your teammates: <code className="cup-link">{`${location.origin}${here}#join=${v.join_code}`}</code> <CopyButton value={`${location.origin}${here}#join=${v.join_code}`} label="team link" /></p>}
       {mine.checked_in ? <p>Checked in. The guild starts the tournament at <LocalTime iso={t.starts_at} />.</p>
         : now < new Date(t.checkin_at).getTime() ? <p>Check-in opens <LocalTime iso={t.checkin_at} />. {team ? "Teams" : "Players"} that don&apos;t check in lose their place.</p>
         : !v.captain ? <p>Your captain needs to check the team in.</p>
         : mine.players.length < t.team_size ? <p>Your team needs {t.team_size} players to check in.</p>
         : <button disabled={busy} onClick={() => act({ action: "check_in" }, "You're checked in.")}>Check in</button>}
       <div className="row">{v.captain && mine.players.filter(p => !p.captain && p.user.username).map(p => <button key={p.user.username} className="small quiet" disabled={busy} onClick={() => { if (window.confirm(`Remove ${p.user.display_name} from the team?`)) void act({ action: "remove_player", username: p.user.username }, "Removed. Your team link has changed."); }}>Remove {p.user.display_name}</button>)}<button className="small quiet" disabled={busy} onClick={() => { if (window.confirm(team && v.captain ? "Withdraw the whole team?" : "Leave this tournament?")) void act({ action: "leave" }, "You've left the tournament."); }}>{team && v.captain ? "Withdraw team" : "Leave"}</button></div></section>}
-    {t.status === "LIVE" && mine && <section className="panel section"><h2>Your match</h2>{!game ? <p>{mine.out ? "You withdrew from this tournament." : "Nothing to play right now. You'll get a notification when your next match is ready."}</p> : <YourMatch key={game.n} match={game} page={page} mine={mine} busy={busy} act={act} labels={labels} />}
+    {t.status === "LIVE" && mine && <section className="panel section"><h2>{games.length > 1 ? "Your matches" : "Your match"}</h2>{!games.length ? <p>{mine.out ? "You withdrew from this tournament." : "Nothing to play right now. You'll get a notification when your next match is ready."}</p> : games.map(m => <div key={m.n} className="cup-mine"><YourMatch match={m} page={page} mine={mine} busy={busy} act={act} labels={labels} /></div>)}
       {v.captain && !mine.out && <button className="small quiet" disabled={busy} onClick={() => { if (window.confirm("Withdraw? Your opponent wins your open match, and you can't come back in.")) void act({ action: "leave" }, "You've withdrawn."); }}>Withdraw</button>}</section>}
   </>;
 }
@@ -246,6 +259,7 @@ function OverlayLinks({ t }: { t: Tournament }) {
 }
 function Manage({ page, now, busy, act }: { page: TournamentPage; now: number; busy: boolean; act: Act }) {
   const { tournament: t, guild: g, entries } = page;
+  const labels = matchLabels(page.matches);
   const running = t.status === "OPEN" || t.status === "LIVE", ready = entries.filter(e => e.checked_in).length;
   return <section className="panel section" id="manage"><h2>Manage</h2>
     {t.status === "OPEN" && <><p>{now < new Date(t.starts_at).getTime() ? <>You can start it from <LocalTime iso={t.starts_at} />. To begin sooner, change the time.</> : "It's time to start."} Only {t.team_size > 1 ? "full teams" : "players"} that checked in play. Seeds you set come first; everyone else is drawn at random.</p>
@@ -254,6 +268,7 @@ function Manage({ page, now, busy, act }: { page: TournamentPage; now: number; b
     {running && <><h3>Casters</h3><ul className="list">{page.casters.map((c, i) => <li key={c.user.username ?? i} className="row between"><Person user={c.user}><small className="muted">{roles[c.role]}{!c.accepted && " · Invited"}</small></Person><button className="small quiet" disabled={busy} onClick={() => act({ action: "remove_caster", username: c.user.username }, "Caster removed.")}>Remove</button></li>)}</ul>
       <form onSubmit={async e => { e.preventDefault(); const form = e.currentTarget; if (await act({ ...Object.fromEntries(new FormData(form)), action: "invite_caster" }, "Invitation sent.")) form.reset(); }}><UsernameInput label="Invite a caster" required /><label className="field"><span>Role</span><select name="role">{Object.entries(roles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button className="small" disabled={busy}>Invite</button></form></>}
     <OverlayLinks t={t} />
+    {page.log.length > 0 && <details><summary>Log</summary><ul className="list">{page.log.map(e => <li key={e.id}><LocalTime iso={e.created_at} /> · {e.actor ?? "Deleted user"} {e.action === "started" ? "started the tournament" : e.action === "removed" ? `removed ${e.detail}` : `set ${labels.get(e.n!) ?? "a match"} to ${e.detail}`}</li>)}</ul></details>}
     {running && <button className="small danger" disabled={busy} onClick={() => { if (window.confirm("Cancel this tournament? Everyone who signed up is told. This can't be undone.")) void act({ action: "cancel" }, "Tournament cancelled."); }}>Cancel tournament</button>}
   </section>;
 }

@@ -135,6 +135,19 @@ CREATE TABLE tournament_cast (
 );
 CREATE INDEX tournament_cast_caster ON tournament_cast (tournament_id, user_id);
 
+-- What managers did, for the tournament's own log: started, removed (detail: the entry), result
+-- (detail: the score or forfeit).
+CREATE TABLE tournament_events (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    tournament_id text NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    actor_id text REFERENCES users(id) ON DELETE SET NULL,
+    action text NOT NULL CHECK (action IN ('started', 'removed', 'result')),
+    n smallint,
+    detail text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX tournament_events_recent ON tournament_events(tournament_id, id DESC);
+
 ALTER TABLE notifications DROP CONSTRAINT notifications_kind_check;
 ALTER TABLE notifications ADD CONSTRAINT notifications_kind_check CHECK(kind IN ('live','guild_application','guild_decision','guild_invite','squad_invite','sub_ending','hook_disabled','dm','light','mod_review','good_works','achievement','tier','season','guild_live','summary','tournament'));
 ALTER TABLE notification_type_settings DROP CONSTRAINT notification_type_settings_kind_check;

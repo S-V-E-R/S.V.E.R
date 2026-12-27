@@ -169,27 +169,44 @@ impl Board {
 /// The team's name, or the player's.
 const ENTRY_NAME: &str = "coalesce(nullif(e.name,''),(SELECT CASE WHEN c.eligible THEN c.display_name ELSE c.username END FROM channel_users c WHERE c.id=e.user_id AND c.deleted_at IS NULL),'Deleted user')";
 
-/// A tournament notice. It's about something the recipient signed up for or runs, so a guild mute
-/// doesn't hold it back; a caster invitation checks for one first.
+/// A tournament notice. It's about something the recipient signed up for or runs, so neither a guild
+/// mute nor a block with whoever acted (`by`) holds it back; a caster invitation checks those first.
+/// Each call is a new event: the same news can be true twice (invited again, moved back).
 async fn tell(
     db: &mut PgConnection,
     t: &Tournament,
     g: &Guild,
     recipient: &str,
-    actor: Option<&str>,
-    key: &str,
+    by: Option<&str>,
     title: &str,
 ) -> Res<()> {
+    if by == Some(recipient) {
+        return Ok(());
+    }
     crate::alerts::community(
         db,
         recipient,
-        actor,
+        None,
         "tournament",
-        &format!("{}:{key}", t.id),
+        &format!("{}:{}", t.id, profiles::new_id()),
         None,
         &json!({"title":title,"body":t.title,"url":format!("/g/{}/tournaments/{}",g.slug,t.id)}),
     )
     .await
+}
+/// The tournament's own log, for its managers. The guild's log only gets hosting and cancelling, so a
+/// long results list can't push membership changes out of it.
+async fn log(
+    db: &mut PgConnection,
+    t: &Tournament,
+    actor: &str,
+    action: &str,
+    n: Option<i16>,
+    detail: &str,
+) -> Res<()> {
+    sqlx::query("INSERT INTO tournament_events(tournament_id,actor_id,action,n,detail) VALUES($1,$2,$3,$4,$5)")
+        .bind(&t.id).bind(actor).bind(action).bind(n).bind(detail).execute(db).await?;
+    Ok(())
 }
 async fn captains(db: &mut PgConnection, t: &str) -> Res<Vec<String>> {
     Ok(sqlx::query_scalar("SELECT user_id FROM tournament_entries WHERE tournament_id=$1 AND user_id IS NOT NULL AND out_at IS NULL")
@@ -394,14 +411,12 @@ async fn edit(
             .execute(&mut *tx)
             .await?;
         for captain in captains(&mut tx, &t.id).await? {
-            let key = format!("moved:{}", d.starts_at.timestamp());
             tell(
                 &mut tx,
                 &t,
                 &g,
                 &captain,
                 Some(&user.id),
-                &key,
                 "Tournament start time changed",
             )
             .await?;
@@ -421,9 +436,8 @@ async fn ready(db: &mut PgConnection, t: &Tournament, g: &Guild, m: &Game) -> Re
         let row: Option<(Option<String>, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT (SELECT user_id FROM tournament_entries WHERE id=$1),{ENTRY_NAME} FROM tournament_entries e WHERE e.id=$2")))
             .bind(mine).bind(theirs).fetch_optional(&mut *db).await?;
         if let Some((Some(captain), name)) = row {
-            let key = format!("match:{}:{theirs}", m.n);
             let title = format!("Your match is ready: you play {name}");
-            tell(db, t, g, &captain, None, &key, &title).await?;
+            tell(db, t, g, &captain, None, &title).await?;
         }
     }
     Ok(())
@@ -486,9 +500,11 @@ async fn cancel(db: &mut PgConnection, t: &Tournament, g: &Guild, actor: Option<
     .await?;
     let mut people = captains(db, &t.id).await?;
     people.extend(casters);
+    people.sort();
+    people.dedup();
     for person in people {
         let title = "Tournament cancelled";
-        tell(db, t, g, &person, actor, "cancelled", title).await?;
+        tell(db, t, g, &person, actor, title).await?;
     }
     Ok(())
 }
@@ -776,16 +792,15 @@ async fn act(
                     let winner = winner.clone().ok_or_else(Fail::internal)?;
                     bracket::decide(&mut board.games, i, &winner, Some(said), false, &board.out);
                 }
-                Some(_) => {
+                Some(_) if was[i].state() != "disputed" => {
                     let managers: Vec<String> = sqlx::query_scalar("SELECT user_id FROM guild_members WHERE guild_id=$1 AND (officer OR user_id=$2)")
                         .bind(&g.id).bind(&g.leader_id).fetch_all(&mut *tx).await?;
                     for person in managers {
-                        let key = format!("dispute:{n}");
                         let title = "A match needs you: the captains reported different scores";
-                        tell(&mut tx, &t, &g, &person, None, &key, title).await?;
+                        tell(&mut tx, &t, &g, &person, None, title).await?;
                     }
                 }
-                None => {}
+                _ => {}
             }
             board.save(&mut tx, &t, &g, &was).await?;
         }
@@ -868,7 +883,7 @@ async fn act(
                 ));
             }
             start(&mut tx, &t, &g).await?;
-            event(&mut tx, &g.id, Some(&user.id), None, "tournament_started").await?;
+            log(&mut tx, &t, &user.id, "started", None, "").await?;
         }
         Move::Cancel => {
             if ended {
@@ -895,19 +910,18 @@ async fn act(
         }
         Move::RemoveEntry { entry } => {
             let entry = pick(&entry)?;
-            withdraw(&mut tx, &t, &g, entry).await?;
-            event(
-                &mut tx,
-                &g.id,
-                Some(&user.id),
-                entry.user_id.as_deref(),
-                "tournament_entry_removed",
-            )
+            // ENTRY_NAME is a fixed fragment; the id is bound.
+            let name: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT {ENTRY_NAME} FROM tournament_entries e WHERE e.id=$1"
+            )))
+            .bind(&entry.id)
+            .fetch_one(&mut *tx)
             .await?;
+            withdraw(&mut tx, &t, &g, entry).await?;
+            log(&mut tx, &t, &user.id, "removed", None, &name).await?;
             if let Some(captain) = &entry.user_id {
-                let key = format!("removed:{}", entry.id);
                 let title = "You were removed from a tournament";
-                tell(&mut tx, &t, &g, captain, Some(&user.id), &key, title).await?;
+                tell(&mut tx, &t, &g, captain, Some(&user.id), title).await?;
             }
         }
         Move::Result { n, a, b, winner } => {
@@ -940,14 +954,8 @@ async fn act(
             }
             bracket::decide(&mut board.games, i, winner, score, true, &board.out);
             board.save(&mut tx, &t, &g, &was).await?;
-            event(
-                &mut tx,
-                &g.id,
-                Some(&user.id),
-                None,
-                "tournament_result_set",
-            )
-            .await?;
+            let detail = score.map_or("forfeit".into(), |(a, b)| format!("{a}–{b}"));
+            log(&mut tx, &t, &user.id, "result", Some(n), &detail).await?;
         }
         Move::InviteCaster { username, role } => {
             if !matches!(role.as_str(), "play_by_play" | "analyst" | "host") {
@@ -978,11 +986,11 @@ async fn act(
                 return Err(Fail::conflict("A tournament can have four casters."));
             }
             // A manager casting their own guild's tournament has nothing to accept.
-            sqlx::query("INSERT INTO tournament_casters(tournament_id,user_id,invited_by,accepted_at,role) VALUES($1,$2,$3,CASE WHEN $2=$3 THEN now() END,$4) ON CONFLICT(tournament_id,user_id) DO UPDATE SET role=$4")
-                .bind(&t.id).bind(&caster.id).bind(&user.id).bind(&role).execute(&mut *tx).await?;
-            if notify_allowed(&mut tx, &g.id, &caster.id).await? {
+            let fresh: bool = sqlx::query_scalar("INSERT INTO tournament_casters(tournament_id,user_id,invited_by,accepted_at,role) VALUES($1,$2,$3,CASE WHEN $2=$3 THEN now() END,$4) ON CONFLICT(tournament_id,user_id) DO UPDATE SET role=$4 RETURNING xmax=0")
+                .bind(&t.id).bind(&caster.id).bind(&user.id).bind(&role).fetch_one(&mut *tx).await?;
+            if fresh && notify_allowed(&mut tx, &g.id, &caster.id).await? {
                 let title = "You're invited to cast a tournament";
-                tell(&mut tx, &t, &g, &caster.id, Some(&user.id), "caster", title).await?;
+                tell(&mut tx, &t, &g, &caster.id, Some(&user.id), title).await?;
             }
         }
         Move::RemoveCaster { username } => {
@@ -1044,9 +1052,10 @@ async fn cards(app: &App, filter: &'static str, arg: Option<&str>) -> Res<Value>
     .await?;
     Ok(json!({ "items": items }))
 }
-/// GET /api/tournaments: running ones, then the next to start, across every guild.
+/// GET /api/tournaments: up to six running ones, then the next to start, across every guild. One that
+/// started over two weeks ago is left to its guild's page, so an abandoned one can't hold a place.
 async fn upcoming(State(app): State<App>) -> Res<Json<Value>> {
-    Ok(Json(cards(&app, "$1::text IS NULL AND g.status='ACTIVE' AND t.status IN ('OPEN','LIVE') ORDER BY t.status='LIVE' DESC,t.starts_at,t.id LIMIT 12", None).await?))
+    Ok(Json(cards(&app, "$1::text IS NULL AND g.status='ACTIVE' AND t.id IN ((SELECT x.id FROM tournaments x JOIN guilds y ON y.id=x.guild_id AND y.status='ACTIVE' WHERE x.status='LIVE' AND x.removed_at IS NULL AND x.started_at>now()-interval '14 days' ORDER BY x.started_at DESC LIMIT 6) UNION ALL (SELECT x.id FROM tournaments x JOIN guilds y ON y.id=x.guild_id AND y.status='ACTIVE' WHERE x.status='OPEN' AND x.removed_at IS NULL ORDER BY x.starts_at LIMIT 12)) ORDER BY t.status='LIVE' DESC,t.starts_at,t.id LIMIT 12", None).await?))
 }
 async fn of_guild(State(app): State<App>, Path(slug): Path<String>) -> Res<Json<Value>> {
     // ponytail: the newest 30, no paging; add an offset when a guild has run more than that.
@@ -1137,10 +1146,16 @@ async fn page(State(app): State<App>, jar: CookieJar, Path(id): Path<String>) ->
         .filter(|k| k.1 || manage)
         .map(|k| json!({"user":k.4,"role":k.2,"matches":k.3,"accepted":k.1}))
         .collect();
+    let log: Vec<Value> = if manage {
+        sqlx::query_scalar("SELECT jsonb_build_object('id',e.id,'action',e.action,'n',e.n,'detail',e.detail,'actor',(SELECT username FROM channel_users WHERE id=e.actor_id AND deleted_at IS NULL),'created_at',e.created_at) FROM tournament_events e WHERE e.tournament_id=$1 ORDER BY e.id DESC LIMIT 200")
+            .bind(&t.id).fetch_all(&mut *db).await?
+    } else {
+        Vec::new()
+    };
     let mut value = json!({
         "tournament":{"id":t.id,"title":t.title,"rules":t.rules,"prize":t.prize,"category":{"id":t.category_id,"name":category},"format":t.format,"swiss_rounds":t.swiss_rounds,"swiss_wins":t.swiss_wins,"playoff":t.playoff,"advance":t.advance,"third_place":t.third_place,"final_reset":t.final_reset,"team_size":t.team_size,"substitutes":t.substitutes,"capacity":t.capacity,"best_of":t.best_of,"final_best_of":t.final_best_of,"adults_only":t.adults_only,"starts_at":t.starts_at,"checkin_at":t.starts_at-CHECK_IN,"status":t.status,"started_at":t.started_at,"ended_at":t.ended_at,"featured":t.featured,"revision":t.revision},
         "guild":read::card(&app,&mut db,&g).await?,
-        "entries":list,"matches":matches,"standings":standings,"casters":shown,
+        "entries":list,"matches":matches,"standings":standings,"casters":shown,"log":log,
         "viewer":{"signed_in":viewer.is_some(),"can_manage":manage,"entry":mine,"captain":captain.is_some(),"join_code":captain.and_then(|e|e.join_code.as_ref()),"casting":casting},
     });
     profiles::hydrate(&app, &mut value);
@@ -1193,9 +1208,8 @@ pub(super) async fn tick(app: &App) -> Res<()> {
                 .bind(&t.id).execute(&mut *tx).await?.rows_affected();
             if first == 1 {
                 for captain in captains(&mut tx, &t.id).await? {
-                    let key = format!("checkin:{}", t.starts_at.timestamp());
                     let title = "Check-in is open: check in before the start";
-                    tell(&mut tx, &t, &g, &captain, None, &key, title).await?;
+                    tell(&mut tx, &t, &g, &captain, None, title).await?;
                 }
             }
         }
