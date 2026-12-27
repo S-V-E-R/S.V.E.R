@@ -291,7 +291,7 @@ pub async fn appeal(
     if body.is_empty() || text::count(&body) > 1000 {
         return Err(Fail::field("body", "Appeals can be 1-1000 characters."));
     }
-    profiles::rate(&app, format!("appeal:{}", user.id), 5, 86_400).await?;
+    profiles::rate_in(&mut tx, format!("appeal:{}", user.id), 5, 86_400).await?;
     sqlx::query("INSERT INTO appeals(id,ban_id,user_id,body) VALUES($1,$2,$3,$4)")
         .bind(new_id())
         .bind(&id)

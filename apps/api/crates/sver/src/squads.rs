@@ -96,10 +96,10 @@ async fn available(db: &mut PgConnection, user: &str) -> Res<String> {
         .await?
         .ok_or_else(|| Fail::conflict("Start your stream before joining a co-stream."))
 }
-async fn pair_allowed(app: &App, db: &mut PgConnection, a: &str, b: &str) -> Res<bool> {
-    Ok(!profiles::blocked_between(db, a, b).await?
-        && !moderation::banned(app, a, b).await?
-        && !moderation::banned(app, b, a).await?)
+async fn pair_allowed(db: &mut PgConnection, a: &str, b: &str) -> Res<bool> {
+    Ok(!profiles::blocked_between(&mut *db, a, b).await?
+        && !moderation::banned_in(&mut *db, a, b).await?
+        && !moderation::banned_in(&mut *db, b, a).await?)
 }
 /// Live events: each member's `costream` topic gets the current roster (empty for those who left).
 async fn announce(db: &mut PgConnection, id: &str, gone: &[&str]) -> Res<()> {
@@ -137,7 +137,7 @@ async fn end(db: &mut PgConnection, id: &str) -> Res<()> {
     Ok(())
 }
 /// Repairs live membership on every read/mutation as well as in the worker.
-async fn reconcile(app: &App, db: &mut PgConnection, s: &Squad) -> Res<()> {
+async fn reconcile(db: &mut PgConnection, s: &Squad) -> Res<()> {
     if s.ended_at.is_some() {
         return Ok(());
     }
@@ -157,7 +157,7 @@ async fn reconcile(app: &App, db: &mut PgConnection, s: &Squad) -> Res<()> {
         }
         let mut compatible = good;
         for other in &present {
-            if !pair_allowed(app, db, other, &user).await? {
+            if !pair_allowed(db, other, &user).await? {
                 compatible = false;
                 break;
             }
@@ -201,7 +201,7 @@ async fn settle(app: &App, users: &[&str], squad: Option<&str>) -> Res<()> {
         .fetch_all(&mut *tx)
         .await?;
     for s in rows {
-        reconcile(app, &mut tx, &s).await?;
+        reconcile(&mut tx, &s).await?;
     }
     sqlx::query("DELETE FROM squad_invites WHERE expires_at<=now()")
         .execute(&mut *tx)
@@ -217,7 +217,7 @@ pub async fn tick(app: &App) -> Res<()> {
             .fetch_all(&mut *tx)
             .await?;
     for s in rows {
-        reconcile(app, &mut tx, &s).await?;
+        reconcile(&mut tx, &s).await?;
     }
     sqlx::query("DELETE FROM squad_invites WHERE expires_at<=now()")
         .execute(&mut *tx)
@@ -320,7 +320,7 @@ async fn invite(
         ));
     }
     for member in members {
-        if !pair_allowed(&app, &mut tx, &member, &target.id).await? {
+        if !pair_allowed(&mut tx, &member, &target.id).await? {
             return Err(Fail::denied(
                 "A block or channel ban prevents this invitation.",
             ));
@@ -389,7 +389,7 @@ async fn answer(
             ));
         }
         for member in members {
-            if !pair_allowed(&app, &mut tx, &member, &user.id).await? {
+            if !pair_allowed(&mut tx, &member, &user.id).await? {
                 return Err(Fail::denied("A block or channel ban prevents joining."));
             }
         }
@@ -473,7 +473,7 @@ async fn page(State(app): State<App>, jar: CookieJar, Path(id): Path<String>) ->
     for u in users {
         if let Some(v) = &viewer
             && (profiles::blocked_between(&mut db, &v.id, &u.id).await?
-                || moderation::banned(&app, &u.id, &v.id).await?)
+                || moderation::banned_in(&mut db, &u.id, &v.id).await?)
         {
             continue;
         }
@@ -764,7 +764,7 @@ async fn restrict(
     lock_chat(&mut tx, &id, &members).await?;
     // Every channel's protected roles remain protected in the shared room.
     for channel in &members {
-        if moderation::protected(&app, channel, &user.id, &target.id).await? {
+        if moderation::protected_in(&mut tx, channel, &user.id, &target.id).await? {
             return Err(Fail::denied("You can't restrict this person here."));
         }
     }

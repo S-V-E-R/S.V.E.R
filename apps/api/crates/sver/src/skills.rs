@@ -230,6 +230,7 @@ async fn list(
     jar: CookieJar,
     Path(name): Path<String>,
 ) -> Res<Json<Value>> {
+    let viewer = profiles::viewer(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
     let channel = profiles::eligible_by_name(&mut db, &name)
         .await?
@@ -237,6 +238,13 @@ async fn list(
         .id;
     let off = disabled(&mut db, &channel).await?;
     let paused = boards::effects_state(&mut db, &channel).await?.0;
+    let valor = match viewer {
+        Some(v) if v.id != channel => {
+            Some(crate::ledger::balance(&mut db, &format!("valor:{}", v.id), "valor").await?)
+        }
+        _ => None,
+    };
+    drop(db);
     let mut skills: Vec<Value> = SKILLS
         .iter()
         .map(|s| skill_json(s, !off.iter().any(|c| c == s.category)))
@@ -247,12 +255,6 @@ async fn list(
             .iter()
             .map(|c| chosen_json(c, !off.iter().any(|o| o == c.category))),
     );
-    let valor = match profiles::viewer(&app, &jar).await? {
-        Some(v) if v.id != channel => {
-            Some(crate::ledger::balance(&mut db, &format!("valor:{}", v.id), "valor").await?)
-        }
-        _ => None,
-    };
     Ok(Json(
         json!({"skills": skills, "valor": valor, "paused": paused}),
     ))

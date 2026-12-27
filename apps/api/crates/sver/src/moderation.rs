@@ -43,15 +43,19 @@ impl Role {
 /// The user's moderation role in this channel, if any. Moderators must still be verified and in
 /// good standing; staff must have the admin role and MFA.
 pub async fn role_of(app: &App, channel: &str, user: &auth::User) -> Res<Option<Role>> {
+    role_in(&mut *app.db.acquire().await?, channel, user).await
+}
+/// `role_of` for code that already holds a connection.
+pub async fn role_in(db: &mut PgConnection, channel: &str, user: &auth::User) -> Res<Option<Role>> {
     if user.id == channel {
         return Ok(Some(Role::Owner));
     }
     let moderator: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_moderators m JOIN channel_users u ON u.id=m.user_id WHERE m.channel_id=$1 AND m.user_id=$2 AND u.eligible AND u.email_verified)")
-        .bind(channel).bind(&user.id).fetch_one(&app.db).await?;
+        .bind(channel).bind(&user.id).fetch_one(&mut *db).await?;
     if moderator {
         return Ok(Some(Role::Moderator));
     }
-    if user.mfa_enabled && safety::is_staff(&mut *app.db.acquire().await?, &user.id).await? {
+    if user.mfa_enabled && safety::is_staff(&mut *db, &user.id).await? {
         return Ok(Some(Role::Staff));
     }
     Ok(None)
@@ -100,11 +104,20 @@ async fn user_id(app: &App, name: &str) -> Res<String> {
 /// Nobody sanctions the owner, themselves, a current moderator or platform staff in chat.
 /// The owner removes a moderator before sanctioning them.
 pub async fn protected(app: &App, channel: &str, actor: &str, target: &str) -> Res<bool> {
+    protected_in(&mut *app.db.acquire().await?, channel, actor, target).await
+}
+/// `protected` for code that already holds a connection.
+pub async fn protected_in(
+    db: &mut PgConnection,
+    channel: &str,
+    actor: &str,
+    target: &str,
+) -> Res<bool> {
     if target == channel || target == actor {
         return Ok(true);
     }
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_moderators WHERE channel_id=$1 AND user_id=$2) OR EXISTS(SELECT 1 FROM staff_roles WHERE user_id=$2)")
-        .bind(channel).bind(target).fetch_one(&app.db).await?)
+        .bind(channel).bind(target).fetch_one(db).await?)
 }
 pub(crate) fn reason(text: &str) -> Res<String> {
     let text = text.trim();
@@ -599,8 +612,12 @@ pub(crate) async fn reserve_slow(
 }
 /// A channel ban refuses signed-in playback as well as chat.
 pub async fn banned(app: &App, channel: &str, user: &str) -> Res<bool> {
+    banned_in(&mut *app.db.acquire().await?, channel, user).await
+}
+/// `banned` for code that already holds a connection.
+pub async fn banned_in(db: &mut PgConnection, channel: &str, user: &str) -> Res<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM channel_restrictions WHERE channel_id=$1 AND user_id=$2 AND kind='ban')")
-        .bind(channel).bind(user).fetch_one(&app.db).await?)
+        .bind(channel).bind(user).fetch_one(db).await?)
 }
 /// Clip titles share chat's ban/timeout, banned-word and link checks, without consuming a
 /// chat slow-mode turn or inheriting subscribers-only chat as a separate clipping permission.

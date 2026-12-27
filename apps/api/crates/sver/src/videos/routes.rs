@@ -114,12 +114,6 @@ async fn page(
 ) -> Res<Json<Value>> {
     let (video, user) = watched(&app, &jar, &id, query.age_ack).await?;
     let owner = video.owner_id.as_deref().ok_or_else(Fail::missing)?;
-    let mut db = app.db.acquire().await?;
-    let channel = profiles::channel_user_by_id(&mut db, owner)
-        .await?
-        .ok_or_else(Fail::missing)?;
-    let chapters:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'offset_ms',offset_ms,'label',label,'source',source) FROM video_chapters WHERE video_id=$1 ORDER BY offset_ms,id").bind(&id).fetch_all(&mut *db).await?;
-    let settings = settings(&mut db, owner).await?;
     let can_manage = match &user {
         Some(user) => reviewer(&app, owner, user).await?,
         None => false,
@@ -128,6 +122,12 @@ async fn page(
         Some(user) => editor(&app, owner, user).await?,
         None => false,
     };
+    let mut db = app.db.acquire().await?;
+    let channel = profiles::channel_user_by_id(&mut db, owner)
+        .await?
+        .ok_or_else(Fail::missing)?;
+    let chapters:Vec<Value>=sqlx::query_scalar("SELECT jsonb_build_object('id',id,'offset_ms',offset_ms,'label',label,'source',source) FROM video_chapters WHERE video_id=$1 ORDER BY offset_ms,id").bind(&id).fetch_all(&mut *db).await?;
+    let settings = settings(&mut db, owner).await?;
     let ticket = ticket(&app, &video, user.as_ref(), "play", query.age_ack)?;
     let playback = if video.kind == "CLIP" {
         format!("/api/videos/{id}/file?ticket={ticket}")
@@ -161,11 +161,11 @@ async fn channel(
     if !(0..=1_000_000).contains(&query.offset) {
         return Err(Fail::bad("Choose a valid videos page."));
     }
+    let user = profiles::viewer(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
     let channel = profiles::eligible_by_name(&mut db, &name)
         .await?
         .ok_or_else(Fail::channel_missing)?;
-    let user = profiles::viewer(&app, &jar).await?;
     let rows:Vec<Video>=sqlx::query_as("WITH ranked AS (SELECT v.*,row_number() OVER (PARTITION BY kind ORDER BY CASE WHEN $3 THEN views ELSE 0 END DESC,created_at DESC,id DESC) AS position FROM videos v WHERE owner_id=$1 AND status='READY' AND coalesce(request_key,'') NOT LIKE 'evidence:%' AND recording AND (expires_at IS NULL OR expires_at>now())) SELECT * FROM ranked WHERE position>$2 AND position<=$2+21 ORDER BY kind,position")
         .bind(&channel.id).bind(query.offset).bind(query.popular).fetch_all(&mut *db).await?;
     drop(db);
@@ -320,7 +320,7 @@ async fn cut(
             "FOLLOWERS" => privileged || profiles::follows(&mut tx, &user.id, channel).await?,
             "SUBSCRIBERS" => {
                 privileged
-                    || crate::subs::active_tier(&app, channel, &user.id)
+                    || crate::subs::tier_in(&mut tx, channel, &user.id)
                         .await?
                         .is_some()
             }

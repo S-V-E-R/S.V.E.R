@@ -229,6 +229,11 @@ pub async fn rate(app: &App, key: String, limit: i32, seconds: i64) -> Res<()> {
     sec::reserve(app, vec![key], limit, seconds).await?;
     Ok(())
 }
+/// `rate` inside the caller's transaction (see `security::reserve_in`).
+pub async fn rate_in(db: &mut PgConnection, key: String, limit: i32, seconds: i64) -> Res<()> {
+    sec::reserve_in(db, vec![key], limit, seconds).await?;
+    Ok(())
+}
 
 /// A row of the `channel_users` view.
 #[derive(FromRow, Clone)]

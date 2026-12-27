@@ -302,13 +302,26 @@ struct Limit {
 }
 pub async fn reserve(
     app: &App,
+    keys: Vec<String>,
+    limit: i32,
+    seconds: i64,
+) -> Result<Vec<(String, DateTime<Utc>)>> {
+    let mut tx = app.db.begin().await?;
+    let reserved = reserve_in(&mut tx, keys, limit, seconds).await?;
+    tx.commit().await?;
+    Ok(reserved)
+}
+/// `reserve` inside the caller's transaction, whose rollback gives the reservations back. Code
+/// that already holds a connection must use this: waiting for a second one while the pool is
+/// empty stalls every request.
+pub async fn reserve_in(
+    tx: &mut sqlx::PgConnection,
     mut keys: Vec<String>,
     limit: i32,
     seconds: i64,
 ) -> Result<Vec<(String, DateTime<Utc>)>> {
     keys.sort();
     keys.dedup();
-    let mut tx = app.db.begin().await?;
     let mut reserved = Vec::new();
     for key in keys {
         let value: Limit = sqlx::query_as("INSERT INTO rate_limits(key,count,expires_at) VALUES($1,1,now()+make_interval(secs => $2)) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN rate_limits.expires_at<=now() THEN 1 ELSE rate_limits.count+1 END, expires_at=CASE WHEN rate_limits.expires_at<=now() THEN EXCLUDED.expires_at ELSE rate_limits.expires_at END RETURNING count, expires_at")
@@ -322,7 +335,6 @@ pub async fn reserve(
         }
         reserved.push((key, value.expires_at));
     }
-    tx.commit().await?;
     Ok(reserved)
 }
 pub async fn release(app: &App, reservations: Vec<(String, DateTime<Utc>)>) -> Result<()> {

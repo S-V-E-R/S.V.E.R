@@ -234,11 +234,11 @@ async fn channel(
     }
     let user = profiles::viewer(&app, &jar).await?;
     let viewer = user.as_ref().map(|u| u.id.clone()).unwrap_or_default();
+    let gate = passed_gate(&app, user.as_ref(), false).await?;
     let mut db = app.db.acquire().await?;
     let channel = profiles::eligible_by_name(&mut db, &name)
         .await?
         .ok_or_else(Fail::channel_missing)?;
-    let gate = passed_gate(&app, user.as_ref(), false).await?;
     let sql = format!(
         "SELECT b.* FROM beacons b WHERE b.owner_id=$3 AND {} ORDER BY b.published_at DESC,b.id DESC LIMIT 25 OFFSET $4",
         visible("b")

@@ -209,16 +209,7 @@ async fn access(
     {
         return Err(Fail::missing());
     }
-    let mut db = app.db.acquire().await?;
-    if hidden(&mut db, &video.id).await? {
-        return Err(Fail::missing());
-    }
-    let channel = profiles::channel_user_by_id(&mut db, owner)
-        .await?
-        .ok_or_else(Fail::missing)?;
-    if !channel.eligible {
-        return Err(Fail::missing());
-    }
+    // Read before taking a connection below: these take their own.
     let privileged = download
         || match user {
             Some(user) => {
@@ -229,9 +220,19 @@ async fn access(
             }
             None => false,
         };
+    let mut db = app.db.acquire().await?;
+    if hidden(&mut db, &video.id).await? {
+        return Err(Fail::missing());
+    }
+    let channel = profiles::channel_user_by_id(&mut db, owner)
+        .await?
+        .ok_or_else(Fail::missing)?;
+    if !channel.eligible {
+        return Err(Fail::missing());
+    }
     if let Some(user) = user
         && (profiles::blocked_between(&mut db, owner, &user.id).await?
-            || moderation::banned(app, owner, &user.id).await?)
+            || moderation::banned_in(&mut db, owner, &user.id).await?)
     {
         return Err(Fail::denied("This recording is unavailable."));
     }
@@ -246,7 +247,7 @@ async fn access(
     }
     if video.visibility == "SUBSCRIBERS" && !privileged {
         let user = user.ok_or_else(|| Fail::denied("Subscribe to watch this recording."))?;
-        if crate::subs::active_tier(app, owner, &user.id)
+        if crate::subs::tier_in(&mut db, owner, &user.id)
             .await?
             .is_none()
         {
