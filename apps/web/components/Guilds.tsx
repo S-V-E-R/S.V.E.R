@@ -85,8 +85,17 @@ export function TeamShortcuts({ username, report }: { username: string; report: 
     if (action === "squad") {
       const mine = await send<{ current: string | null }>("GET", "/api/me/squads");
       if (!mine.ok) report(mine.error);
-      else if (!mine.data.current) report("Create a co-stream in Creator Studio, then invite this guildmate.");
-      else { const r = await send("POST", `/api/squads/${mine.data.current}/invites`, { username }); report(r.ok ? `Invitation sent to ${username}.` : r.error); }
+      else {
+        // No co-stream yet: start one, and close it again if the invitation can't be sent.
+        const started = mine.data.current ? null : await send<{ id: string }>("POST", "/api/me/squads", { mode: "MERGED" });
+        const id = mine.data.current ?? (started?.ok ? started.data.id : null);
+        if (!id) report(started && !started.ok ? started.error : "The co-stream could not be started.");
+        else {
+          const r = await send("POST", `/api/squads/${id}/invites`, { username });
+          if (!r.ok && started) await send("POST", `/api/squads/${id}/leave`);
+          report(!r.ok ? r.error : started ? `Co-stream started. Invitation sent to ${username}.` : `Invitation sent to ${username}.`);
+        }
+      }
     } else if (action === "auto") {
       const r = await send<{ accept_raids: boolean; accept_hosts: boolean; auto_host: boolean; auto_list: string[] }>("GET", "/api/me/hosting");
       if (!r.ok) report(r.error);

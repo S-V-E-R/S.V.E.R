@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Crest } from "../Crest";
 import { factionOf } from "../../lib/factions";
-import { uptime, type LiveCard } from "./types";
+import { costreamLine, uptime, type LiveCard } from "./types";
 import { LiveThumbnail } from "../LiveThumbnail";
 import { languageName } from "../../lib/languages";
 
@@ -24,6 +24,7 @@ export function StreamCard({ s, viewerFaction, fresh = false, languages }: { s: 
       <span className="stream-text">
         <span className="stream-title">{s.title}</span>
         <span className="stream-name">{s.display_name}</span>
+        {!!s.costream?.length && <span className="stream-costream">{costreamLine(s.costream)}</span>}
         {s.category && <span className="stream-category">{s.category}</span>}
         {!!s.tags?.length && <span className="stream-tag-list">{s.tags.slice(0, 3).join(" · ")}</span>}
       </span>

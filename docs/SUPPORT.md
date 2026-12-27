@@ -156,6 +156,7 @@ On October 5, 2026, Joe brought co-stream viewing, invitations and shared chat f
 
 - A live owner invites 1 to 3 other live owners. When an invitee accepts, their stream joins the squad.
 - The username field suggests channels as the host types, using the existing search that respects account visibility and blocks. Current members and pending invitees are omitted. Keyboard, mouse and touch selection fill the username; sending still requires the invitation action and the server rechecks eligibility.
+- Live cards on Home, Browse and Up next say who a stream is co-streaming with ("Co-stream with Oak and Nova"), host first (Joe, December 26, 2026). A partner the viewer has blocked, or can't see for their age, is never named. It changes the card, never the order, and viewer counts stay separate.
 - The squad page shows the streams side by side (stacked on phones). Viewers choose which stream they hear and whose chat they use; the others play muted.
 - The host picks one of two modes when creating the squad:
   - **Separate:** each stream keeps its own chat, viewers, subs and tributes.
