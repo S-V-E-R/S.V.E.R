@@ -142,6 +142,8 @@ mod supporters;
 mod switches;
 #[path = "streams/teams.rs"]
 mod teams;
+#[path = "streams/tournaments.rs"]
+mod tournaments;
 #[path = "streams/username_claims.rs"]
 mod username_claims;
 #[path = "streams/verified_followers.rs"]
@@ -987,6 +989,23 @@ async fn guild_live_alerts() {
         .unwrap();
     let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
     let result = tokio::spawn(async move { alerts::guild_live(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+/// Signups, brackets, results and casters (tests/streams/tournaments.rs).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn guild_tournaments() {
+    let (admin, db, schema) = isolated_database().await;
+    let app = App::new(db.clone(), Config::from_env().unwrap())
+        .await
+        .unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { tournaments::exercise(&env).await }).await;
     db.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)

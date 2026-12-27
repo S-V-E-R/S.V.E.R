@@ -40,6 +40,8 @@ Phase 3, after the developer platform ([DEVELOPER_PLATFORM.md](DEVELOPER_PLATFOR
 - Streamers who keep their layout in StreamElements or Streamlabs add a custom widget whose HTML is an `<iframe>` of their private overlay link (Studio shows the exact snippet once, with the link). The alert box, goal bar and recent events all work this way.
 - `/overlay/*` pages may be framed by any site (`frame-ancestors *`, no `X-Frame-Options`); every other page stays unframeable. The overlay has nothing to click and its link is the only credential, so framing adds no risk; the overlay's socket still connects from sver.tv's own origin.
 
+Tournament casters have their own overlays for the current match, bracket and standings ([TOURNAMENTS.md](TOURNAMENTS.md), "Overlays").
+
 ## Done when
 
 1. A follow, a subscription, a tribute over the minimum, a Skill and an incoming raid each play their alert, with the template filled in, once, in order.

@@ -10,10 +10,10 @@ import { Section } from "./Form";
 import { BellIcon, MutedIcon } from "./shell/Icons";
 import { Ago } from "./Text";
 
-type CommunityKind = "guild_application" | "guild_decision" | "guild_invite" | "squad_invite" | "dm" | "light" | "guild_live";
+type CommunityKind = "guild_application" | "guild_decision" | "guild_invite" | "squad_invite" | "dm" | "light" | "guild_live" | "tournament";
 /** In-site only (no settings row): "Your subscription ends in 3 days" (docs/CHANNEL_ADDITIONS.md), "A webhook was turned off". */
 type NoticeKind = CommunityKind | "sub_ending" | "hook_disabled" | "mod_review" | "good_works" | "achievement" | "tier" | "season";
-const names: Record<CommunityKind, string> = { guild_application: "New guild applications", guild_decision: "Guild application decisions", guild_invite: "Invitations to apply to guilds", squad_invite: "Co-stream invitations", dm: "Direct messages", light: "Lights", guild_live: "Guild members going live" };
+const names: Record<CommunityKind, string> = { guild_application: "New guild applications", guild_decision: "Guild application decisions", guild_invite: "Invitations to apply to guilds", squad_invite: "Co-stream invitations", dm: "Direct messages", light: "Lights", guild_live: "Guild members going live", tournament: "Tournaments you play, run or cast" };
 /** A go-live from a channel you follow ("live") or from a member of a guild you follow ("guild_live", with that guild). */
 type GoLive = { live: boolean; channel: { username: string; display_name: string; avatar: Sizes }; guild: { slug: string; name: string } | null };
 type Item = { id: string; created_at: string; read: boolean } & ({ kind: "live" } & GoLive | { kind: "guild_live" } & GoLive | { kind: Exclude<NoticeKind, "guild_live">; payload: { title: string; body: string; url: string } });

@@ -7,7 +7,7 @@ Read `AGENTS.md` before working in this repo. What's built and what's left is in
 ## Specifications
 
 - **Core modules:** [Login](docs/LOGIN.md), [Profiles](docs/PROFILES.md), [Live streams](docs/LIVE_STREAMS.md), [Factions](docs/FACTIONS.md), [MAGNet](docs/MAGNET.md), [Support](docs/SUPPORT.md), [CrowdSync](docs/CROWDSYNC.md), [VODs and clips](docs/VODS_CLIPS.md), [Beacons](docs/BEACONS.md)
-- **Community:** [Guilds](docs/GUILDS.md), [Linked chat and restreaming](docs/LINKED_CHAT.md), [Community additions](docs/COMMUNITY.md), [Channel additions](docs/CHANNEL_ADDITIONS.md), [Notifications](docs/NOTIFICATIONS.md), [Discord bot](docs/DISCORD_BOT.md), [The Wall](docs/WALL.md)
+- **Community:** [Guilds](docs/GUILDS.md), [Tournaments](docs/TOURNAMENTS.md), [Linked chat and restreaming](docs/LINKED_CHAT.md), [Community additions](docs/COMMUNITY.md), [Channel additions](docs/CHANNEL_ADDITIONS.md), [Notifications](docs/NOTIFICATIONS.md), [Discord bot](docs/DISCORD_BOT.md), [The Wall](docs/WALL.md)
 - **Progression:** [Progression](docs/PROGRESSION.md), [Achievements and cosmetics](docs/ACHIEVEMENTS.md), [Platform supporters and Founders](docs/SUPPORTERS.md)
 - **Creators and developers:** [Native alerts and overlays](docs/OVERLAYS.md), [OBS](docs/OBS.md), [SVER Desktop](docs/DESKTOP.md), [Developer platform](docs/DEVELOPER_PLATFORM.md), [S.V.E.R Plays](docs/PLAYS.md), [Fastmarch](docs/FASTMARCH.md)
 - **Apps:** [Mobile app for iOS and Android](docs/MOBILE.md), [Store setup](docs/STORE_SETUP.md), [Store release](docs/STORE_RELEASE.md)
@@ -44,7 +44,7 @@ Specs are in [docs/](docs). API paths are under `apps/api/crates/sver/src/`, web
 | Linked chat, restreaming and Bluesky posts | [LINKED_CHAT](docs/LINKED_CHAT.md), [COMMUNITY](docs/COMMUNITY.md) | `linked_chat.rs`, `restream.rs`, `bluesky.rs` | `app/studio/linked-chat`, `app/studio/restream`, `app/studio/bluesky` | - |
 | MAGNet and discovery | [MAGNET](docs/MAGNET.md) | `magnet.rs`, `discovery.rs` | `app/page.tsx`, `app/magnet`, `app/browse`, `app/search`, `components/home` | `app/(tabs)/index.tsx`, `app/(tabs)/browse.tsx` |
 | Factions | [FACTIONS](docs/FACTIONS.md) | `factions/` | `app/factions`, `app/war-map`, `app/choose-side`, `lib/factions.ts` | `src/theme.ts` |
-| Guilds and co-streams | [GUILDS](docs/GUILDS.md) | `guilds/`, `squads.rs` | `app/guilds`, `app/g`, `app/squads`, `app/studio/squads` | `src/chat.tsx` (shared chat) |
+| Guilds, tournaments and co-streams | [GUILDS](docs/GUILDS.md), [TOURNAMENTS](docs/TOURNAMENTS.md) | `guilds/`, `squads.rs` | `app/guilds`, `app/g`, `app/squads`, `app/studio/squads` | `src/chat.tsx` (shared chat) |
 | Subscriptions, Valor and payouts | [SUPPORT](docs/SUPPORT.md) | `support.rs`, `subs.rs`, `payouts.rs`, `ledger.rs`, `stripe.rs`, `tiers.rs`, `money.rs`, `app_store.rs`, `engagement.rs` (loyalty points and rewards) | `app/wallet`, `app/studio/payouts`, `app/studio/rewards`, `components/Subscribe.tsx` | `app/wallet.tsx`, `src/valor.tsx`, `src/subscribe.tsx` |
 | Charity streams, Good Works and Lights | [SUPPORT](docs/SUPPORT.md) ("Shine") | `shine.rs`, `lights.rs` | `app/studio/shine`, `app/admin/shine` | - |
 | CrowdSync and Plays | [CROWDSYNC](docs/CROWDSYNC.md), [PLAYS](docs/PLAYS.md) | `boards.rs`, `crowd.rs`, `skills.rs`, `surge.rs`, `gateway.rs`, `catalog.rs`, `plays.rs` | `app/crowdsync`, `app/studio/board`, `components/Board.tsx`, `components/PlaysControls.tsx` | `src/crowd.tsx`, `src/plays.tsx`, `src/skills.tsx` |
