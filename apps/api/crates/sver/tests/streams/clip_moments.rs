@@ -167,6 +167,94 @@ pub async fn exercise(e: &Env) {
         .await;
     clear(e).await;
 
+    // A reaction is weighed against what else is going on: a strong one stands alone, a weaker one
+    // needs loud game sound, a busy chat or an alert.
+    e.sql("DELETE FROM stream_activity WHERE channel_id='xm-owner'")
+        .await;
+    let (alert, chat) = (
+        "INSERT INTO stream_activity(channel_id,kind,data) VALUES('xm-owner','raid','{}')",
+        "INSERT INTO chat_messages(id,channel_id,author_id,body,created_at,expires_at) SELECT 'xm-c'||id,'xm-owner',id,'wow',now(),now()+interval '1 day' FROM users WHERE id<>'xm-owner' LIMIT 3",
+    );
+    for (levels, setup, title, outcome) in [
+        ((2.4, 0.5), None, "Streamer reaction", "UNBACKED"),
+        ((3.5, 0.5), None, "Streamer reaction", "SUGGESTED"),
+        ((2.4, 2.5), None, "Reaction to a loud moment", "SUGGESTED"),
+        (
+            (2.4, 0.0),
+            Some(chat),
+            "Reaction while chat goes off",
+            "SUGGESTED",
+        ),
+        ((2.4, 0.0), Some(alert), "Reaction to a raid", "SUGGESTED"),
+    ] {
+        if let Some(setup) = setup {
+            e.sql(setup).await;
+        }
+        moment(
+            app,
+            "xm-b",
+            "reaction",
+            "Streamer reaction",
+            Some(60_000),
+            Some(levels),
+        )
+        .await
+        .unwrap();
+        decide(app).await.unwrap();
+        let made: (String, String) =
+            sqlx::query_as("SELECT title,outcome FROM auto_moments WHERE video_id='xm-v'")
+                .fetch_one(&app.db)
+                .await
+                .unwrap();
+        assert_eq!(made, (title.to_string(), outcome.to_string()));
+        clear(e).await;
+    }
+    e.sql("DELETE FROM stream_activity WHERE channel_id='xm-owner'")
+        .await;
+    e.sql("DELETE FROM chat_messages WHERE channel_id='xm-owner'")
+        .await;
+
+    // Through the endpoint: a yell takes the place of a raised voice still waiting, never the reverse,
+    // and after one that already has its clip it is still noted.
+    for (sent, kept) in [(2.4, 2.4), (500.0, 99.0), (3.0, 99.0)] {
+        let body = serde_json::json!({"reacted": true, "voice": sent, "game": 0.5});
+        let path = "/api/channels/XmOwner/reaction";
+        assert_eq!(
+            call(e, "POST", path, Some(&owner), body).await.0,
+            StatusCode::OK
+        );
+        let levels: Vec<(f32, f32)> =
+            sqlx::query_as("SELECT voice_sd,game_sd FROM auto_moments WHERE video_id='xm-v'")
+                .fetch_all(&app.db)
+                .await
+                .unwrap();
+        assert_eq!(levels, [(kept, 0.5)]);
+    }
+    e.sql("UPDATE videos SET voice_at=NULL WHERE id='xm-v'")
+        .await;
+    clear(e).await;
+    for (at, voice) in [(60_000, 3.5), (80_000, 6.0)] {
+        moment(
+            app,
+            "xm-b",
+            "reaction",
+            "Streamer reaction",
+            Some(at),
+            Some((voice, 0.0)),
+        )
+        .await
+        .unwrap();
+        decide(app).await.unwrap();
+    }
+    assert_eq!(
+        noted(e).await,
+        vec![
+            row("reaction", 60_000, "SUGGESTED"),
+            row("reaction", 80_000, "TOO_CLOSE")
+        ]
+    );
+    clear(e).await;
+
     // The counter can be hidden for a while: the endgame waits longer than its clip needs.
     moment(app, "xm-b", "endgame", "Endgame", Some(101_000), None)
         .await

@@ -11,32 +11,71 @@ export async function obsAuth(password: string, salt: string, challenge: string)
   return hash(await hash(password + salt) + challenge);
 }
 
-/** Levels are peaks, 0 to 1; times are in seconds. The same rules as S.V.E.R Desktop's mic highlights. */
-export class Voice {
+/** How loud one sound is against its own usual, second by second, in decibels. */
+class Loudness {
   private at: number | null = null;
-  private fast = 0;
-  private usual = 0;
-  private speech = 0;
-  private heardAt = -Infinity;
-  private reactedAt = -Infinity;
-  /** Takes one level; true once per reaction: about 2 seconds well above how the streamer usually talks. */
-  level(peak: number, now: number) {
+  private start = 0;
+  private sum = 0;
+  private heard = 0;
+  private before: number | null = null;
+  private mean = 0;
+  private variance = 0;
+  /** Seconds with sound so far. */
+  seconds = 0;
+  private floor: number;
+  constructor(floor: number) { this.floor = floor; }
+  /** Takes a peak (0 to 1); at the end of each second, how far the last 2 were above usual (null: too quiet or still learning), otherwise undefined. */
+  add(peak: number, now: number) {
+    if (this.at === null) this.start = now;
     const dt = this.at === null ? 0 : Math.min(Math.max(now - this.at, 0), 1);
     this.at = now;
-    this.fast += (peak - this.fast) * Math.min(dt / 2, 1);
-    // Only talking counts as usual, not the silence between; the first minute is a plain average.
-    if (peak >= 0.05 && dt > 0) {
-      this.speech += dt;
-      this.heardAt = now;
-      this.usual += (peak - this.usual) * dt / Math.min(this.speech, 60);
-    }
-    // shortcut: 1.5 times is a first guess; tune it on recordings with a separate mic track.
-    const reacted = this.speech >= 10 && this.fast >= 0.3 && this.fast >= 1.5 * this.usual && now - this.reactedAt >= 60;
-    if (reacted) this.reactedAt = now;
-    return reacted;
+    if (peak >= this.floor) { this.sum += peak * dt; this.heard += dt; }
+    if (now - this.start < 1) return undefined;
+    // The pauses between words don't count, and neither does a knock.
+    const level = this.heard >= 0.4 ? 20 * Math.log10(this.sum / this.heard) : null;
+    const pair = level === null || this.before === null ? null : (level + this.before) / 2;
+    this.start = now; this.sum = 0; this.heard = 0; this.before = level;
+    if (pair === null) return null;
+    const db = pair - this.mean, sd = db / Math.max(Math.sqrt(this.variance), 1.5), known = this.seconds >= 30;
+    // The usual follows the last 5 minutes of sound.
+    const share = 1 / Math.min(++this.seconds, 300);
+    this.mean += db * share;
+    this.variance = (1 - share) * (this.variance + share * db * db);
+    return known ? { db, sd } : null;
   }
-  /** Whether the microphone is known to work: 10 seconds of talking heard, the last within 10 minutes. */
-  hearing(now: number) { return this.speech >= 10 && now - this.heardAt < 600; }
+}
+
+/** How far above usual the voice and the rest of the sound were, in standard deviations. */
+export type Reaction = { voice: number; game: number };
+/** The streamer's voice against how they usually talk, with the game's sound beside it. Levels are peaks, 0 to 1; times are in seconds. */
+export class Voice {
+  private voice = new Loudness(0.05);
+  private sound = new Loudness(0.01);
+  private games: number[] = [];
+  private heardAt = -Infinity;
+  private reactedAt = -Infinity;
+  private reacted = 0;
+  private rising: { best: number; since: number } | null = null;
+  /** Takes one level of each; a reaction once its loudest second is known, at most one every 15 seconds unless it is clearly stronger. */
+  level(peak: number, game: number, now: number): Reaction | null {
+    if (peak >= 0.05) this.heardAt = now;
+    const sound = this.sound.add(game, now), voice = this.voice.add(peak, now);
+    if (sound !== undefined) this.games = [...this.games, sound?.sd ?? 0].slice(-10);
+    if (voice === undefined) return null;
+    // shortcut: 2 deviations and 3 dB are first guesses; tune them on recordings with a separate mic track.
+    const up = voice !== null && voice.sd >= 2 && voice.db >= 3;
+    if (up && !this.rising && (now - this.reactedAt >= 15 || voice.sd >= this.reacted + 1)) this.rising = { best: 0, since: now };
+    if (!this.rising) return null;
+    if (up) this.rising.best = Math.max(this.rising.best, voice.sd);
+    if (up && now - this.rising.since < 4) return null;
+    const { best } = this.rising;
+    this.rising = null;
+    this.reactedAt = now;
+    this.reacted = best;
+    return { voice: best, game: Math.max(0, ...this.games) };
+  }
+  /** Whether the microphone is known to work: 30 seconds of talking heard, the last within 10 minutes. */
+  hearing(now: number) { return this.voice.seconds >= 30 && now - this.heardAt < 600; }
 }
 
 type Listener = {
