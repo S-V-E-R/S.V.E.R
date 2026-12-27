@@ -221,6 +221,7 @@ All profile text is NFC-normalized and trimmed. Control characters, bidi overrid
   - `@username`
   - mood emoji and status
   - faction badge slot (empty until Module 4)
+  - the guild they chose to show, as in chat, linking to its page (December 26, 2026; [GUILDS.md](GUILDS.md))
 - **Bio** and **social links**.
 - **Counts:** follower and following counts, each linking to its public list. Counts are exact integers and exclude internal, deleted and held accounts. "Joined {Month YYYY}" is shown too.
 - **Buttons:**

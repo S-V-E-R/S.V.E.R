@@ -23,7 +23,7 @@ const server=http.createServer(async(req,res)=>{
  if(p==='/api/auth/me'){if(!signed){res.writeHead(401,{'content-type':'application/json'});return res.end('{}');}data={username:outsider?'Nova':'Wren',faction:'aetheron',email_verified:true,mfa_enabled:true};}
  else if(p==='/api/me/alerts')data={notifications:2};
  else if(p==='/api/me/following')data={items:people.slice(1).map(user=>({user:{...user,direct_follow:false},followed_at:at,guilds:[{name:guild.name,slug:guild.slug}]})),next_cursor:null};
- else if(p==='/api/guilds')data={items:[guild,{...guild,id:'guild-two',slug:'nightshift',name:'Night Shift',tag:'NITE',tagline:'Late streams. Long projects.',avatar:null,verified:false}],next_offset:null};
+ else if(p==='/api/guilds')data={items:[{...guild,live:true},{...guild,id:'guild-two',slug:'nightshift',name:'Night Shift',tag:'NITE',tagline:'Late streams. Long projects.',avatar:null,verified:false}],next_offset:null};
  else if(p==='/api/me/guilds')data={items:[{...guild,role}],can_create:true,badge:guild.id};
  else if(p==='/api/me/guilds/badge'){state.badge=!!b.guild_id;data={saved:true};}
  else if(p==='/api/guilds/workshop/actions'){if(b.action==='follow'||b.action==='unfollow')state.following=b.action==='follow';if(b.action==='accept'||b.action==='decline')state.requests=[];data={saved:true};}
