@@ -119,20 +119,15 @@ pub fn new_id() -> String {
 
 /// The signed-in viewer, or None for visitors (including expired or pending-deletion sessions).
 pub async fn viewer(app: &App, jar: &CookieJar) -> Res<Option<User>> {
-    match auth::session(app, jar, false).await {
-        Ok((tx, user, _)) => {
-            tx.commit().await?;
-            Ok(Some(user))
-        }
+    match auth::current(app, jar).await {
+        Ok(user) => Ok(Some(user)),
         Err(e) if e.0 == StatusCode::UNAUTHORIZED || e.0 == StatusCode::FORBIDDEN => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
-/// A signed-in user for a mutation; commits the session transaction immediately.
+/// The signed-in user, or a 401. It holds no lock on the account.
 pub async fn signed_in(app: &App, jar: &CookieJar) -> Res<User> {
-    let (tx, user, _) = auth::session(app, jar, false).await?;
-    tx.commit().await?;
-    Ok(user)
+    Ok(auth::current(app, jar).await?)
 }
 
 /// Creates the user's profile row with defaults if it doesn't exist yet.

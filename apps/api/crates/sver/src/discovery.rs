@@ -83,6 +83,33 @@ pub async fn live_streams(db: &mut PgConnection) -> Res<Vec<Stream>> {
     .await?)
 }
 
+/// What every discovery request works out alike, so a burst of them asks Postgres once.
+#[derive(Default)]
+pub struct Shared {
+    /// The last live list, and when its read began.
+    live: tokio::sync::Mutex<Option<(std::time::Instant, Vec<Stream>)>>,
+    /// The last rotation turn, and the slot and streams it was for.
+    turn: std::sync::Mutex<Option<Turn>>,
+}
+type Turn = ((i64, Vec<Place>), Option<Place>);
+
+/// `live_streams` for a page. Requests that wait while one reads share the next read, which began
+/// after they asked: the list is never older than the request. Call it before taking a connection,
+/// so those waiting hold none.
+async fn live_now(app: &App) -> Res<Vec<Stream>> {
+    let asked = std::time::Instant::now();
+    let mut last = app.live.live.lock().await;
+    if let Some((began, streams)) = &*last
+        && *began >= asked
+    {
+        return Ok(streams.clone());
+    }
+    let began = std::time::Instant::now();
+    let streams = live_streams(&mut *app.db.acquire().await?).await?;
+    *last = Some((began, streams.clone()));
+    Ok(streams)
+}
+
 /// The rotation slot for a moment in time.
 pub fn slot(at: DateTime<Utc>) -> i64 {
     at.timestamp().div_euclid(ROTATE_SECONDS)
@@ -142,10 +169,26 @@ pub async fn hidden(db: &mut PgConnection, viewer: Option<&str>) -> Res<Vec<Stri
 /// and returns it. It covers every live stream, not one viewer's view of them.
 /// It runs on the caller's connection, so a request never holds one connection while waiting for
 /// a second.
-/// ponytail: one locked row per discovery request; cache per slot if this ever gets hot.
-async fn leader(db: &mut PgConnection, streams: &[Stream], slot: i64) -> Res<Option<Place>> {
+/// Within a slot the answer changes only with the streams, so it is kept until either does.
+async fn leader(
+    app: &App,
+    db: &mut PgConnection,
+    streams: &[Stream],
+    slot: i64,
+) -> Res<Option<Place>> {
     let mut places: Vec<Place> = streams.iter().map(place).collect();
     places.sort();
+    let turn = (slot, places);
+    if let Some((last, current)) = &*app.live.turn.lock().unwrap()
+        && *last == turn
+    {
+        return Ok(current.clone());
+    }
+    let current = advance(db, &turn.1, slot).await?;
+    *app.live.turn.lock().unwrap() = Some((turn, current.clone()));
+    Ok(current)
+}
+async fn advance(db: &mut PgConnection, places: &[Place], slot: i64) -> Res<Option<Place>> {
     let mut tx = sqlx::Connection::begin(&mut *db).await?;
     let row: Option<(i64, Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
         "SELECT slot,leader_started_at,leader_id FROM discovery_rotation FOR UPDATE",
@@ -159,12 +202,12 @@ async fn leader(db: &mut PgConnection, streams: &[Stream], slot: i64) -> Res<Opt
     };
     let steps = (slot - at).clamp(0, places.len() as i64);
     if current.is_none() {
-        current = next_place(&places, None);
+        current = next_place(places, None);
     }
     // Every broadcast the pointer passes through had first place (Open data's fairness figure).
     let mut reached: Vec<String> = current.iter().map(|c| c.1.clone()).collect();
     for _ in 0..steps {
-        current = next_place(&places, current.as_ref());
+        current = next_place(places, current.as_ref());
         reached.extend(current.iter().map(|c| c.1.clone()));
     }
     sqlx::query("INSERT INTO rotation_firsts(broadcast_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING")
@@ -287,8 +330,8 @@ async fn rotation_for(
     faction: Option<&str>,
     at: DateTime<Utc>,
 ) -> Res<Vec<Stream>> {
+    let mut streams = live_now(app).await?;
     let mut db = app.db.acquire().await?;
-    let mut streams = live_streams(&mut db).await?;
     // Creators take priority over the 24/7 channel: the shared pointer moves through creators
     // only while one is live, so S.V.E.R Plays never takes a turn at the top from them.
     let plays = crate::plays::owner(&mut db).await?;
@@ -302,7 +345,7 @@ async fn rotation_for(
     } else {
         &creators
     };
-    let lead = leader(&mut db, turns, slot(at)).await?;
+    let lead = leader(app, &mut db, turns, slot(at)).await?;
     // A co-stream is over once its host's stream is, even before the worker records it.
     let mut squads = crate::squads::active(&mut db).await?;
     squads.retain(|q| {
@@ -559,8 +602,8 @@ async fn live(
 
 /// GET /api/discovery/browse: genres with their categories and how many are live in each.
 async fn browse(State(app): State<App>) -> Res<Json<Value>> {
+    let live = live_now(&app).await?;
     let mut db = app.db.acquire().await?;
-    let live = live_streams(&mut db).await?;
     let genres: Vec<(String, String, Option<String>)> =
         sqlx::query_as("SELECT id,name,home FROM faction_genres ORDER BY position,name")
             .fetch_all(&mut *db)
@@ -661,6 +704,7 @@ async fn search(
 ) -> Res<Json<Value>> {
     let q = search_text(&input.q, 2).ok_or_else(|| Fail::bad("Search for 2–50 characters."))?;
     let viewer = profiles::viewer(&app, &jar).await?;
+    let live = live_now(&app).await?;
     let mut db = app.db.acquire().await?;
     let viewer_id = viewer.as_ref().map(|v| v.id.as_str());
     let channels = search_channels(&app, &mut db, viewer_id, q, false).await?;
@@ -674,7 +718,7 @@ async fn search(
     let beacons = crate::beacons::search(&app, &mut db, viewer.as_ref(), &pattern).await?;
     let mut unseen = crate::streams::mature_hidden(&mut db, viewer_id).await?;
     unseen.extend(hidden(&mut db, viewer_id).await?);
-    let tags = live_tags(&live_streams(&mut db).await?, &unseen, q);
+    let tags = live_tags(&live, &unseen, q);
     Ok(Json(
         json!({"query":q,"channels":channels,"categories":categories,"guilds":guilds,"tags":tags,"beacons":beacons}),
     ))
