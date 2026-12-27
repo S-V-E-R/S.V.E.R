@@ -262,6 +262,7 @@ async fn locate(
     if ![
         "guild",
         "guild_emblem",
+        "tournament",
         "emote",
         "profile",
         "wall_post",

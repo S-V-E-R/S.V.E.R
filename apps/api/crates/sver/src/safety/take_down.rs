@@ -140,6 +140,11 @@ pub async fn restore(
             }
         }
         "beacon" => crate::beacons::review::unhide(db, id, previous).await?,
+        "tournament" => {
+            if let Some(previous) = previous["previous"].as_str() {
+                crate::guilds::tournaments::restore(db, id, previous).await?;
+            }
+        }
         "chat_message" if previous["previous"] == "VISIBLE" => {
             sqlx::query("UPDATE chat_messages SET deleted_at=NULL WHERE id=$1 AND deleted_at=$2 AND expires_at>now()")
                 .bind(id).bind(since).execute(db).await?;

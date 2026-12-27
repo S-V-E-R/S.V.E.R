@@ -2,7 +2,7 @@ use super::*;
 use axum::extract::Query;
 use chrono::{DateTime, Utc};
 
-async fn card(app: &App, db: &mut PgConnection, g: &Guild) -> Res<Value> {
+pub(super) async fn card(app: &App, db: &mut PgConnection, g: &Guild) -> Res<Value> {
     let avatar = if g.emblem_visible {
         g.avatar_key.as_deref()
     } else {
