@@ -212,6 +212,7 @@ fn private(app: &App, tile: &Tile) -> Value {
 
 /// GET /api/wall: the grid, the count, prices and whether the viewer can buy.
 async fn wall(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
+    let viewer = profiles::viewer(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
     let settings = settings(&mut db).await?;
     let sold = sold(&mut db).await?;
@@ -228,7 +229,6 @@ async fn wall(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
         .collect();
     let owner = |t: &Tile| t.owner_id.as_ref().and_then(|id| owners.get(id));
     let taken: i64 = tiles.iter().map(|t| i64::from(t.size * t.size)).sum();
-    let viewer = profiles::viewer(&app, &jar).await?;
     let (can_buy, mine) = match &viewer {
         Some(user) => {
             let mine: Vec<Value> = tiles
@@ -257,9 +257,9 @@ async fn wall(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
 
 /// GET /api/wall/{n}: one tile's page. Only live tiles are public; the owner sees their own.
 async fn tile(State(app): State<App>, jar: CookieJar, Path(n): Path<i64>) -> Res<Json<Value>> {
+    let viewer = profiles::viewer(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
     let tile = load(&mut db, n, false).await?;
-    let viewer = profiles::viewer(&app, &jar).await?;
     let owns = viewer
         .as_ref()
         .is_some_and(|v| tile.owner_id.as_deref() == Some(&v.id));

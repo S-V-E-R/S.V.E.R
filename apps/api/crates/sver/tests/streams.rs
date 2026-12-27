@@ -104,6 +104,8 @@ mod overlays;
 mod playback;
 #[path = "streams/plays.rs"]
 mod plays;
+#[path = "streams/pool.rs"]
+mod pool;
 #[path = "streams/raid_defenses.rs"]
 mod raid_defenses;
 #[path = "streams/raids.rs"]
@@ -1280,6 +1282,10 @@ async fn saves_on_a_live_recording(e: &Env) {
             .unwrap();
         assert_eq!(right, 4, "{category} {mature} {paid}");
     }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_need_one_connection_each() {
+    with_stripe(|e| async move { pool::exercise(&e).await }).await;
 }
 async fn exercise(e: &Env) {
     health::exercise(e).await;

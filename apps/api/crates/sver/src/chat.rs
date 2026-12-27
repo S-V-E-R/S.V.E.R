@@ -1287,12 +1287,12 @@ pub(crate) async fn send_from(
             if origin.is_none() && command.next() == Some("!marker") {
                 let note = command.next().unwrap_or("");
                 for member in &members {
-                    if moderation::role_of(app, member, &user).await?.is_some() {
+                    if moderation::role_in(&mut tx, member, &user).await?.is_some() {
                         crate::videos::marker(&mut tx, member, note, Some(&input.id)).await?;
                     }
                 }
             }
-            counters = crate::crowd::chat_command(app, &mut tx, &members, &user, body).await?;
+            counters = crate::crowd::chat_command(&mut tx, &members, &user, body).await?;
             // Surge counts each real viewer once a minute; "!rally" also rallies for their faction.
             crate::surge::participated(&mut tx, credit, &user.id).await?;
             rallied = body.eq_ignore_ascii_case("!rally")

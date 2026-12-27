@@ -1145,9 +1145,9 @@ async fn typical_balance(app: &App, channel: &str) -> Res<Option<i64>> {
         .await?)
 }
 /// The input cap: one more input to the game this second, or "Busy, try again".
-async fn within_cap(app: &App, channel: &str, cap: Option<i16>) -> Res<()> {
+async fn within_cap(db: &mut sqlx::PgConnection, channel: &str, cap: Option<i16>) -> Res<()> {
     let Some(cap) = cap else { return Ok(()) };
-    match sec::reserve(app, vec![format!("board-cap:{channel}")], cap.into(), 1).await {
+    match sec::reserve_in(db, vec![format!("board-cap:{channel}")], cap.into(), 1).await {
         Err(crate::Error(StatusCode::TOO_MANY_REQUESTS, ..)) => Err(Fail {
             retry: Some(1),
             ..Fail::new(StatusCode::TOO_MANY_REQUESTS, "Busy, try again.")
@@ -1481,7 +1481,7 @@ async fn press(
         if !(-1.0..=1.0).contains(&x) || !(-1.0..=1.0).contains(&y) {
             return Err(Fail::bad("Joystick input is -1 to 1."));
         }
-        within_cap(&app, &channel, row.input_cap).await?;
+        within_cap(&mut *app.db.acquire().await?, &channel, row.input_cap).await?;
         app.chat.publish(&channel, Some(&user.id), 0, json!({"type": "board_input", "control": control.id,
             "x": x, "y": y, "user": author, "stream_ms": stream_ms, "at": at, "overlay": row.overlay}));
         return Ok(Json(json!({})));
@@ -1564,7 +1564,7 @@ async fn press(
             .execute(&mut *tx).await?;
     }
     // Last, so a press refused for cooldown or balance doesn't use a slot (the tx rolls back on Busy).
-    within_cap(&app, &channel, row.input_cap).await?;
+    within_cap(&mut tx, &channel, row.input_cap).await?;
     let balance: i64 = sqlx::query_scalar(
         "SELECT coalesce((SELECT balance FROM engagement WHERE channel_id=$1 AND user_id=$2),0)",
     )

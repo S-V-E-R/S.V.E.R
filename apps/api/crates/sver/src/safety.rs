@@ -311,7 +311,7 @@ pub async fn report(
     if target.owner_id == user.id {
         return Err(Fail::bad("You can't report your own content."));
     }
-    profiles::rate(&app, format!("report:{}", user.id), 10, 3600).await?;
+    profiles::rate_in(&mut tx, format!("report:{}", user.id), 10, 3600).await?;
     let field = if input.target_type == "profile" {
         input.field.clone()
     } else {
@@ -470,6 +470,7 @@ pub async fn alerts(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> 
     } else {
         None
     };
+    drop(db);
     let notifications = crate::alerts::unread(&app, &user.id).await?;
     Ok(Json(
         json!({"signed_in": true, "unread_reports": reports, "new_strikes": strikes, "restriction": restriction_json(until),"urgent_take_down":urgent,"notifications":notifications}),
@@ -612,7 +613,7 @@ pub async fn appeal(
     if body.is_empty() || text::count(&body) > 1000 {
         return Err(Fail::field("body", "Appeals can be 1-1000 characters."));
     }
-    profiles::rate(&app, format!("appeal:{}", user.id), 5, 86_400).await?;
+    profiles::rate_in(&mut tx, format!("appeal:{}", user.id), 5, 86_400).await?;
     sqlx::query("INSERT INTO appeals(id,strike_id,user_id,body) VALUES($1,$2,$3,$4)")
         .bind(new_id())
         .bind(&id)

@@ -206,8 +206,8 @@ async fn serve(
         };
         if let Some(u) = &user
             && (u.id == owner.id
-                || crate::moderation::banned(&app, &owner.id, &u.id).await?
-                || crate::subs::active_tier(&app, &owner.id, &u.id)
+                || crate::moderation::banned_in(&mut db, &owner.id, &u.id).await?
+                || crate::subs::tier_in(&mut db, &owner.id, &u.id)
                     .await?
                     .is_some())
         {

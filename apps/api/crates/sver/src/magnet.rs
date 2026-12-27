@@ -957,6 +957,7 @@ async fn lane(
     Path(lane): Path<String>,
 ) -> Res<Json<Value>> {
     let now = Utc::now();
+    let viewer = profiles::viewer(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
     let name = lane_name(&mut db, &lane).await?.ok_or_else(Fail::missing)?;
     let (enabled, current, kind, reason, since, pending, pending_reason, switch_at, game_turn): LaneView = sqlx::query_as(concat!(
@@ -967,7 +968,6 @@ async fn lane(
         id.as_ref()
             .and_then(|id| streams.iter().find(|s| &s.broadcast_id == id))
     };
-    let viewer = profiles::viewer(&app, &jar).await?;
     // Rotation is unchanged; an under-18 viewer just isn't shown a labeled stream.
     let mature =
         crate::streams::mature_hidden(&mut db, viewer.as_ref().map(|v| v.id.as_str())).await?;

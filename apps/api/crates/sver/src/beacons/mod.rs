@@ -157,7 +157,7 @@ pub async fn accessible(
     }
     if let Some(user) = user
         && (profiles::blocked_between(&mut db, owner, &user.id).await?
-            || moderation::banned(app, owner, &user.id).await?)
+            || moderation::banned_in(&mut db, owner, &user.id).await?)
     {
         return Err(Fail::denied("This Beacon is unavailable."));
     }

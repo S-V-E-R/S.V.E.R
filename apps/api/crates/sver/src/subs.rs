@@ -73,12 +73,16 @@ async fn acknowledge(
 
 /// The viewer's active tier in a channel, if subscribed.
 pub async fn active_tier(app: &App, channel: &str, user: &str) -> Res<Option<i16>> {
+    tier_in(&mut *app.db.acquire().await?, channel, user).await
+}
+/// `active_tier` for code that already holds a connection.
+pub async fn tier_in(db: &mut PgConnection, channel: &str, user: &str) -> Res<Option<i16>> {
     Ok(sqlx::query_scalar(
         "SELECT tier FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND paid_through>now()",
     )
     .bind(channel)
     .bind(user)
-    .fetch_optional(&app.db)
+    .fetch_optional(db)
     .await?)
 }
 

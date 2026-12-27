@@ -7,7 +7,7 @@ use crate::{
     profiles::{
         ChannelUser, CursorQuery, Fail, Res, blocked_between, bump_section, chip_sql,
         eligible_by_name, ensure_profile, ensure_unrestricted, hydrate, make_cursor, new_id,
-        parse_cursor, rate, section_revision, signed_in, viewer,
+        parse_cursor, rate_in, section_revision, signed_in, viewer,
     },
     social, text,
 };
@@ -424,8 +424,8 @@ pub async fn create_post(
     if sticker.is_some_and(|s| !STICKERS.contains(&s)) {
         return Err(Fail::field("sticker", "Choose one of the stickers."));
     }
-    rate(&app, format!("wall-post:min:{}", user.id), 10, 60).await?;
-    rate(&app, format!("wall-post:day:{}", user.id), 50, 86400).await?;
+    rate_in(&mut tx, format!("wall-post:min:{}", user.id), 10, 60).await?;
+    rate_in(&mut tx, format!("wall-post:day:{}", user.id), 50, 86400).await?;
     let author = crate::profiles::channel_user_by_id(&mut tx, &user.id)
         .await?
         .ok_or_else(Fail::missing)?;
@@ -486,7 +486,7 @@ pub async fn create_reply(
         return Err(deny(reason));
     }
     let body = text::plain(&input.body, "body", 1, 300, 8, true)?;
-    rate(&app, format!("wall-reply:{}", user.id), 20, 60).await?;
+    rate_in(&mut tx, format!("wall-reply:{}", user.id), 20, 60).await?;
     let author = crate::profiles::channel_user_by_id(&mut tx, &user.id)
         .await?
         .ok_or_else(Fail::missing)?;
@@ -532,7 +532,7 @@ async fn like(app: App, jar: CookieJar, id: String, on: bool) -> Res<Json<Value>
             .await?
     };
     if changed.rows_affected() > 0 {
-        rate(&app, format!("wall-react:{}", user.id), 30, 60).await?;
+        rate_in(&mut tx, format!("wall-react:{}", user.id), 30, 60).await?;
     }
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM wall_likes WHERE post_id=$1")
         .bind(&id)
@@ -694,7 +694,7 @@ pub async fn review(
                     .fetch_one(&mut *tx)
                     .await?;
             if !internal {
-                social::block_with_limits(&app, &mut tx, &user.id, &author).await?;
+                social::block_with_limits(&mut tx, &user.id, &author).await?;
             } else {
                 // Internal accounts can't be blocked; still reject their pending content.
                 sqlx::query("UPDATE wall_posts SET status='REJECTED',moderated_at=now() WHERE wall_owner_id=$1 AND author_id=$2 AND status='PENDING'").bind(&user.id).bind(&author).execute(&mut *tx).await?;
