@@ -31,6 +31,7 @@ pub const COMMUNITY_TYPES: &[&str] = &[
     "dm",
     "light",
     "guild_live",
+    "tournament",
 ];
 /// A durable community event. Its stable key also deduplicates push work on retries. A direct
 /// message's key is its conversation: a notice the recipient already read comes back as new (and

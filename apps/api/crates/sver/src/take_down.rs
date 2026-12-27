@@ -255,13 +255,24 @@ async fn locate(
     } else {
         None
     };
+    // A tournament's own page, /g/{slug}/tournaments/{id}.
+    let path: Vec<&str> = url.path().trim_matches('/').split('/').collect();
+    let tournament = match path[..] {
+        ["g", _, "tournaments", id, ..] if id != "new" => Some(id),
+        _ => None,
+    };
     let kind = query
         .get("report")
         .map(String::as_str)
-        .unwrap_or(if guild.is_some() { "guild" } else { "profile" });
+        .unwrap_or(match (tournament, &guild) {
+            (Some(_), _) => "tournament",
+            (None, Some(_)) => "guild",
+            _ => "profile",
+        });
     if ![
         "guild",
         "guild_emblem",
+        "tournament",
         "emote",
         "profile",
         "wall_post",
@@ -282,6 +293,7 @@ async fn locate(
     let id = query
         .get("id")
         .map(String::as_str)
+        .or(tournament)
         .or(guild.as_deref())
         .unwrap_or(name);
     let mut target =

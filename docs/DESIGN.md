@@ -211,6 +211,10 @@ These routes have no dedicated mockup. They reuse the channel header, plain cont
 
 The squad page uses a two-column stream grid and a 340 px chat column on wide screens. Chat follows the players on smaller screens, and players stack on phones. Each stream has a labeled audio button; selecting it mutes every other stream. Guild management uses native forms and disclosure controls. Screenshots from `scripts/check-teams.cjs` cover desktop and phone layouts, plus overflow checks at 320 px.
 
+### Tournaments
+
+No mockup (December 26, 2026). A tournament page follows the guild pages: plain panels, no corner brackets. Bracket matches are bordered tiles joined by 1 px `--accent` lines, rounds left to right, scrolling sideways inside their own box on phones. The winner's row is tinted and bold, the match on the cast has an `--accent` border, and a standings row that is through has a 3 px `--accent` left bar. State is always in words too, never color alone. OBS overlays use the same parts on a solid panel.
+
 ### Recordings and clips
 
 VODs, Highlights and clips reuse the site shell, 16:9 player, plain action buttons and chat-column layout. Chapters are keyboard-reachable timestamp buttons beneath the player. On phones, playback and actions precede chat replay; the clip editor uses labeled native range inputs. Recording management and copyright cases reuse Creator Studio and staff-console panels. These pages have no dedicated mockups.

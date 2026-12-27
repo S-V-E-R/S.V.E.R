@@ -71,6 +71,7 @@ Defaults: **S** in-site, **P** push, **E** email. **Required** means always on f
 | Guilds | New application | Guild leaders and officers | S + P |
 | Guilds | Your application was accepted or declined; you were invited | Applicant or invitee | S + P |
 | Guilds | A member of a guild you follow went live | Guild followers who don't follow that channel, minus muted guilds | S + P |
+| Tournaments | Check-in opened; your match is ready; the start time changed; cancelled; you were removed; captains reported different scores; invited to cast | Captains; managers for a dispute; the invited caster. A guild mute stops only the invitation | S + P |
 | Guilds | Leadership offered, accepted, cancelled (including when one side leaves or is removed), lapsed, completed or stopped, or reassigned by staff (can't be muted or turned off) | Leader and the member offered it, except whoever acted; for staff reassignment, the old and new leader and any member whose offer it cancels | S + P + E, Required (E to a verified address) |
 | Direct messages | New message (grouped per conversation) | Recipient | S + P |
 | MAGNet | You're up next, or you're in the spotlight now | Streamer | S + P, plus a Studio toast |

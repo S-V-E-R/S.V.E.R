@@ -526,7 +526,7 @@ pub async fn channel(
         (Value::Null, Value::Null)
     };
     let schedule_next = crate::studio::next_occurrences(&mut db, &user.id, 3).await?;
-    let about_has_content: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sponsors WHERE user_id=$1 AND active) OR EXISTS(SELECT 1 FROM setup_items WHERE user_id=$1) OR EXISTS(SELECT 1 FROM setup_photos WHERE user_id=$1 AND status='VISIBLE') OR EXISTS(SELECT 1 FROM profiles WHERE user_id=$1 AND (setup_title<>'' OR setup_description<>''))")
+    let about_has_content: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sponsors WHERE user_id=$1 AND active) OR EXISTS(SELECT 1 FROM setup_items WHERE user_id=$1) OR EXISTS(SELECT 1 FROM setup_photos WHERE user_id=$1 AND status='VISIBLE') OR EXISTS(SELECT 1 FROM profiles WHERE user_id=$1 AND (setup_title<>'' OR setup_description<>'')) OR EXISTS(SELECT 1 FROM tournaments t JOIN guilds g ON g.id=t.guild_id AND g.status<>'REMOVED' WHERE t.status='COMPLETED' AND t.removed_at IS NULL AND (EXISTS(SELECT 1 FROM tournament_players p WHERE p.tournament_id=t.id AND p.user_id=$1) OR EXISTS(SELECT 1 FROM tournament_casters c WHERE c.tournament_id=t.id AND c.user_id=$1 AND c.accepted_at IS NOT NULL)))")
         .bind(&user.id)
         .fetch_one(&mut *db)
         .await?;
