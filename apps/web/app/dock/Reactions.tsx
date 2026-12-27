@@ -39,14 +39,15 @@ export function Reactions({ username, live }: { username: string; live: boolean 
           if (mic !== listening) { listening = mic; voice = new Voice(); }
           const at = performance.now() / 1000;
           const peak = levels.get(mic) ?? null;
-          const reacted = voice.level(peak ?? 0, at);
+          const game = Math.max(0, ...[...levels].map(([name, level]) => name === mic ? 0 : level ?? 0));
+          const reaction = voice.level(peak ?? 0, game, at);
           // Muted or gone from OBS: S.V.E.R goes back to loud moments.
           const hears = peak !== null && voice.hearing(at);
           setMuted(peak === null);
           setHearing(hears);
-          if (live && (reacted || (hears && at - reported >= 60))) {
+          if (live && (reaction || (hears && at - reported >= 60))) {
             reported = at;
-            void send("POST", `/api/channels/${encodeURIComponent(username)}/reaction`, { reacted });
+            void send("POST", `/api/channels/${encodeURIComponent(username)}/reaction`, { reacted: !!reaction, ...reaction });
           }
         },
         closed: wrong => {
@@ -77,7 +78,7 @@ export function Reactions({ username, live }: { username: string; live: boolean 
         <option value="">Choose…</option>
         {[...new Set([...names, ...(mic ? [mic] : [])])].map(name => <option key={name}>{name}</option>)}
       </select></label>}
-      <p className="small-text" role="status">{!connected ? note || "Connecting to OBS…" : !mic ? "Choose the source that carries only your voice." : muted ? "Your microphone is muted in OBS." : hearing ? "Hearing you. Clips follow your reactions." : "Talk normally for about 10 seconds so it learns your voice."}</p>
+      <p className="small-text" role="status">{!connected ? note || "Connecting to OBS…" : !mic ? "Choose the source that carries only your voice." : muted ? "Your microphone is muted in OBS." : hearing ? "Hearing you. Clips follow your reactions." : "Talk normally for about 30 seconds so it learns your voice."}</p>
       <button type="button" className="small quiet" onClick={() => { keep(null); setConnected(false); setNote(""); }}>Turn off</button>
     </>}
     {!saved && note && <p role="alert" className="form-message error">{note}</p>}

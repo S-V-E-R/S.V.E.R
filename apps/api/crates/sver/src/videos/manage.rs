@@ -117,6 +117,10 @@ async fn add_marker(
 struct Reaction {
     /// Whether the streamer just reacted, rather than only being listened to.
     reacted: bool,
+    /// How far the voice and everything else (the game) were above their usual, in standard
+    /// deviations. Without them the app's word is taken as it is.
+    voice: Option<f32>,
+    game: Option<f32>,
 }
 /// From an app that hears the microphone apart from the game (S.V.E.R Desktop, the OBS dock): about once a minute
 /// while it listens, and when the streamer reacts. A clip only ever waits for their approval.
@@ -131,7 +135,7 @@ async fn reaction(
         .await?
         .ok_or_else(Fail::channel_missing)?;
     let (user, _) = moderation::actor_any(&app, &headers, &jar, &channel.id, "channel:run").await?;
-    // An app sends two a minute at most.
+    // An app sends about four a minute at most.
     profiles::rate(&app, format!("reaction:{}", user.id), 60, 600).await?;
     let live: Option<(String, Option<i64>)> = sqlx::query_as("UPDATE videos v SET voice_at=now() WHERE owner_id=$1 AND kind='VOD' AND status='RECORDING' AND ended_at IS NULL RETURNING broadcast_id,(SELECT g.start_ms+(extract(epoch FROM now()-g.wall_start)*1000)::bigint FROM video_segments g WHERE g.video_id=v.id AND g.wall_start>now()-interval '60 seconds' ORDER BY g.start_ms DESC LIMIT 1)")
         .bind(&channel.id)
@@ -142,7 +146,19 @@ async fn reaction(
     };
     // Without a recent segment, copying has stalled and there is no telling where this is.
     if input.reacted && at.is_some() {
-        super::auto::moment(&app, &broadcast, "reaction", "Streamer reaction", at, None).await?;
+        let sd = |v: f32| v.clamp(0.0, 99.0);
+        let levels = input
+            .voice
+            .map(|voice| (sd(voice), sd(input.game.unwrap_or(0.0))));
+        super::auto::moment(
+            &app,
+            &broadcast,
+            "reaction",
+            "Streamer reaction",
+            at,
+            levels,
+        )
+        .await?;
     }
     Ok(Json(json!({"saved":true})))
 }
