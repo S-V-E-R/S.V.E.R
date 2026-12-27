@@ -362,7 +362,7 @@ async fn live_mail(
     );
     let payload = json!({"to":[email],"subject":subject,"text":text,
         "headers":{"List-Unsubscribe":format!("<{link}>"),"List-Unsubscribe-Post":"List-Unsubscribe=One-Click"}});
-    sqlx::query("INSERT INTO mail_jobs(id,user_id,payload,expires_at) VALUES($1,$2,$3,now()+make_interval(hours=>$4))")
+    sqlx::query("INSERT INTO mail_jobs(id,user_id,payload,expires_at,bulk) VALUES($1,$2,$3,now()+make_interval(hours=>$4),true)")
         .bind(profiles::new_id()).bind(user).bind(sec::seal(app, "mail", &payload.to_string())?).bind(hours).execute(db).await?;
     Ok(())
 }
@@ -402,70 +402,98 @@ pub async fn deliver(app: &App) -> Res<()> {
     let Some(key) = staff_push::signing_key(app)? else {
         return Ok(());
     };
-    for _ in 0..50 {
+    for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let row: Option<LiveRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,c.username,c.display_name,{},s.user_id,b.id FROM push_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL JOIN broadcasts b ON b.id=j.broadcast_id JOIN channel_users c ON c.id=b.owner_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1", via_guild("s.user_id"))))
-            .fetch_optional(&mut *tx)
+        let rows: Vec<LiveRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,c.username,c.display_name,{},s.user_id,b.id FROM push_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL JOIN broadcasts b ON b.id=j.broadcast_id JOIN channel_users c ON c.id=b.owner_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 50", via_guild("s.user_id"))))
+            .fetch_all(&mut *tx)
             .await?;
-        let Some((
-            job,
-            subscription,
-            sealed,
-            attempts,
-            username,
-            display_name,
-            guild,
-            user,
-            broadcast,
-        )) = row
-        else {
+        if rows.is_empty() {
             break;
-        };
-        let input: Option<Subscription> = sec::unseal(app, "push", &sealed)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok());
-        let payload = json!({"id":job,"tag":format!("sver-live-{}",username.to_lowercase()),
-            "title":format!("{display_name} is live"),"body":live_body(guild.as_deref()),"url":format!("/{username}?src=alert")});
-        let alert = Alert {
-            user: &user,
-            notification: None,
-            broadcast: Some(&broadcast),
-        };
-        let ready = alert.ready(app, &mut tx).await?;
-        let sent = match &input {
-            _ if !ready => Sent::Accepted,
-            // A failed send (timeout, push service down) retries; only the service saying the
-            // subscription is gone removes it.
-            Some(input) => staff_push::send(app, &key, input, &job, &payload)
-                .await
-                .unwrap_or(Sent::Retry),
-            None => Sent::Gone,
-        };
-        match sent {
-            Sent::Accepted => {
-                if ready {
-                    alert.sent(&mut tx).await?;
-                }
+        }
+        let mut one = OneEach::default();
+        let mut ready = Vec::new();
+        for (job, subscription, sealed, attempts, username, display_name, guild, user, broadcast) in
+            rows
+        {
+            let broadcast = Some(broadcast);
+            if !one.takes(&user, &None, &broadcast) {
+                continue;
+            }
+            let alert = Alert {
+                user: &user,
+                notification: None,
+                broadcast: broadcast.as_deref(),
+            };
+            if !alert.ready(app, &mut tx).await? {
                 sqlx::query("DELETE FROM push_jobs WHERE id=$1")
                     .bind(&job)
                     .execute(&mut *tx)
                     .await?;
+                continue;
             }
-            // The browser unsubscribed (or the stored subscription is unusable): forget it.
-            Sent::Gone => {
-                sqlx::query("DELETE FROM push_subscriptions WHERE id=$1")
-                    .bind(&subscription)
-                    .execute(&mut *tx)
-                    .await?;
+            let input: Option<Subscription> = sec::unseal(app, "push", &sealed)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok());
+            let payload = json!({"id":job,"tag":format!("sver-live-{}",username.to_lowercase()),
+                "title":format!("{display_name} is live"),"body":live_body(guild.as_deref()),"url":format!("/{username}?src=alert")});
+            ready.push((job, subscription, attempts, user, broadcast, input, payload));
+        }
+        // The push services take one message a request, so a group goes out together.
+        let sent = futures_util::future::join_all(ready.iter().map(async |row| {
+            match &row.5 {
+                // A failed send (timeout, push service down) retries; only the service saying the
+                // subscription is gone removes it.
+                Some(input) => staff_push::send(app, &key, input, &row.0, &row.6)
+                    .await
+                    .unwrap_or(Sent::Retry),
+                None => Sent::Gone,
             }
-            Sent::Retry => {
-                sqlx::query("UPDATE push_jobs SET attempts=attempts+1,available_at=now()+make_interval(secs=>$2) WHERE id=$1")
-                    .bind(&job).bind(f64::from(30 * 2_i32.pow(attempts.min(4) as u32))).execute(&mut *tx).await?;
+        }))
+        .await;
+        for ((job, subscription, attempts, user, broadcast, ..), sent) in ready.iter().zip(sent) {
+            match sent {
+                Sent::Accepted => {
+                    let alert = Alert {
+                        user,
+                        notification: None,
+                        broadcast: broadcast.as_deref(),
+                    };
+                    alert.sent(&mut tx).await?;
+                    sqlx::query("DELETE FROM push_jobs WHERE id=$1")
+                        .bind(job)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                // The browser unsubscribed (or the stored subscription is unusable): forget it.
+                Sent::Gone => {
+                    sqlx::query("DELETE FROM push_subscriptions WHERE id=$1")
+                        .bind(subscription)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Sent::Retry => {
+                    sqlx::query("UPDATE push_jobs SET attempts=attempts+1,available_at=now()+make_interval(secs=>$2) WHERE id=$1")
+                        .bind(job).bind(f64::from(30 * 2_i32.pow((*attempts).min(4) as u32))).execute(&mut *tx).await?;
+                }
             }
         }
         tx.commit().await?;
     }
     Ok(())
+}
+/// One alert per person in a group sent together: a send counts toward their caps only afterwards,
+/// so a second alert waits for the next group. The same alert to their other devices goes along.
+#[derive(Default)]
+struct OneEach(std::collections::HashMap<String, (Option<String>, Option<String>)>);
+impl OneEach {
+    fn takes(&mut self, user: &str, notice: &Option<String>, broadcast: &Option<String>) -> bool {
+        let event = (notice.clone(), broadcast.clone());
+        *self
+            .0
+            .entry(user.to_string())
+            .or_insert_with(|| event.clone())
+            == event
+    }
 }
 
 /// id, kind, created_at, read, still live, channel username, display name, avatar key, guild slug,
@@ -870,15 +898,10 @@ fn expo_message(token: &str, title: &str, body: &str, url: &str, channel: &str) 
     })
 }
 
-fn classify_expo(status: reqwest::StatusCode, body: &Value) -> Sent {
+fn classify_expo(status: reqwest::StatusCode, ticket: &Value) -> Sent {
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
         return Sent::Retry;
     }
-    let ticket = if body["data"].is_array() {
-        &body["data"][0]
-    } else {
-        &body["data"]
-    };
     if ticket["details"]["error"].as_str() == Some("DeviceNotRegistered") {
         return Sent::Gone;
     }
@@ -888,21 +911,40 @@ fn classify_expo(status: reqwest::StatusCode, body: &Value) -> Sent {
     Sent::Retry
 }
 
-async fn post_expo(app: &App, message: &Value) -> Sent {
-    let response = app
-        .http
-        .post(&app.config.expo_push_url)
-        .bearer_auth(&app.config.expo_access_token)
-        .json(message)
-        .send()
-        .await;
-    match response {
-        Ok(response) => {
-            let status = response.status();
-            let body = response.json::<Value>().await.unwrap_or(Value::Null);
-            classify_expo(status, &body)
+/// Sends up to 100 messages (Expo's limit) in one request; the answers come back in order.
+async fn post_expo(app: &App, messages: &[Value]) -> Vec<Sent> {
+    let post = async |messages: &[Value]| {
+        let response = app
+            .http
+            .post(&app.config.expo_push_url)
+            .bearer_auth(&app.config.expo_access_token)
+            .json(messages)
+            .send()
+            .await
+            .ok()?;
+        let status = response.status();
+        let body = response.json::<Value>().await.unwrap_or(Value::Null);
+        Some((status, body))
+    };
+    let read = |status, body: &Value, n: usize| -> Vec<Sent> {
+        (0..n)
+            .map(|i| classify_expo(status, &body["data"][i]))
+            .collect()
+    };
+    match post(messages).await {
+        // One message Expo won't take refuses the whole request, so each then goes alone.
+        Some((reqwest::StatusCode::BAD_REQUEST, _)) if messages.len() > 1 => {
+            let mut out = Vec::new();
+            for message in messages {
+                out.extend(match post(std::slice::from_ref(message)).await {
+                    Some((status, body)) => read(status, &body, 1),
+                    None => vec![Sent::Retry],
+                });
+            }
+            out
         }
-        Err(_) => Sent::Retry,
+        Some((status, body)) => read(status, &body, messages.len()),
+        None => messages.iter().map(|_| Sent::Retry).collect(),
     }
 }
 
@@ -938,11 +980,16 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
     if app.config.expo_access_token.is_empty() {
         return Ok(());
     }
-    for _ in 0..50 {
+    for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let row: Option<ExpoRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,d.id,d.token,j.attempts,c.username,c.display_name,n.kind,n.payload,n.user_id,n.channel_id,n.guild_id,({STALE_DM} OR {PUSH_OFF}),{},d.user_id,j.notification_id,j.broadcast_id FROM expo_push_jobs j JOIN expo_devices d ON d.id=j.device_id JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL LEFT JOIN broadcasts b ON b.id=j.broadcast_id LEFT JOIN channel_users c ON c.id=b.owner_id LEFT JOIN notifications n ON n.id=j.notification_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1", via_guild("d.user_id"))))
-            .fetch_optional(&mut *tx).await?;
-        let Some((
+        let rows: Vec<ExpoRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,d.id,d.token,j.attempts,c.username,c.display_name,n.kind,n.payload,n.user_id,n.channel_id,n.guild_id,({STALE_DM} OR {PUSH_OFF}),{},d.user_id,j.notification_id,j.broadcast_id FROM expo_push_jobs j JOIN expo_devices d ON d.id=j.device_id JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL LEFT JOIN broadcasts b ON b.id=j.broadcast_id LEFT JOIN channel_users c ON c.id=b.owner_id LEFT JOIN notifications n ON n.id=j.notification_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 100", via_guild("d.user_id"))))
+            .fetch_all(&mut *tx).await?;
+        if rows.is_empty() {
+            break;
+        }
+        let mut one = OneEach::default();
+        let (mut jobs, mut messages) = (Vec::new(), Vec::new());
+        for (
             job,
             device,
             sealed,
@@ -959,111 +1006,128 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
             owner,
             notification,
             broadcast,
-        )) = row
-        else {
-            break;
-        };
-        let token = match sec::unseal(app, "expo-push", &sealed) {
-            Ok(token) if valid_expo_token(&token) => token,
-            _ => {
-                sqlx::query("DELETE FROM expo_devices WHERE id=$1")
-                    .bind(&device)
-                    .execute(&mut *tx)
-                    .await?;
-                tx.commit().await?;
+        ) in rows
+        {
+            if !one.takes(&owner, &notification, &broadcast) {
                 continue;
             }
-        };
-        let allowed = match &kind {
-            None => username.is_some(),
-            Some(_) => {
-                let user = recipient.as_deref().unwrap_or("");
-                let actor = actor.as_deref().unwrap_or("");
-                !stale
-                    && !user.is_empty()
-                    && !actor.is_empty()
-                    && !profiles::blocked_between(&mut tx, user, actor).await?
-                    && profiles::channel_user_by_id(&mut tx, user)
-                        .await?
-                        .is_some_and(|row| row.eligible)
-                    && profiles::channel_user_by_id(&mut tx, actor)
-                        .await?
-                        .is_some_and(|row| row.eligible)
-                    && match &guild {
-                        Some(id) => crate::guilds::notify_allowed(&mut tx, id, user).await?,
-                        None => true,
-                    }
-            }
-        };
-        let message = if !allowed {
-            None
-        } else if let (Some(username), Some(display_name)) = (&username, &display_name) {
-            Some(expo_message(
-                &token,
-                &format!("{display_name} is live"),
-                &live_body(via.as_deref()),
-                &format!("/{username}"),
-                "live",
-            ))
-        } else if let Some(payload) = &payload {
-            let title: String = payload["title"]
-                .as_str()
-                .unwrap_or("")
-                .chars()
-                .take(120)
-                .collect();
-            let body: String = payload["body"]
-                .as_str()
-                .unwrap_or("")
-                .chars()
-                .take(200)
-                .collect();
-            let url = payload["url"].as_str().unwrap_or("");
-            if title.is_empty()
-                || url.len() > 500
-                || !url.starts_with('/')
-                || url.starts_with("//")
-                || url.contains("://")
-            {
-                None
-            } else {
-                Some(expo_message(&token, &title, &body, url, "alerts"))
-            }
-        } else {
-            None
-        };
-        let alert = Alert {
-            user: &owner,
-            notification: notification.as_deref(),
-            broadcast: broadcast.as_deref(),
-        };
-        let message = match message {
-            Some(message) if alert.ready(app, &mut tx).await? => Some(message),
-            _ => None,
-        };
-        let sent = match &message {
-            Some(message) => post_expo(app, message).await,
-            None => Sent::Accepted,
-        };
-        match sent {
-            Sent::Accepted => {
-                if message.is_some() {
-                    alert.sent(&mut tx).await?;
+            let token = match sec::unseal(app, "expo-push", &sealed) {
+                Ok(token) if valid_expo_token(&token) => token,
+                _ => {
+                    sqlx::query("DELETE FROM expo_devices WHERE id=$1")
+                        .bind(&device)
+                        .execute(&mut *tx)
+                        .await?;
+                    continue;
                 }
-                sqlx::query("DELETE FROM expo_push_jobs WHERE id=$1")
-                    .bind(&job)
-                    .execute(&mut *tx)
-                    .await?;
+            };
+            let allowed = match &kind {
+                None => username.is_some(),
+                Some(_) => {
+                    let user = recipient.as_deref().unwrap_or("");
+                    let actor = actor.as_deref().unwrap_or("");
+                    !stale
+                        && !user.is_empty()
+                        && !actor.is_empty()
+                        && !profiles::blocked_between(&mut tx, user, actor).await?
+                        && profiles::channel_user_by_id(&mut tx, user)
+                            .await?
+                            .is_some_and(|row| row.eligible)
+                        && profiles::channel_user_by_id(&mut tx, actor)
+                            .await?
+                            .is_some_and(|row| row.eligible)
+                        && match &guild {
+                            Some(id) => crate::guilds::notify_allowed(&mut tx, id, user).await?,
+                            None => true,
+                        }
+                }
+            };
+            let message = if !allowed {
+                None
+            } else if let (Some(username), Some(display_name)) = (&username, &display_name) {
+                Some(expo_message(
+                    &token,
+                    &format!("{display_name} is live"),
+                    &live_body(via.as_deref()),
+                    &format!("/{username}"),
+                    "live",
+                ))
+            } else if let Some(payload) = &payload {
+                let title: String = payload["title"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(120)
+                    .collect();
+                let body: String = payload["body"]
+                    .as_str()
+                    .unwrap_or("")
+                    .chars()
+                    .take(200)
+                    .collect();
+                let url = payload["url"].as_str().unwrap_or("");
+                if title.is_empty()
+                    || url.len() > 500
+                    || !url.starts_with('/')
+                    || url.starts_with("//")
+                    || url.contains("://")
+                {
+                    None
+                } else {
+                    Some(expo_message(&token, &title, &body, url, "alerts"))
+                }
+            } else {
+                None
+            };
+            let alert = Alert {
+                user: &owner,
+                notification: notification.as_deref(),
+                broadcast: broadcast.as_deref(),
+            };
+            match message {
+                Some(message) if alert.ready(app, &mut tx).await? => {
+                    messages.push(message);
+                    jobs.push((job, device, attempts, owner, notification, broadcast));
+                }
+                _ => {
+                    sqlx::query("DELETE FROM expo_push_jobs WHERE id=$1")
+                        .bind(&job)
+                        .execute(&mut *tx)
+                        .await?;
+                }
             }
-            Sent::Gone => {
-                sqlx::query("DELETE FROM expo_devices WHERE id=$1")
-                    .bind(&device)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            Sent::Retry => {
-                sqlx::query("UPDATE expo_push_jobs SET attempts=attempts+1,available_at=now()+make_interval(secs=>$2) WHERE id=$1")
+        }
+        let sent = if messages.is_empty() {
+            Vec::new()
+        } else {
+            post_expo(app, &messages).await
+        };
+        for ((job, device, attempts, owner, notification, broadcast), sent) in
+            jobs.into_iter().zip(sent)
+        {
+            match sent {
+                Sent::Accepted => {
+                    let alert = Alert {
+                        user: &owner,
+                        notification: notification.as_deref(),
+                        broadcast: broadcast.as_deref(),
+                    };
+                    alert.sent(&mut tx).await?;
+                    sqlx::query("DELETE FROM expo_push_jobs WHERE id=$1")
+                        .bind(&job)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Sent::Gone => {
+                    sqlx::query("DELETE FROM expo_devices WHERE id=$1")
+                        .bind(&device)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                Sent::Retry => {
+                    sqlx::query("UPDATE expo_push_jobs SET attempts=attempts+1,available_at=now()+make_interval(secs=>$2) WHERE id=$1")
                     .bind(&job).bind(f64::from(30 * 2_i32.pow(attempts.min(4) as u32))).execute(&mut *tx).await?;
+                }
             }
         }
         tx.commit().await?;
@@ -1102,21 +1166,21 @@ mod tests {
         assert!(matches!(
             classify_expo(
                 reqwest::StatusCode::OK,
-                &json!({"data":{"status":"ok","id":"synthetic"}})
+                &json!({"status":"ok","id":"synthetic"})
             ),
             Sent::Accepted
         ));
         assert!(matches!(
             classify_expo(
                 reqwest::StatusCode::OK,
-                &json!({"data":{"status":"error","details":{"error":"DeviceNotRegistered"}}})
+                &json!({"status":"error","details":{"error":"DeviceNotRegistered"}})
             ),
             Sent::Gone
         ));
         assert!(matches!(
             classify_expo(
                 reqwest::StatusCode::OK,
-                &json!({"data":{"status":"error","details":{"error":"InvalidCredentials"}}})
+                &json!({"status":"error","details":{"error":"InvalidCredentials"}})
             ),
             Sent::Retry
         ));

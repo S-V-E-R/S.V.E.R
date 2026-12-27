@@ -40,6 +40,8 @@ mod beacons;
 mod bluesky;
 #[path = "streams/boards.rs"]
 mod boards;
+#[path = "streams/bulk_mail.rs"]
+mod bulk_mail;
 #[path = "streams/catalog.rs"]
 mod catalog;
 #[path = "streams/chat.rs"]
@@ -1282,6 +1284,10 @@ async fn saves_on_a_live_recording(e: &Env) {
             .unwrap();
         assert_eq!(right, 4, "{category} {mature} {paid}");
     }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn go_live_mail_waits_behind_account_mail() {
+    with_stripe(|e| async move { bulk_mail::exercise(&e).await }).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn requests_need_one_connection_each() {

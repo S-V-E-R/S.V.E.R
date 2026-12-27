@@ -66,13 +66,14 @@ pub async fn fake_expo(
                 if !authorized {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"})));
                 }
-                capture.lock().unwrap().push(body.clone());
-                let dead = body["to"].as_str().unwrap_or("").contains("DEADTOKEN");
-                let data = if dead {
-                    json!({"status":"error","message":"not registered","details":{"error":"DeviceNotRegistered"}})
-                } else {
-                    json!({"status":"ok","id":"synthetic-ticket"})
-                };
+                let data: Vec<Value> = body.as_array().unwrap().iter().map(|message| {
+                    capture.lock().unwrap().push(message.clone());
+                    if message["to"].as_str().unwrap_or("").contains("DEADTOKEN") {
+                        json!({"status":"error","message":"not registered","details":{"error":"DeviceNotRegistered"}})
+                    } else {
+                        json!({"status":"ok","id":"synthetic-ticket"})
+                    }
+                }).collect();
                 (StatusCode::OK, Json(json!({"data": data})))
             }
         }),
