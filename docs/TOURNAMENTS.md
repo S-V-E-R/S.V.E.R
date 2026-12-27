@@ -48,7 +48,7 @@ Up to four, each play-by-play, analyst or host. An invitation is private until a
 
 ## Overlays
 
-Three public OBS browser sources, refreshed every five seconds: `/overlay/tournament/{id}` (the match on the cast, with its casters), `?view=bracket` and `?view=standings`. The last two scale to fit the source.
+Three public OBS browser sources, refreshed every five seconds: `/overlay/tournament/{id}` (the match on the cast, with its casters), `?view=bracket` and `?view=standings`. The last two scale to fit the source. To stay readable, the bracket starts at the round of 16, or in double elimination at the first rounds with four matches or fewer; the page shows every round.
 
 ## Records
 

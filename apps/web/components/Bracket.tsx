@@ -27,20 +27,23 @@ function Rounds({ title, rounds, ...rest }: Props & { title: string; rounds: Mat
   const labels = matchLabels(rest.matches);
   // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- focus lets the keyboard scroll it
   return <div className="bracket-scroll" tabIndex={0} role="region" aria-label={title}><div className="bracket">
-    {rounds.map((round, i) => round.some(played) && <section className="bracket-round" key={i} data-next={!rounds[i + 1] ? undefined : rounds[i + 1].length === round.length ? "same" : "half"}>
+    {rounds.map((round, i) => round.some(played) && <section className="bracket-round" key={i} data-next={!rounds[i + 1]?.some(played) ? undefined : rounds[i + 1].length === round.length ? "same" : "half"}>
       <h4>{roundName(round[0], rest.matches)}</h4>
       <ol>{round.map(m => <li key={m.n} data-skipped={!played(m) || undefined}>{played(m) && <MatchTile match={m} labels={labels} {...rest} />}</li>)}</ol>
     </section>)}
   </div></div>;
 }
-export function Bracket(props: Props) {
+/** `late` leaves out the wide early rounds, which would shrink an overlay past reading. */
+export function Bracket({ late, ...props }: Props & { late?: boolean }) {
   const rounds = (...stages: Match["stage"][]) => {
     const by = new Map<number, Match[]>();
     for (const m of props.matches) if (stages.includes(m.stage)) by.set(m.round, [...by.get(m.round) ?? [], m]);
     return [...by.values()];
   };
-  const upper = rounds("UPPER"), lower = rounds("LOWER"), last = rounds("FINAL", "RESET"), third = rounds("THIRD");
+  const last = rounds("FINAL", "RESET"), third = rounds("THIRD");
   const double = !!last.length && roundName(last[0][0], props.matches) === "Grand final";
+  const fits = (round: Match[]) => !late || round.length <= (double ? 4 : 8);
+  const upper = rounds("UPPER").filter(fits), lower = rounds("LOWER").filter(fits);
   if (!last.length) return null;
   if (!double) return <><Rounds title="Bracket" rounds={[...upper, ...last]} {...props} />{third.length > 0 && <Rounds title="Third place" rounds={third} {...props} />}</>;
   return <>

@@ -23,7 +23,7 @@ export default function TournamentOverlay() {
     void load();
     return () => { stopped = true; clearTimeout(timer); };
   }, [id]);
-  // The whole bracket or table, as large as fits the source.
+  // The bracket or table, as large as fits the source.
   const full = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const fit = () => {
@@ -40,7 +40,7 @@ export default function TournamentOverlay() {
   const casters = page?.casters.filter(c => c.accepted && (!page.casters.some(x => x.matches.includes(m?.n ?? 0)) || c.matches.includes(m?.n ?? 0))) ?? [];
   return <main className="cup-overlay">
     <style>{"html,body{background:transparent!important}"}</style>
-    {page && (view === "bracket" ? page.matches.some(x => x.stage === "FINAL") && <div className="cup-full" ref={full}><h1>{page.tournament.title}</h1><Bracket matches={page.matches} entries={page.entries} featured={page.tournament.featured} /></div>
+    {page && (view === "bracket" ? page.matches.some(x => x.stage === "FINAL") && <div className="cup-full" ref={full}><h1>{page.tournament.title}</h1><Bracket late matches={page.matches} entries={page.entries} featured={page.tournament.featured} /></div>
       : view === "standings" ? page.standings.length > 0 && <div className="cup-full" ref={full}><h1>{page.tournament.title}</h1><Standings standings={page.standings} entries={page.entries} limit={16} /></div>
       : m && played(m) && <section className="cup-board"><p className="cup-board-top"><span>{page.tournament.title}</span><span>{roundName(m, page.matches)}</span></p><div className="cup-board-sides"><span>{side(false)}</span><span className="cup-board-score">{m.a_score !== null ? `${m.a_score} – ${m.b_score}` : "v"}</span><span>{side(true)}</span></div>{casters.length > 0 && <p className="cup-board-casters">Cast by {casters.map(c => c.user.display_name).join(" and ")}</p>}</section>)}
   </main>;
