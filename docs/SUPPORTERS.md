@@ -25,6 +25,7 @@ This reverses the "paid platform supporter subscription" entry under "Considered
 
 - **The lore:** the Grey Wolf is S.V.E.R itself, and its people wore grey because they belonged to no colour ([LORE.md](LORE.md)). Supporters are the Wolf's own, so their look is ash and silver, which no faction owns.
 - **Faction marks stay:** the faction crest and theme are always kept. A supporter's crest still shows beside their name.
+- **In chat** a subscribed Founder's number sits inside the Wolf badge instead of a second badge (December 27, 2026). The profile and player card keep the full Founder mark.
 - **Months count:** the badge shows total months supported, which carry over between tiers and across breaks.
 - **Upgrades and downgrades:** moving up to Greycloak takes effect at once with Stripe's proration. Moving down takes effect at the next renewal.
 
