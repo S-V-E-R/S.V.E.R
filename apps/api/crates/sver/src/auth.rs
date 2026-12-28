@@ -116,9 +116,46 @@ pub async fn session<'a>(
             .fetch_optional(&mut *tx)
             .await?
             .ok_or_else(Error::auth)?;
+    still_valid(
+        &user,
+        session.auth_version,
+        session.mfa_verified,
+        allow_deleted,
+    )?;
+    seen(&mut tx, &session.id, &user.id).await?;
+    Ok((tx, user, session))
+}
+/// Who is signed in, for code that needs no lock on the account. Pages make many of these at once,
+/// so it is one read: no lock, and the visit is saved at most every five minutes.
+pub async fn current(app: &App, jar: &CookieJar) -> Result<User> {
+    #[derive(FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        user: User,
+        session_id: String,
+        session_version: i64,
+        mfa_verified: bool,
+        stale: bool,
+    }
+    let token = jar
+        .get(app.config.cookie_name())
+        .ok_or_else(Error::auth)?
+        .value();
+    let row: Row = sqlx::query_as("SELECT u.*,s.id AS session_id,s.auth_version AS session_version,s.mfa_verified,(s.last_seen_at<now()-interval '5 minutes' OR u.last_seen_at<now()-interval '1 day') AS stale FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.expires_at>now()")
+        .bind(sec::digest(token))
+        .fetch_optional(&app.db)
+        .await?
+        .ok_or_else(Error::auth)?;
+    still_valid(&row.user, row.session_version, row.mfa_verified, false)?;
+    if row.stale {
+        seen(&mut *app.db.acquire().await?, &row.session_id, &row.user.id).await?;
+    }
+    Ok(row.user)
+}
+fn still_valid(user: &User, version: i64, mfa_verified: bool, allow_deleted: bool) -> Result<()> {
     if user.legacy_deletion_hold
-        || session.auth_version != user.auth_version
-        || (user.mfa_enabled && !session.mfa_verified)
+        || version != user.auth_version
+        || (user.mfa_enabled && !mfa_verified)
     {
         return Err(Error::auth());
     }
@@ -128,13 +165,16 @@ pub async fn session<'a>(
     {
         return Err(Error::denied("This account is pending deletion."));
     }
-    // Session rows don't outlive a sign-out or 30 quiet days, so the account keeps its own last visit.
+    Ok(())
+}
+/// Session rows don't outlive a sign-out or 30 quiet days, so the account keeps its own last visit.
+async fn seen(db: &mut PgConnection, session: &str, user: &str) -> Result<()> {
     sqlx::query("WITH seen AS (UPDATE users SET last_seen_at=now() WHERE id=$2 AND last_seen_at<now()-interval '1 day') UPDATE sessions SET last_seen_at=now(),expires_at=now()+interval '30 days' WHERE id=$1")
-        .bind(&session.id)
-        .bind(&user.id)
-        .execute(&mut *tx)
+        .bind(session)
+        .bind(user)
+        .execute(db)
         .await?;
-    Ok((tx, user, session))
+    Ok(())
 }
 pub fn renew(app: &App, jar: CookieJar) -> CookieJar {
     if let Some(value) = jar

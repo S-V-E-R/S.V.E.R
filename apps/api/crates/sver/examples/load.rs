@@ -601,16 +601,19 @@ async fn alerts(o: &Options) {
             let (sent, verified) = (sent.clone(), verified.clone());
             async move {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
-                sent[n].fetch_add(1, Relaxed);
+                let count = body.as_array().map_or(1, Vec::len);
+                sent[n].fetch_add(count as u64, Relaxed);
                 if body["subject"] == "Verify" {
                     *verified.lock().unwrap() = Some(Instant::now());
                 }
-                axum::Json(json!({"id":"x","data":{"status":"ok","id":"x"}}))
+                let ticket = json!({"status":"ok","id":"x"});
+                axum::Json(json!({"id":"x","data":vec![ticket; count]}))
             }
         })
     };
     let routes = axum::Router::new()
         .route("/mail", provider(0))
+        .route("/mail/batch", provider(0))
         .route("/push", provider(1));
     tokio::spawn(async { axum::serve(listener, routes).await });
     let db = sver::connect(&local("DATABASE_URL", "")).await.unwrap();

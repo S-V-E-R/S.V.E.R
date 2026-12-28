@@ -86,8 +86,8 @@ What the December 27, 2026 run showed:
 
 - **A request may hold only one database connection.** Many requests took a second one while holding the first. In a burst they waited on each other until they timed out, with the CPU idle. Fixed the same day; `tests/streams/pool.rs` runs requests on a pool of one to keep it so. Code that already holds a connection passes it on (`moderation::banned_in`, `subs::tier_in`, `profiles::rate_in`).
 - **Chat fan-out in one process held up to the 10,000-connection cap,** in one busy room and across 40 rooms. The next connection past the cap was refused.
-- **The database wait comes next, not the CPU.** The session check locks the account's row on every signed-in request, each discovery read recomputes the live list, and all of them take turns on one rotation row. Not changed yet.
-- **Go-live email and push are sent a few at a time,** so a large channel's alerts can expire unsent, and a sign-up's verification email waits behind them. Not changed yet.
+- **The database wait came next, not the CPU.** The session check locked the account's row on every signed-in request, each discovery read worked out the live list again, and all of them took turns on one rotation row. Changed the same day: `auth::current` reads without a lock, and requests that arrive together share the live list and the rotation turn.
+- **Go-live email and push were sent a few at a time,** so a large channel's alerts could expire unsent, and a sign-up's verification email waited behind them. Changed the same day ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Sending order and speed").
 
 ## Turning results into budgets
 
