@@ -467,7 +467,8 @@ pub async fn payout_setup(
 // ---- Webhook ----
 
 /// Stripe's webhook endpoint (exempt from the Origin check; the signature is the authority).
-/// Events are stored first, then processed once, in the same transaction that marks them done.
+/// An event's ID is recorded first, then it is processed once, in the same transaction that marks it
+/// done. Its body is never stored: it can hold the payer's name, email and billing address.
 /// A failure returns 503 so Stripe retries, which also covers out-of-order events.
 pub async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) -> Res<Json<Value>> {
     let signature = headers
@@ -489,14 +490,11 @@ pub async fn webhook(State(app): State<App>, headers: HeaderMap, body: Bytes) ->
     let (Some(id), Some(kind)) = (event["id"].as_str(), event["type"].as_str()) else {
         return Err(Fail::bad("Invalid event."));
     };
-    sqlx::query(
-        "INSERT INTO stripe_events(id,type,payload) VALUES($1,$2,$3) ON CONFLICT(id) DO NOTHING",
-    )
-    .bind(id)
-    .bind(kind)
-    .bind(&event)
-    .execute(&app.db)
-    .await?;
+    sqlx::query("INSERT INTO stripe_events(id,type) VALUES($1,$2) ON CONFLICT(id) DO NOTHING")
+        .bind(id)
+        .bind(kind)
+        .execute(&app.db)
+        .await?;
     let mut tx = app.db.begin().await?;
     let done: Option<bool> = sqlx::query_scalar(
         "SELECT processed_at IS NOT NULL FROM stripe_events WHERE id=$1 FOR UPDATE",
