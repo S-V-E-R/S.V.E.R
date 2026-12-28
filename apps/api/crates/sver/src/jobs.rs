@@ -25,6 +25,8 @@ pub async fn queue_email(app: &App, db: &mut PgConnection, user: &User, kind: &s
         .bind(uuid::Uuid::new_v4().to_string()).bind(&user.id).bind(sec::seal(app,"mail",&payload.to_string())?).bind(hours as i32).execute(db).await?;
     Ok(())
 }
+/// The share of a day's emails, in percent, that go-live and digest emails may use.
+const BULK_SHARE: i64 = 60;
 #[derive(FromRow)]
 struct Mail {
     id: String,
@@ -217,15 +219,32 @@ pub async fn send_mail(app: &App) {
     }
 }
 /// Go-live and digest emails, after everyone's account mail: up to 100 in one request (Resend's
-/// batch limit) and ten requests a pass, so they never use up its requests per second.
+/// batch limit) and ten requests a pass, so they never use up its requests per second. They stop
+/// at `BULK_SHARE` of the day's emails; what is left is for account mail.
 async fn deliver_bulk(app: &App) -> Result<()> {
     if app.config.resend_key.is_empty() {
         return Ok(());
     }
     for _ in 0..10 {
-        // Groups are named and saved before anything is sent; see migration 0240.
-        sqlx::query("UPDATE mail_jobs SET batch=$1 WHERE id IN (SELECT id FROM mail_jobs WHERE bulk AND batch IS NULL AND available_at<=now() AND expires_at>now() ORDER BY available_at,id LIMIT 100)")
+        let room = match app.config.mail_daily_limit {
+            0 => i64::MAX,
+            limit => {
+                let sent: i64 = sqlx::query_scalar(
+                    "SELECT coalesce((SELECT sent::bigint FROM mail_days WHERE day=current_date),0)",
+                )
+                .fetch_one(&app.db)
+                .await?;
+                limit * BULK_SHARE / 100 - sent
+            }
+        };
+        if room <= 0 {
+            return Ok(());
+        }
+        // Groups are named and saved before anything is sent; see migration 0240. People no push
+        // can reach come first, in case the day's emails run out.
+        sqlx::query("UPDATE mail_jobs SET batch=$1 WHERE id IN (SELECT id FROM mail_jobs WHERE bulk AND batch IS NULL AND available_at<=now() AND expires_at>now() ORDER BY EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.user_id=mail_jobs.user_id) OR EXISTS(SELECT 1 FROM expo_devices d WHERE d.user_id=mail_jobs.user_id),available_at,id LIMIT $2)")
             .bind(uuid::Uuid::new_v4().to_string())
+            .bind(room.min(100))
             .execute(&app.db)
             .await?;
         let mut tx = app.db.begin().await?;
@@ -235,6 +254,10 @@ async fn deliver_bulk(app: &App) -> Result<()> {
         let Some((_, batch, _, attempts)) = mails.first() else {
             return Ok(());
         };
+        // A group from an earlier pass that no longer fits today waits, whole.
+        if mails.len() as i64 > room {
+            return Ok(());
+        }
         let (batch, attempts) = (batch.clone(), *attempts);
         let (mut messages, mut unreadable) = (Vec::new(), Vec::new());
         for (id, _, payload, _) in &mails {
@@ -274,6 +297,7 @@ async fn deliver_bulk(app: &App) -> Result<()> {
                 .bind(&batch)
                 .execute(&mut *tx)
                 .await?;
+            count_sent(&mut tx, messages.len()).await?;
         } else {
             // A refused group may hold one bad address: each email then goes alone, so the rest
             // still arrive. Anything else retries as the same group, a 409 included: the provider
@@ -295,6 +319,14 @@ async fn deliver_bulk(app: &App) -> Result<()> {
             return Ok(());
         }
     }
+    Ok(())
+}
+
+async fn count_sent(db: &mut PgConnection, emails: usize) -> Result<()> {
+    sqlx::query("INSERT INTO mail_days(sent) VALUES($1) ON CONFLICT(day) DO UPDATE SET sent=mail_days.sent+EXCLUDED.sent")
+        .bind(emails as i32)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -344,6 +376,7 @@ async fn deliver_mail(app: &App) -> Result<()> {
         crate::take_down::notice_result(&mut tx, &mail.id, state, true).await?;
         crate::videos::copyright::mail_result(&mut tx, &mail.id, state).await?;
         if delivered {
+            count_sent(&mut tx, 1).await?;
             sqlx::query("DELETE FROM mail_jobs WHERE id=$1")
                 .bind(mail.id)
                 .execute(&mut *tx)

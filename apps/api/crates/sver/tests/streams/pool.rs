@@ -99,4 +99,50 @@ pub async fn exercise(e: &Env) {
         );
     }
     assert!(stalled.is_empty(), "{}", stalled.join("\n"));
+    returning_member(e, &viewer).await;
+}
+
+/// A page saving a returning member's visit must not hold their session while it waits for their
+/// account: requests that change something lock the account first, then the session.
+async fn returning_member(e: &Env, token: &str) {
+    e.sql("UPDATE users SET last_seen_at=now()-interval '2 days' WHERE id='pool-viewer'")
+        .await;
+    e.sql("UPDATE sessions SET last_seen_at=now()-interval '2 days' WHERE user_id='pool-viewer'")
+        .await;
+    let mut change = e.app.db.begin().await.unwrap();
+    let pid: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM users WHERE id='pool-viewer' FOR UPDATE")
+            .fetch_one(&mut *change)
+            .await
+            .unwrap();
+    let page = call(
+        e,
+        "GET",
+        "/api/channels/streamer/about",
+        Some(token),
+        Value::Null,
+    );
+    let save = async {
+        // Until the page is waiting for the account.
+        for _ in 0..200 {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(pid)
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        sqlx::query("UPDATE sessions SET last_seen_at=now() WHERE user_id='pool-viewer'")
+            .execute(&mut *change)
+            .await?;
+        change.commit().await
+    };
+    let ((status, body), saved) = tokio::join!(page, save);
+    assert!(saved.is_ok(), "{saved:?}");
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

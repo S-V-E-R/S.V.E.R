@@ -168,12 +168,21 @@ fn still_valid(user: &User, version: i64, mfa_verified: bool, allow_deleted: boo
     Ok(())
 }
 /// Session rows don't outlive a sign-out or 30 quiet days, so the account keeps its own last visit.
+/// Two statements, the account first: `session` locks the account before its session, so one
+/// statement that held the session while waiting for the account could deadlock with it.
 async fn seen(db: &mut PgConnection, session: &str, user: &str) -> Result<()> {
-    sqlx::query("WITH seen AS (UPDATE users SET last_seen_at=now() WHERE id=$2 AND last_seen_at<now()-interval '1 day') UPDATE sessions SET last_seen_at=now(),expires_at=now()+interval '30 days' WHERE id=$1")
-        .bind(session)
-        .bind(user)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE users SET last_seen_at=now() WHERE id=$1 AND last_seen_at<now()-interval '1 day'",
+    )
+    .bind(user)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE sessions SET last_seen_at=now(),expires_at=now()+interval '30 days' WHERE id=$1",
+    )
+    .bind(session)
+    .execute(db)
+    .await?;
     Ok(())
 }
 pub fn renew(app: &App, jar: CookieJar) -> CookieJar {
