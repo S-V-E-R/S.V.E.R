@@ -14,6 +14,17 @@ import { Sver, ORIGIN } from "../streamdeck/tv.sver.streamdeck.sdPlugin/bin/sver
 export const SCOPES = "user:read chat:write";
 const log = (...parts) => console.log(new Date().toISOString(), ...parts);
 
+const PLATFORMS = { twitch: "Twitch", youtube: "YouTube", kick: "Kick" };
+/** Who typed a message: a permanent ID to keep and a name to show, or null for the channel's bot. */
+export function player({ author, outside }) {
+  if (!outside) return author?.id ? { id: author.id, name: author.display_name ?? author.username } : null;
+  // From the streamer's linked Twitch, YouTube or Kick chat: no S.V.E.R account, but that platform's
+  // permanent ID. If your game already reads that platform's chat itself, return null here, or its
+  // players join twice.
+  const platform = PLATFORMS[outside.platform];
+  return platform && outside.sender_id ? { id: `${outside.platform}:${outside.sender_id}`, name: `${outside.name} (${platform})` } : null;
+}
+
 /** One round at a time. `chat(message)` returns what to say in chat, or null. */
 export class Race {
   /** `streamer` is the streamer's permanent ID; `pick(n)` returns 0 to n-1. */
@@ -22,16 +33,16 @@ export class Race {
     this.players = new Map(); // permanent ID -> name to show
     this.wins = new Map(); // permanent ID -> wins; a real game would save these
   }
-  chat({ author, body, outside }) {
-    // Lines from a linked Twitch, YouTube or Kick chat, and the channel bot's, have no S.V.E.R account behind them.
-    if (outside || !author?.id) return null;
-    const command = body.trim().split(/\s+/)[0].toLowerCase();
+  chat(message) {
+    const who = player(message);
+    if (!who) return null;
+    const command = message.body.trim().split(/\s+/)[0].toLowerCase();
     if (command === "!play") {
       // Keyed by ID, never by name: names can change, and an old one can go to someone else.
-      this.players.set(author.id, author.display_name ?? author.username);
+      this.players.set(who.id, who.name);
       return null;
     }
-    if (command !== "!start" || author.id !== this.streamer) return null;
+    if (command !== "!start" || who.id !== this.streamer) return null;
     if (this.players.size === 0) return "Nobody has joined yet. Type !play to join.";
     const [id, name] = [...this.players][this.pick(this.players.size)];
     const raced = this.players.size;
