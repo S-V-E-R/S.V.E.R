@@ -978,10 +978,13 @@ pub(crate) async fn send_from(
     squad: Option<&str>,
 ) -> Res<Value> {
     // A retry of a stored message is acknowledged with it, even if the room has changed since
-    // (a co-stream merged, say) and a fresh send would be refused.
+    // (a co-stream merged, say) and a fresh send would be refused. Moved between a channel's own
+    // chat and its co-stream's shared one, it is still the same message.
     let existing: Option<Row> =
         // select() contains only fixed SQL and a literal chip alias; message values are bound.
-        sqlx::query_as(sqlx::AssertSqlSafe(format!("{} WHERE m.id=$1 AND m.author_id=$2 AND m.channel_id IS NOT DISTINCT FROM $3 AND m.squad_id IS NOT DISTINCT FROM $4 AND m.origin IS NOT DISTINCT FROM $5 AND {VISIBLE}", select())))
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("{} WHERE m.id=$1 AND m.author_id=$2 AND m.origin IS NOT DISTINCT FROM $5 AND {VISIBLE} AND (m.channel_id IS NOT DISTINCT FROM $3 AND m.squad_id IS NOT DISTINCT FROM $4
+            OR m.squad_id IS NULL AND m.channel_id IN (SELECT user_id FROM squad_members WHERE squad_id=$4)
+            OR m.squad_id IN (SELECT squad_id FROM squad_appearances WHERE user_id=$3))", select())))
             .bind(&input.id)
             .bind(&user.id)
             .bind(channel)
@@ -1450,7 +1453,7 @@ async fn credit_name(
     Ok(names.iter().find(|n| n.0 == id).map(|n| n.1.clone()))
 }
 /// Members' usernames, in member order.
-async fn member_names(app: &App, members: &[String]) -> Res<Vec<(String, String)>> {
+pub(crate) async fn member_names(app: &App, members: &[String]) -> Res<Vec<(String, String)>> {
     let mut names: Vec<(String, String)> =
         sqlx::query_as("SELECT id,username FROM users WHERE id=ANY($1)")
             .bind(members)

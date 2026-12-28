@@ -334,6 +334,7 @@ async fn invite(
             .bind(target_broadcast)
             .execute(&mut *tx)
             .await?;
+        announce(&mut tx, &id, &[]).await?;
         tx.commit().await?;
         app.chat.squad_changed(&id);
         return Ok(Json(json!({"invited":true,"accepted":true})));
