@@ -1374,4 +1374,57 @@ pub async fn guild_live(e: &Env) {
         .map(|m| m["to"].clone())
         .collect();
     assert_eq!(sent, [json!(phone(0))], "only the channel follower's");
+    signing_out(e).await;
+}
+
+/// Someone signing out while a group of phone alerts is with the push service neither waits for it
+/// nor makes the group go out twice.
+async fn signing_out(e: &Env) {
+    e.sql("DELETE FROM expo_push_jobs").await;
+    e.sql("DELETE FROM alert_sends").await;
+    e.sql("DELETE FROM guild_mutes").await;
+    e.sql("INSERT INTO expo_push_jobs(id,device_id,broadcast_id) SELECT 'gl-out-'||user_id,id,'gl-1' FROM expo_devices WHERE user_id IN ('gl-a','gl-b')").await;
+    let (db, sends) = (e.app.db.clone(), Arc::new(Mutex::new(Vec::new())));
+    let seen = sends.clone();
+    let router = axum::Router::new().route(
+        "/push",
+        axum::routing::post(async move |Json(body): Json<Value>| {
+            let n = body.as_array().unwrap().len();
+            let first = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(n);
+                seen.len() == 1
+            };
+            if first {
+                // What signing out does: the account, then its phones and the jobs under them.
+                let mut tx = db.begin().await.unwrap();
+                sqlx::query("SELECT id FROM users WHERE id='gl-a' FOR UPDATE")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                let out = tokio::spawn(async move {
+                    sqlx::query("DELETE FROM expo_devices WHERE user_id='gl-a'")
+                        .execute(&mut *tx)
+                        .await?;
+                    tx.commit().await
+                });
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                assert!(out.is_finished(), "signing out waited for the push service");
+            }
+            Json(json!({"data": vec![json!({"status":"ok","id":"t"}); n]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = (*e.app.config).clone();
+    config.expo_access_token = "synthetic-expo-access-token".into();
+    config.expo_push_url = format!("http://{}/push", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let sender = sver::App::new(e.app.db.clone(), config).await.unwrap();
+    for _ in 0..2 {
+        sver::alerts::deliver_expo(&sender).await.unwrap();
+    }
+    server.abort();
+    assert_eq!(*sends.lock().unwrap(), [2]);
+    assert_eq!(count(e, "SELECT count(*) FROM expo_push_jobs").await, 0);
+    assert_eq!(count(e, "SELECT count(*) FROM alert_sends").await, 2);
 }
