@@ -12,7 +12,7 @@ export default function GuidelinesPage() {
     "Report problems using the site controls or our safety email; appeals are available.",
   ]} sections={[
     { title: "Play, build or make", content: <>
-      <p>S.V.E.R welcomes gaming, art, crafting and making, music, and education. Your stream should center on something you are playing, building or making. Talking with your community while you do that is welcome.</p>
+      <p>S.V.E.R welcomes gaming, art, crafting and making, music, education and coding. Your stream should center on something you are playing, building or making. Talking with your community while you do that is welcome.</p>
       <p><strong>No reaction streams, gambling or just chatting streams.</strong> Choose a category and title that accurately describe what you are doing. Creators are welcome to multistream.</p>
     </> },
     { title: "Keep people safe", content: <>

@@ -80,7 +80,7 @@ export default function PrivacyPage() {
     </> },
     { title: "Your choices and requests", content: <>
       <p>You can update your public information in <Link href="/settings/profile">Profile settings</Link>. In <Link href="/account">Account security</Link>, you can manage connected providers, revoke sessions and request deletion. You must keep at least one usable sign-in method when unlinking a provider.</p>
-      <p>For a copy of your personal information, corrections, deletion or other privacy requests, email <a href="mailto:privacy@sver.tv">privacy@sver.tv</a>. You do not need to sign in to contact us. We may ask for information needed to verify ownership before disclosing or changing private data. Your rights and any exceptions depend on the law that applies to you.</p>
+      <p>To get a copy of your information, use <strong>Download my data</strong> in <Link href="/account">Account security</Link>. For corrections, deletion or other privacy requests, or if you can&apos;t sign in, email <a href="mailto:privacy@sver.tv">privacy@sver.tv</a>. You do not need to sign in to contact us. We may ask for information needed to verify ownership before disclosing or changing private data. Your rights and any exceptions depend on the law that applies to you.</p>
     </> },
     { title: "Security and children", content: <>
       <p>We use HTTPS, password hashing, session controls and two-factor authentication to protect accounts. No service can guarantee complete security. Keep credentials private and contact <a href="mailto:support@sver.tv">support@sver.tv</a> if you suspect account misuse.</p>

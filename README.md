@@ -2,6 +2,8 @@
 
 Live streaming for people who play, build, and make. Three factions, one seasonal war over every category.
 
+Building an app, bot, overlay or game on S.V.E.R? Start at https://sver.tv/developers and [integrations/](integrations).
+
 Read `AGENTS.md` before working in this repo. What's built and what's left is in [docs/ROADMAP.md](docs/ROADMAP.md), also live at https://sver.tv/roadmap. Every module and system has its specification in [docs/](docs). The platform plan, operations notes and the work log are kept private; docs that mention `PLATFORM_PLAN.md`, `OPERATIONS.md` or `ChangeLog.md` refer to those.
 
 ## Specifications
@@ -24,12 +26,12 @@ apps/mobile   Expo app for iOS and Android (see apps/mobile/README.md)
 migrations    SQLx migrations, applied by the API on startup
 infra         Dockerfiles, Nginx, backup units, media server (SRS) config, the Plays bridge and watchdog, example tuning files
 config        Example tuning files (production tuning stays private; more under infra)
-integrations  Game SDKs (JavaScript, Unity, Unreal), OBS bridge, Stream Deck plugin, automation bridge
+integrations  Game SDKs (JavaScript, Unity, Unreal) with example games, a chat-game example, OBS bridge, Stream Deck plugin, automation bridge
 scripts       Dev and publish scripts, component/navigation/media/Plays checks, /credits generator
 docs          Module specifications and decision notes
 ```
 
-SVER Desktop and the S.V.E.R Plays game runner are built outside this repository. Desktop talks to the platform through the public API, and its builds are published at https://github.com/S-V-E-R/desktop-releases. Plays' platform side (the bridge and watchdog in `infra/plays`) lives here; the game runner is its own project.
+SVER Desktop and the S.V.E.R Plays game runner are built outside this repository. Desktop talks to the platform through its API, and its Windows builds are published at https://github.com/S-V-E-R/desktop-releases. Plays' platform side (the bridge and watchdog in `infra/plays`) lives here; the game runner is its own project.
 
 ## Where to find a feature
 
@@ -53,7 +55,7 @@ Specs are in [docs/](docs). API paths are under `apps/api/crates/sver/src/`, web
 | Notifications and messages | [NOTIFICATIONS](docs/NOTIFICATIONS.md), [COMMUNITY](docs/COMMUNITY.md) | `alerts.rs`, `dms.rs`, `staff_push.rs`, `jobs.rs` (mail) | `app/notifications`, `app/messages`, `app/settings/notifications` | `app/alerts.tsx`, `src/push.ts` |
 | Progression and achievements | [PROGRESSION](docs/PROGRESSION.md), [ACHIEVEMENTS](docs/ACHIEVEMENTS.md) | `progression.rs`, `achievements.rs` | `components/shell/DailyOrders.tsx`, `components/Achievements.tsx` | - |
 | Staff, safety and Take It Down | [ADMIN](docs/ADMIN.md), [TAKE_IT_DOWN](docs/TAKE_IT_DOWN.md) | `safety.rs`, `safety/`, `take_down.rs`, `bans.rs`, `switches.rs`, `staff_console.rs`, `staff_streams.rs` | `app/admin`, `app/take-it-down` | `src/safety.tsx` (report and block) |
-| Analytics | [ANALYTICS](docs/ANALYTICS.md) | `analytics.rs`, `analytics/`, `ravens_eye.rs` | `app/studio/analytics`, `app/admin/ravens-eye` | - |
+| Analytics and Open data | [ANALYTICS](docs/ANALYTICS.md), [CHANNEL_ADDITIONS](docs/CHANNEL_ADDITIONS.md) | `analytics.rs`, `analytics/`, `ravens_eye.rs`, `open_data.rs` | `app/studio/analytics`, `app/admin/ravens-eye`, `app/open-data` | - |
 | Overlays, OBS and developer apps | [OVERLAYS](docs/OVERLAYS.md), [OBS](docs/OBS.md), [DEVELOPER_PLATFORM](docs/DEVELOPER_PLATFORM.md) | `overlays.rs`, `devapps.rs`, `events.rs`, `probe.rs` | `app/overlay`, `app/dock`, `app/developers`, `app/settings/developer`, `app/go` | - |
 | Ads | [ADS](docs/ADS.md), [ADVERTISERS](docs/ADVERTISERS.md) | `ads.rs`, `adserve.rs`, `adnet.rs` | `app/advertise`, `app/admin/ads`, `components/Ads.tsx` | - |
 | Storefronts, The Wall and supporters | [STOREFRONTS](docs/STOREFRONTS.md), [WALL](docs/WALL.md), [SUPPORTERS](docs/SUPPORTERS.md) | `store.rs`, `seats.rs`, `supporters.rs` | `app/store`, `app/wall`, `app/supporters` | `src/subscriptions.tsx` (cancel a membership) |

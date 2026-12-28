@@ -85,7 +85,7 @@ Reuse `profiles`, `follows`, `user_blocks`, `war_council`, `staff_roles`, `repor
 
 **Implemented locally:** a random public media identifier distinct from a 256-bit publishing secret. A playback manifest, segment URL, WHEP exchange or public API response must never reveal that secret. The legacy provider used its stream key as a playback ID; that coupling is not ported.
 
-The implemented OBS contract is a server URL ending in `/rebuild` plus a key field `<public_id>?key=<secret>`. Separate parameter forwarding works in the isolated FFmpeg/SRS proof; OBS UI acceptance remains open. An identifier without the secret fails publish authorization. Disable raw request/query logging on ingress/hooks, redact OBS diagnostics, and never store publisher-supplied paths as trusted URLs.
+The implemented OBS contract is a server URL ending in `/rebuild` plus a key field `<public_id>?key=<secret>`. Separate parameter forwarding works in the isolated FFmpeg/SRS proof, and OBS was accepted on October 12, 2026. An identifier without the secret fails publish authorization. Disable raw request/query logging on ingress/hooks, redact OBS diagnostics, and never store publisher-supplied paths as trusted URLs.
 
 Store a digest for verification and an encrypted secret for repeat reveal, reusing Login's cryptography with distinct purpose, owner and generation binding. Metadata reads return only creation/revocation dates. Reveal/create/rotate use POST, exact-Origin validation, no-store responses, verified email, an eligible channel, MFA enrollment, recent primary authentication and a fresh authenticator/recovery proof. Reuse Login's `sensitive` and `authorize_streaming`; these checks are server-side.
 
@@ -145,7 +145,7 @@ Studio's Stop action closes the broadcast and revokes its key so OBS cannot inst
   - Trying again sends no heartbeat, so it never adds a viewer. On the website a heartbeat goes out only when media arrived since the last one (the same look as above), so a frozen picture stops counting too. A lease is still keyed by account or browser. Heartbeats sent while the broadcast resumes (STARTING) aren't recorded, so a returning viewer can be missing from the count for a few seconds, until their first heartbeat after it is confirmed live.
   - Not handled: a phone viewer who paused from the lock screen starts playing again after a drop. The app has no play button of its own to offer instead.
   - The media server's playlist after a real drop has not been checked with this change; the website was checked in Chrome against a stand-in that removes and refuses playlists the same way, and over WebRTC against a loopback connection that goes silent or closes. The phone app's recovery has not been run on a device.
-- Covered by `tests/streams/playback.rs`: unknown channel, offline/STARTING/LIVE/RECONNECTING/ENDED visibility, URL shape, no secret, guest dedupe and renewal, invalid browser IDs, wrong broadcast, owner exclusion, expiry. Not yet verified in a real browser against SRS (WebRTC/HLS start, fallback timing, autoplay) or with CDN delivery; Following/user-card live badges are not added yet.
+- Covered by `tests/streams/playback.rs`: unknown channel, offline/STARTING/LIVE/RECONNECTING/ENDED visibility, URL shape, no secret, guest dedupe and renewal, invalid browser IDs, wrong broadcast, owner exclusion, expiry. Real browser playback over WebRTC and the CDN passed in the October 12, 2026 acceptance run.
 
 ## Staff username resets (phase 4c, part 3) — October 4
 
@@ -196,7 +196,7 @@ Studio's Stop action closes the broadcast and revokes its key so OBS cannot inst
 - One `send` path for HTTP and socket: session rechecked on every send; verified, eligible (not restricted, deleted or internal) senders only; NFC-normalized, trimmed plain text, at most four line breaks, no control, bidi-override or zero-width characters (as profile text, joiners that Persian, Hindi and similar spelling needs aside) and no character stacked with more than 8 marks; a block with the channel owner in either direction refuses the send; 2 per second and 20 per ten seconds per account. A retried ID returns the stored message; another author reusing an ID gets 409.
 - Blocks between chatters hide each other in their own view (history and live), not for everyone. The channel's owner, moderators and staff (in shared chat: any member channel's; on MAGNet: the featured channels') still see people who block them, and hide only the people they block themselves; an appointment or removal applies to open sockets within seconds. Lines carry live `protected` (owner, moderator or staff now) and `moderator` flags beside the `role` they were sent with. A refused send says when to try again: `retry` (seconds) on the error JSON and on the socket's `error` frame.
 - Fanout is one in-process `tokio::broadcast` hub: one API instance only, as specified. The web `Chat` panel sits beside the player on `/{username}/live`; if the socket cannot connect (for example through the Next development rewrite), it polls every four seconds and sends over HTTPS. Staging Nginx gets an upgraded `location = /api/chat/ws`.
-- Covered by `tests/streams/chat.rs`, including a real WebSocket over TCP (dev-only `tokio-tungstenite`): origin refusal, snapshot, fanout, socket sends/acks, block filtering, malformed commands. Not yet: moderation (4b), reports/bans (4c), a real-browser run.
+- Covered by `tests/streams/chat.rs`, including a real WebSocket over TCP (dev-only `tokio-tungstenite`): origin refusal, snapshot, fanout, socket sends/acks, block filtering, malformed commands. Moderation (4b) and reports and bans (4c) have their own sections above.
 
 ## Local backend and Studio implementation — October 3
 
@@ -227,7 +227,7 @@ The player has explicit loading, playing, reconnecting, offline and failed state
 
 ### 480p option
 
-*Joe's decision, December 12, 2026: viewers on slow connections get a 480p choice, which ends "transmux only" for live streams. Built the same day (`low_quality.rs`), not yet deployed or load tested.*
+*Joe's decision, December 12, 2026: viewers on slow connections get a 480p choice, which ends "transmux only" for live streams. Built the same day (`low_quality.rs`). It runs only where `LOW_QUALITY_SOURCE` is set, and no load test of it is recorded.*
 
 - **What viewers see.** While a channel offers it, the player's Settings menu on the website has "Play at 480p", remembered per browser; the phone app has a "Play at 480p" button under the player, for that visit. The choice switches the player to the rendition on the same delivery path (WebRTC or the CDN). The source stays the default.
 - **When a channel offers it.** The API runs one FFmpeg per broadcast that is live above 540p (the source height the media server reports), had a viewer in the last two minutes, and isn't the S.V.E.R Plays channel. It pulls the stream from the local media server, re-encodes the picture to 480 lines (H.264 main, at most 30 fps, about 1.2 Mbps, a keyframe every second, no B-frames), copies the audio, and publishes the result back as `{public_id}_480`. `/live` offers the rendition (`playback.low`) eight seconds after the encode starts, and drops it within one 15-second poll after the encode stops.
@@ -327,12 +327,12 @@ These proposed account-ban and username-reset semantics extend the approved Modu
 
 ## API and storage outline
 
-Studio routes, categories and the two SRS hook routes below are implemented locally. Other routes are proposed contracts. All authenticated mutations retain exact-Origin checking and server-side ownership checks. Public responses never include publish secrets, email addresses or staff notes.
+This outline names the main routes; the sections above describe each part as built. All authenticated mutations retain exact-Origin checking and server-side ownership checks. Public responses never include publish secrets, email addresses or staff notes.
 
-| Surface | Proposed endpoints |
+| Surface | Endpoints |
 | --- | --- |
 | Studio | `GET/PATCH /api/me/stream`; `POST /api/me/stream/key`, `/key/reveal`, `/key/rotate`, `/stop`; `GET /api/me/stream/health` |
-| Viewer | `GET /api/channels/{username}/live`; `GET /api/categories`; `POST /api/playback/{broadcast_id}/sessions`; heartbeat/end routes bound to that playback lease |
+| Viewer | `GET /api/channels/{username}/live`; `GET /api/categories`; `POST /api/channels/{username}/live/beat`, the heartbeat that keeps that viewer's playback lease |
 | Media | Authenticated `POST /api/internal/srs/publish` and `/unpublish`; bounded private control and health polling; public WHEP proxy limited to authorized read sessions |
 | Chat | `GET /api/channels/{username}/chat` (latest 100, see "Fresh chat each stream"); same-origin `/api/chat/ws`; message-delete, timeout, ban and settings mutations under `/api/channels/{username}/chat` |
 | Roles | Owner-only add/remove under `/api/channels/{username}/moderators`; channel-scoped audit list with no unrelated staff notes |

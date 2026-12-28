@@ -23,7 +23,10 @@ use sha2::{Digest, Sha256};
 
 pub const SCOPES: [(&str, &str); 10] = [
     ("user:read", "See your username, display name and faction"),
-    ("channel:read", "See your channel's stream settings"),
+    (
+        "channel:read",
+        "See who chatted during your live stream, and how many people are watching",
+    ),
     ("chat:read", "Read chat as you"),
     ("chat:write", "Send chat messages as you"),
     ("channel:moderate", "Moderate your channel's chat"),

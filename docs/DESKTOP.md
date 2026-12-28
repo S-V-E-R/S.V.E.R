@@ -4,6 +4,17 @@ A separate product (`PLATFORM_PLAN.md`, "SVER Desktop and the Rust media engine"
 
 TikTok LIVE Studio is proprietary and S.V.E.R is AGPL-3.0. This spec takes ideas only: none of TikTok's code, DLLs, models, templates, assets, protocols or endpoints come into SVER.
 
+## Status
+
+**Released for Windows** since November 14, 2026. Installers and the update feed are at https://github.com/S-V-E-R/desktop-releases; the app's code is in its own repository. The installer isn't code-signed yet, so Windows warns about an unknown publisher. Updates are checked against S.V.E.R's own signature before they install.
+
+- **Built on the platform side:** the `stream:key`, `viewer:act`, `clips:upload` and `alerts:edit` scopes, the board bridge and the live dock ([DEVELOPER_PLATFORM.md](DEVELOPER_PLATFORM.md)), and game control's message to the board.
+- **In the app:** going live, recording, a replay buffer, clip upload, chat, alerts and the board in one window, and game control (0.1.9).
+- **Written, not released:** reaction clips ([VODS_CLIPS.md](VODS_CLIPS.md)). They are not in 0.1.11.
+- **Not built on the platform side:** the `session` topic and the MAGNet input for app-detected moments (part 4).
+
+The parts below are the October 2026 plan. A part listed there isn't shipped unless this section or its own line says so.
+
 ## What a streamer gets
 
 - **One-click go-live.** Sign in once with the code at `sver.tv/go`. The app gets the stream credential itself, so nobody pastes a stream key into anything. Title and category use the existing revision check: publishing is refused until both are set ([LIVE_STREAMS.md](LIVE_STREAMS.md)).
@@ -54,8 +65,8 @@ SVER Desktop (Tauri 2, Rust core) ── device sign-in at sver.tv/go → token 
 
 Small API pieces the app needs, built in the main repo before part 1:
 
-- **`stream:key` for first-party apps.** Waits on the decision in [OBS.md](OBS.md) part 2: the recommended option offers the scope to SVER Desktop and the OBS plugin only, with a fresh authenticator code at `/go`, and `POST /api/v1/stream/key` to read the key without creating or replacing one. SVER Desktop uses the same endpoint.
-- **A `session` topic** on the events socket that pushes the stream's live state and the server-side input health (codec, keyframe interval, B-frames, bitrate), so the app doesn't poll.
+- **`stream:key` for S.V.E.R Desktop.** *Built October 27, 2026.* Only S.V.E.R Desktop can ask for the scope, through device sign-in, and `POST /api/v1/stream/key` returns the key after an authenticator or recovery code ([DEVELOPER_PLATFORM.md](DEVELOPER_PLATFORM.md) §1). Whether an OBS plugin gets it too is still open ([OBS.md](OBS.md) part 2).
+- **A `session` topic** (not built) on the events socket that pushes the stream's live state and the server-side input health (codec, keyframe interval, B-frames, bitrate), so the app doesn't poll.
 - **The MAGNet input** for app-detected moments (part 4), specified here and built when part 4 starts.
 
 ## Part 1: go live

@@ -27,7 +27,7 @@ export default function TermsPage() {
       <p>Email verification is required to chat or stream. Streaming also requires two-factor authentication.</p>
     </> },
     { title: "Content and conduct", content: <>
-      <p>S.V.E.R is for people who play, build or make: gaming, art, crafting and making, music, and education. Reaction streams, gambling and just chatting streams are not allowed. Creators are welcome to multistream.</p>
+      <p>S.V.E.R is for people who play, build or make: gaming, art, crafting and making, music, education and coding. Reaction streams, gambling and just chatting streams are not allowed. Creators are welcome to multistream.</p>
       <p>Do not publish illegal content, sexually explicit material, non-consensual intimate images, threats, harassment, hate speech, scams or private information about others. Only share material you have the right to use. Do not manipulate viewer counts, spam, impersonate others or evade moderation.</p>
       <p>The <Link href="/guidelines">Community Guidelines</Link> apply to streams, channel pages, images, links, chat and other participation. A content warning does not make prohibited content acceptable. Channel owners and moderators may also enforce their channel rules.</p>
     </> },
