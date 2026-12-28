@@ -318,25 +318,61 @@ impl Chat {
             return Vec::new();
         };
         let missed = match &self.shared {
-            Some(now) if now.id == next.id => Vec::new(),
+            Some(now) if now.id == next.id => {
+                // Another member joined: their linked lines from before this was noticed.
+                let joined: Vec<_> = next
+                    .members
+                    .iter()
+                    .filter(|(id, _)| !now.members.iter().any(|m| m.0 == *id))
+                    .cloned()
+                    .collect();
+                if joined.is_empty() {
+                    Vec::new()
+                } else {
+                    let since = DateTime::<Utc>::MIN_UTC;
+                    match missed(app, client, user, &next, &joined, since).await {
+                        Ok(mut missed) => {
+                            missed.retain(|m| {
+                                let from = &m["outside"]["channel"];
+                                joined.iter().any(|(_, name)| from == name.as_str())
+                            });
+                            missed
+                        }
+                        Err(_) => return Vec::new(),
+                    }
+                }
+            }
             now => {
                 // Straight from one co-stream to another: the last check was up to 5 seconds ago.
                 let since = match now {
                     Some(_) => asked - UNSURE * 2,
                     None => self.since,
                 };
-                match missed(app, client, channel, user, &next, since).await {
-                    Ok(missed) => missed,
+                // Without the channel's own linked lines, which its own room delivers.
+                let own: Vec<_> = next
+                    .members
+                    .iter()
+                    .filter(|(id, _)| id == channel)
+                    .cloned()
+                    .collect();
+                match missed(app, client, user, &next, &own, since).await {
+                    Ok(mut missed) => {
+                        missed.retain(|m| {
+                            let from = &m["outside"]["channel"];
+                            own.iter().all(|(_, name)| from != name.as_str())
+                        });
+                        self.caught.clear();
+                        missed
+                    }
                     Err(_) => return Vec::new(),
                 }
             }
         };
-        if !missed.is_empty() {
-            self.caught = missed
+        self.caught.extend(
+            missed
                 .iter()
-                .filter_map(|m| m["id"].as_str().map(String::from))
-                .collect();
-        }
+                .filter_map(|m| m["id"].as_str().map(String::from)),
+        );
         self.shared = Some(next);
         missed
             .into_iter()
@@ -344,31 +380,34 @@ impl Chat {
             .collect()
     }
 }
-/// A shared chat's lines since a time while this channel was in it, without the channel's own
-/// linked lines, which its own room delivers.
+/// A shared chat's lines since a time, and since these members joined it.
 async fn missed(
     app: &App,
     client: &str,
-    channel: &str,
     user: Option<&Person>,
     shared: &Shared,
+    joined: &[(String, String)],
     since: DateTime<Utc>,
 ) -> Res<Vec<Value>> {
-    let joined: Option<DateTime<Utc>> =
-        sqlx::query_scalar("SELECT joined_at FROM squad_members WHERE squad_id=$1 AND user_id=$2")
-            .bind(&shared.id)
-            .bind(channel)
-            .fetch_optional(&app.db)
-            .await?;
-    let since = joined.map_or(since, |joined| joined.max(since));
-    let own = shared.members.iter().find(|(id, _)| id == channel);
+    let ids: Vec<&str> = joined.iter().map(|(id, _)| id.as_str()).collect();
+    let joined: Option<DateTime<Utc>> = sqlx::query_scalar(
+        "SELECT min(joined_at) FROM squad_members WHERE squad_id=$1 AND user_id=ANY($2)",
+    )
+    .bind(&shared.id)
+    .bind(ids)
+    .fetch_one(&app.db)
+    .await?;
+    // Left again meanwhile: the next check settles it.
+    let Some(joined) = joined else {
+        return Ok(Vec::new());
+    };
+    let since = joined.max(since);
     let mut messages = shared_history(app, client, user, shared).await?;
     messages.retain(|m| {
         m["created_at"]
             .as_str()
             .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
             .is_some_and(|at| at >= since)
-            && own.is_none_or(|(_, name)| m["outside"]["channel"] != **name)
     });
     Ok(messages)
 }
@@ -627,7 +666,7 @@ async fn session(
                     // member a linked line comes from.
                     let mut scope = None;
                     let mut fed = Vec::new();
-                    for (channel, chat) in &chats {
+                    for (channel, chat) in &mut chats {
                         let mut source = None;
                         if *channel == e.channel {
                             scope = Some(vec![channel.clone()]);
@@ -641,6 +680,10 @@ async fn session(
                             }
                         } else {
                             continue;
+                        }
+                        // Hidden: if a moderator brings it back, it arrives again.
+                        if e.payload["type"] == "delete" && let Some(id) = e.payload["id"].as_str() {
+                            chat.caught.remove(id);
                         }
                         if id.is_none_or(|id| !chat.caught.contains(id)) {
                             fed.push((chat.topic.clone(), source));

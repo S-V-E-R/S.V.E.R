@@ -270,6 +270,14 @@ pub async fn exercise(e: &Env) {
         next_json(&mut late).await["data"],
         json!({"type":"delete","id":line})
     );
+    // Brought back by a moderator, it arrives again though it was first heard by catching up.
+    sqlx::query("UPDATE chat_messages SET deleted_at=NULL WHERE id=$1")
+        .bind(&line)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    assert!(sver::chat::notify_changed(&e.app, &line).await.is_ok());
+    assert_eq!(next_json(&mut late).await["data"]["message"]["id"], line);
     // Another member's linked-platform lines join it, named by their channel, and leave it when
     // that member hides them.
     sver::linked_chat::post_system(
@@ -297,6 +305,34 @@ pub async fn exercise(e: &Env) {
     assert_eq!(
         next_json(&mut late).await["data"],
         json!({"type":"delete","id":linked["id"]})
+    );
+    // A member who joins later: their linked lines sent before the socket heard are caught up on,
+    // once, and nothing else is repeated.
+    person(e, "ev-third", "EvThird", true).await;
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('ev-sq-third','ev-third','ev-sq-third',1,'LIVE','s','v','ev-c3',now(),now(),now())").await;
+    e.sql("INSERT INTO squad_members(squad_id,user_id,broadcast_id) VALUES('ev-sq','ev-third','ev-sq-third')").await;
+    sver::linked_chat::post_system(
+        &e.app,
+        "ev-third",
+        None,
+        "twitch",
+        "tw-bo",
+        "Bo",
+        "!play from Twitch",
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        let roster = json!({"members":["EvPartner","Streamer","EvThird"]});
+        sver::events::emit(&mut db, "stream-owner", "costream", roster)
+            .await
+            .unwrap();
+    }
+    sver::events::drain(&e.app).await.unwrap();
+    let caught = next_json(&mut late).await["data"]["message"].clone();
+    assert_eq!(
+        (&caught["body"], &caught["outside"]["channel"]),
+        (&json!("!play from Twitch"), &json!("EvThird"))
     );
     // Someone banned or blocked in any member's channel, or under 18 while one is mature, gets
     // none of the shared chat through an app: not live, in history or by sending.
@@ -376,11 +412,11 @@ pub async fn exercise(e: &Env) {
         "DELETE FROM squad_members WHERE squad_id='ev-sq'",
         "DELETE FROM chat_messages WHERE squad_id='ev-sq'",
         "DELETE FROM squads WHERE id='ev-sq'",
-        "DELETE FROM outside_chat_messages WHERE channel_id='ev-partner'",
+        "DELETE FROM outside_chat_messages WHERE channel_id IN ('ev-partner','ev-third')",
         "DELETE FROM oauth_grants WHERE id='ev-reader-grant'",
         "DELETE FROM stream_settings WHERE owner_id='ev-partner'",
         "DELETE FROM channel_moderation_log WHERE actor_id='ev-partner'",
-        "DELETE FROM broadcasts WHERE id IN ('ev-sq-host','ev-sq-guest')",
+        "DELETE FROM broadcasts WHERE id IN ('ev-sq-host','ev-sq-guest','ev-sq-third')",
     ] {
         e.sql(statement).await;
     }
