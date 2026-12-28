@@ -622,6 +622,7 @@ async fn alerts(o: &Options) {
     config.expo_push_url = format!("{stand_in}/push");
     (config.resend_key, config.mail_from) = ("load".into(), "load@example.test".into());
     config.expo_access_token = "load".into();
+    config.mail_daily_limit = 0;
     let app = sver::App::new(db, config).await.unwrap();
     // Every follower has the phone app.
     let phone = "ExponentPushToken[loadloadloadloadloadlo]";

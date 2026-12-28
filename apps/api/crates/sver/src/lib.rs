@@ -141,6 +141,8 @@ pub struct Config {
     pub mail_from: String,
     /// The postal address printed at the foot of opt-in alert emails (CAN-SPAM).
     pub mail_postal_address: String,
+    /// Emails the mail plan allows in a UTC day; 0 means no daily limit.
+    pub mail_daily_limit: i64,
     pub providers: Vec<oauth::Provider>,
     pub turnstile_url: String,
     pub breach_url: String,
@@ -198,6 +200,14 @@ impl Config {
         let resend_key = env("RESEND_API_KEY");
         let mail_from = env("MAIL_FROM");
         // The registered DMCA agent's address on /dmca, unless the server sets another.
+        let mail_daily_limit = match env("MAIL_DAILY_LIMIT").as_str() {
+            "" => 100,
+            n => n
+                .parse()
+                .ok()
+                .filter(|n| *n >= 0)
+                .ok_or("MAIL_DAILY_LIMIT must be a whole number, or 0 for no limit")?,
+        };
         let mail_postal_address = match env("MAIL_POSTAL_ADDRESS") {
             address if address.is_empty() => {
                 "SVER LLC, 4030 Wake Forest Road, Suite 349, Raleigh, NC 27609".to_string()
@@ -242,6 +252,7 @@ impl Config {
             resend_key,
             mail_from,
             mail_postal_address,
+            mail_daily_limit,
             providers: oauth::providers_from_env()?,
             trusted_proxy,
             media,

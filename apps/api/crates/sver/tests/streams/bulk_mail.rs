@@ -61,7 +61,10 @@ pub async fn exercise(e: &Env) {
     let mut config = (*e.app.config).clone();
     config.resend_key = "synthetic".into();
     config.resend_url = format!("http://{address}/emails");
-    let sender = sver::App::new(e.app.db.clone(), config).await.unwrap();
+    config.mail_daily_limit = 0;
+    let sender = sver::App::new(e.app.db.clone(), config.clone())
+        .await
+        .unwrap();
     e.sql("DELETE FROM mail_jobs").await;
 
     // A sign-up's email queued after a big go-live still goes first; the rest go 100 at a time.
@@ -99,6 +102,35 @@ pub async fn exercise(e: &Env) {
     }
     sver::jobs::send_mail(&sender).await;
     assert_eq!(left(e).await, [("b".to_string(), 2)]);
+    e.sql("DELETE FROM mail_jobs").await;
+
+    // On a plan with 10 emails a day, go-live email stops at 6 and account email keeps going. Of
+    // those waiting, the person no push reaches is first.
+    config.mail_daily_limit = 10;
+    let small = sver::App::new(e.app.db.clone(), config).await.unwrap();
+    e.sql("DELETE FROM mail_days").await;
+    sent.lock().unwrap().clear();
+    super::chat::person(e, "bm-phone", "BulkPhone", true).await;
+    e.sql("INSERT INTO expo_devices(id,user_id,token) VALUES('bm-device','bm-phone','sealed')")
+        .await;
+    for i in 0..8 {
+        queue(e, &format!("day-{i}"), &format!("fan{i}"), true).await;
+    }
+    e.sql("UPDATE mail_jobs SET user_id='bm-phone' WHERE id<'day-7'")
+        .await;
+    queue(e, "welcome", "new-member", false).await;
+    sver::jobs::send_mail(&small).await;
+    queue(e, "reset", "old-member", false).await;
+    sver::jobs::send_mail(&small).await;
+    let requests = std::mem::take(&mut *sent.lock().unwrap());
+    let sizes: Vec<usize> = requests.iter().map(|r| r.1.len()).collect();
+    assert_eq!(sizes, [1, 5, 1], "{requests:?}");
+    assert!(requests[1].1.contains(&"fan7".to_string()), "{requests:?}");
+    assert_eq!(left(e).await.len(), 3);
+    // The next day there is room again.
+    e.sql("UPDATE mail_days SET day=day-1").await;
+    sver::jobs::send_mail(&small).await;
+    assert!(left(e).await.is_empty());
     e.sql("DELETE FROM mail_jobs").await;
     server.abort();
 }
