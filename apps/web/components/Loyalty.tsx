@@ -3,9 +3,9 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { send } from "../lib/client-api";
 import type { Chip } from "../lib/types";
+import { LOYALTY } from "./LoyaltyMark";
 import { UserChip } from "./UserChip";
 
-export const LOYALTY = ["Newcomer", "Regular", "Devoted", "Veteran", "Legend"];
 type Me = { rank: number; earned: number; from: number; balance: number; week: number; next: { name: string; at: number } | null };
 type Loyalty = { me: Me | null; leaders: { user: Chip; points: number }[] };
 

@@ -1,14 +1,14 @@
 "use client";
-import { FounderMark, SupporterBadge, type SupporterTier } from "./Supporter";
+import { SupporterBadge, type SupporterTier } from "./Supporter";
 import Link from "next/link";
-import { LOYALTY } from "./Loyalty";
+import { LoyaltyMark } from "./LoyaltyMark";
 import { FormEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { send, useLoad, usePendingId, useSignInElsewhere } from "../lib/client-api";
 import { ReportButton, TakeDownLink } from "./Report";
 import { PlayerCardButton } from "./UserChip";
 import { Crest } from "./FactionIdentity";
 import { GuildChatBadge } from "./Guilds";
-import { CREATOR_TIERS, subBadge, type Chip } from "../lib/types";
+import { subBadge, type Chip } from "../lib/types";
 import { EmoteImage, type ChannelEmote } from "./Emote";
 import { BanIcon, ClockIcon, TrashIcon } from "./shell/Icons";
 import { SignatureEmote } from "./SignatureEmote";
@@ -150,29 +150,34 @@ export const MessageBody = memo(function MessageBody({ message, account, lookup 
 });
 
 const ROLES = { owner: "Broadcaster", moderator: "Moderator", staff: "Staff" } as const;
-/** Crest, guild, faction-coloured name and badges. `host`: in a co-stream the other owners read
- *  "Co-streamer". `card`: the name opens the player card (off on the read-only overlay). */
+/** The one role a line shows, highest first: the stored role, then Editor, then VIP. The player card lists them all. */
+function lineRole(m: Message, host?: string): { name: string; title?: string } | null {
+  if (m.role) return { name: m.role === "owner" && host && m.author.username?.toLowerCase() !== host.toLowerCase() ? "Co-streamer" : ROLES[m.role] };
+  if (m.editor) return { name: "Editor", title: "Can change this stream's title and category" };
+  return m.vip ? { name: "VIP", title: "A VIP of this channel" } : null;
+}
+/** Crest, guild, faction-coloured name and badges (docs/LIVE_STREAMS.md "Badges"). `host`: in a
+ *  co-stream the other owners read "Co-streamer". `channel`: the chat's channel, for the loyalty
+ *  rank. `card`: the name opens the player card (off on the read-only overlay). */
 function Identity({ m, host, channel, card = true }: { m: Message; host?: string; channel?: string; card?: boolean }) {
   const data = { faction: m.author.faction ?? undefined, style: m.author.name_style ?? undefined, supporter: m.supporter?.tier };
+  const role = lineRole(m, host);
   return <>
     {m.author.faction && <Crest faction={m.author.faction} size={14} />}{" "}
     {m.author.guild && <GuildChatBadge guild={m.author.guild} />}
-    {card && m.author.username ? <PlayerCardButton username={m.author.username} channel={channel} className="chip-button faction-name chat-name" data={data} title={`${LOYALTY[m.loyalty ?? 0]} in this channel`}><strong>{m.author.display_name}</strong></PlayerCardButton>
+    {card && m.author.username ? <PlayerCardButton username={m.author.username} channel={channel} className="chip-button faction-name chat-name" data={data}><strong>{m.author.display_name}</strong></PlayerCardButton>
       : <strong className="faction-name chat-name" data-faction={data.faction} data-style={data.style} data-supporter={data.supporter}>{m.author.display_name}</strong>}
-    {m.creator_tier ? <a href="/help/creator-tiers" target="_blank" rel="noopener" className="badge tier-badge" title={`${CREATOR_TIERS[m.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[m.creator_tier]}<span className="sr-only"> creator tier</span></a> : null}
-    {m.supporter && <SupporterBadge tier={m.supporter.tier} monthsSupported={m.supporter.months} />}
-    {m.supporter?.founder ? <FounderMark number={m.supporter.founder} /> : null}
+    {role && <span className="badge" title={role.title}>{role.name}</span>}
     {m.sub && <span className="badge sub-badge" title={`Tier ${m.sub.tier} subscriber${m.sub.channel ? ` to ${m.sub.channel}` : ""}`}><span className="sr-only">Tier {m.sub.tier} subscriber{m.sub.channel && ` to ${m.sub.channel}`}, </span>{subBadge(m.sub.months)}</span>}
+    {m.supporter && <SupporterBadge tier={m.supporter.tier} monthsSupported={m.supporter.months} founder={m.supporter.founder} />}
+    {channel && m.role !== "owner" && <LoyaltyMark rank={m.loyalty} />}
     {m.origin && <span className="badge magnet-badge" title="Sent from MAGNet">MAGNet</span>}
-    {m.role && <span className="badge">{m.role === "owner" && host && m.author.username?.toLowerCase() !== host.toLowerCase() ? "Co-streamer" : ROLES[m.role]}</span>}
-    {m.editor && <span className="badge" title="Can change this stream's title and category">Editor</span>}
-    {m.vip && <span className="badge" title="A VIP of this channel">VIP</span>}
   </>;
 }
 
 /** One S.V.E.R chat line, shared by channel chat and MAGNet chat. `tools` go before the time (quick
  *  moderation); `children` after the message (actions, report). `channel`: the chat's channel, so
- *  the player card shows the author's role there (left off in MAGNet, whose lines come from many). */
+ *  the line shows the author's loyalty rank and the player card their role there (left off in MAGNet, whose lines come from many). */
 export function ChatLine({ m, account, lookup, host, channel, tools, children }: { m: Message; account: string | null; lookup: EmoteLookup; host?: string; channel?: string; tools?: React.ReactNode; children?: React.ReactNode }) {
   return <li className={[m.tribute && "chat-tribute", m.highlighted && "chat-highlight"].filter(Boolean).join(" ") || undefined}>
     {m.tribute && <span className="badge tribute-badge">{m.tribute.toLocaleString()} Valor</span>}
@@ -617,7 +622,7 @@ export function Chat({ username, account, squad, channel = username, onRoom, var
 
   if (variant === "overlay") return <section className="chat chat-overlay" aria-label="Chat">
     <ol className="chat-messages" aria-live="polite">{messages.filter(m => (!m.outside || m.outside.platform === "bot") && clock - (m.arrived ?? clock) < fade * 1000).map(m => <li key={m.id}>
-      {m.outside ? <><span className="badge bot-badge">Bot</span> <strong>{m.outside.name}</strong></> : <Identity m={m} host={host} card={false} />}: <MessageBody message={m} account={null} lookup={shown} />
+      {m.outside ? <><span className="badge bot-badge">Bot</span> <strong>{m.outside.name}</strong></> : <Identity m={m} host={host} channel={username} card={false} />}: <MessageBody message={m} account={null} lookup={shown} />
     </li>)}</ol>
   </section>;
   return <section className={variant === "dock" ? "chat panel chat-compact" : "chat panel"} aria-label="Chat">
