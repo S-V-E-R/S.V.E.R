@@ -256,6 +256,53 @@ async fn chat_channel(app: &App, topic: &str, user: Option<&Person>) -> Res<Opti
     }
     Ok(Some(channel.id))
 }
+/// A chat topic: while its channel is in a merged co-stream, chat happens in the shared room, so
+/// the topic follows it there (docs/LINKED_CHAT.md).
+struct Chat {
+    topic: String,
+    shared: Option<Shared>,
+}
+/// A merged co-stream's room (its ID) and members, host first.
+type Shared = (String, Vec<String>);
+/// The shared chat a channel's chat has moved into, if this person may read it. `after` asks for
+/// the co-stream as of then instead of a copy up to 5 seconds old. A failed read counts as none:
+/// open sockets ask again within 5 seconds.
+async fn shared_chat(
+    app: &App,
+    channel: &str,
+    user: Option<&Person>,
+    after: Option<std::time::Instant>,
+) -> Option<Shared> {
+    let id = app.chat.merged(app, channel, after).await.ok()??;
+    let members = crate::chat::squad_members(app, &id, user.map(|u| u.0.as_str()))
+        .await
+        .ok()?;
+    Some((id, members))
+}
+/// Adds each author's permanent ID for this app to stored messages. Deleted accounts have no
+/// username, so they get none.
+async fn identify_authors(app: &App, client: &str, messages: &mut [Value]) -> Res<()> {
+    let names: Vec<String> = messages
+        .iter()
+        .filter_map(|m| m["author"]["username"].as_str().map(String::from))
+        .collect();
+    let ids: HashMap<String, String> =
+        sqlx::query_as("SELECT username,id FROM users WHERE username=ANY($1)")
+            .bind(&names)
+            .fetch_all(&app.db)
+            .await?
+            .into_iter()
+            .collect();
+    for message in messages {
+        if let Some(id) = message["author"]["username"]
+            .as_str()
+            .and_then(|name| ids.get(name))
+        {
+            message["author"]["id"] = json!(crate::devapps::person_id(app, client, id));
+        }
+    }
+    Ok(())
+}
 /// Whether a topic exists and this connection may subscribe to it.
 async fn allowed(app: &App, topic: &str, user: Option<&Person>) -> Res<bool> {
     if let Some(faction) = topic
@@ -374,11 +421,12 @@ async fn session(
     // The person's own DM room, only while they follow their whispers topic.
     let mut dms = crate::chat::Rooms::default();
     let mut topics: HashSet<String> = HashSet::new();
-    // Chat topics: channel ID -> topic. Messages come straight from the chat hub, not the outbox.
-    let mut chats: HashMap<String, String> = HashMap::new();
+    // Chat topics by channel ID. Messages come straight from the chat hub, not the outbox.
+    let mut chats: HashMap<String, Chat> = HashMap::new();
     // The person's own topics: DM hub channel `dm:{id}` -> whispers topic; notifications are polled.
     let mut own = Own::default();
-    // Per chat topic's channel: its owner, moderators and staff still see who blocks them.
+    // Per chat room (a channel or a shared chat): its owners, moderators and staff still see who
+    // blocks them.
     let mut blocks: HashMap<String, crate::chat::Hidden> = HashMap::new();
     // ponytail: one indexed query per socket every 5 s (two with notifications, plus two per chat
     // topic), so a removed grant stops events within 5 s; publish revocations and notifications on
@@ -400,7 +448,6 @@ async fn session(
                     let _ = reply(&mut ws, json!({"type": "revoked"})).await;
                     return;
                 }
-                blocks.retain(|channel, _| chats.contains_key(channel));
                 blocks.values_mut().for_each(crate::chat::Hidden::recheck);
                 let mut lost = Vec::new();
                 for topic in topics.iter().filter(|t| private(t)) {
@@ -413,18 +460,21 @@ async fn session(
                 // Chat topics pass the subscribe gate again, as the browser chat rechecks: a chat
                 // labeled mature (for an under-18 person), a restricted or deleted channel, or a
                 // name that now leads elsewhere is dropped.
-                for (channel, topic) in &chats {
-                    match chat_channel(&app, topic, user.as_ref()).await {
-                        Ok(Some(id)) if id == *channel => {}
-                        Ok(_) => lost.push(topic.clone()),
+                for (channel, chat) in &mut chats {
+                    match chat_channel(&app, &chat.topic, user.as_ref()).await {
+                        Ok(Some(id)) if id == *channel => {
+                            chat.shared = shared_chat(&app, channel, user.as_ref(), None).await;
+                        }
+                        Ok(_) => lost.push(chat.topic.clone()),
                         Err(_) => return,
                     }
                 }
                 if !lost.is_empty() {
                     topics.retain(|t| !lost.contains(t));
-                    chats.retain(|_, t| !lost.contains(t));
+                    chats.retain(|_, c| !lost.contains(&c.topic));
                     if !reply(&mut ws, json!({"type": "revoked", "topics": lost})).await { return; }
                 }
+                blocks.retain(|room, _| chats.iter().any(|(channel, chat)| channel == room || chat.shared.as_ref().is_some_and(|s| s.0 == *room)));
                 let Some((user, topic, since)) = own.notifications.clone() else { continue; };
                 let Ok(rows) = notifications_since(&app, &user, since).await else { return; };
                 for (data, at) in rows {
@@ -437,12 +487,35 @@ async fn session(
             }
             incoming = events.recv() => match incoming {
                 Ok(e) if e.channel == HUB => {
+                    // A co-stream formed, changed or ended: its chat moves at once.
+                    if let Some(name) = e.payload["topic"].as_str().and_then(|t| t.strip_prefix("channel:")).and_then(|t| t.strip_suffix(":costream")) {
+                        for (channel, chat) in &mut chats {
+                            if chat.topic.strip_prefix("chat:") == Some(name) {
+                                chat.shared = shared_chat(&app, channel, user.as_ref(), Some(e.at)).await;
+                            }
+                        }
+                    }
                     if e.payload["topic"].as_str().is_some_and(|t| topics.contains(t)) && !reply(&mut ws, e.payload.clone()).await {
                         return;
                     }
                 }
-                Ok(e) if chats.contains_key(&e.channel) => {
-                    let blocks = blocks.entry(e.channel.clone()).or_insert_with(|| crate::chat::Hidden::new(vec![e.channel.clone()]));
+                Ok(e) => {
+                    // Every topic this room feeds: a shared chat is each member's chat.
+                    let mut scope = None;
+                    let mut fed = Vec::new();
+                    for (channel, chat) in &chats {
+                        if *channel == e.channel {
+                            scope = Some(vec![channel.clone()]);
+                        } else if let Some((_, members)) = chat.shared.as_ref().filter(|s| s.0 == e.channel) {
+                            scope = Some(members.clone());
+                        } else {
+                            continue;
+                        }
+                        fed.push(chat.topic.clone());
+                    }
+                    let Some(scope) = scope else { continue; };
+                    let blocks = blocks.entry(e.channel.clone()).or_insert_with(|| crate::chat::Hidden::new(scope.clone()));
+                    blocks.rescope(scope);
                     let Ok(hidden) = blocks.current(&app, user.as_ref().map(|u| u.0.as_str())).await else { return; };
                     if e.author.as_ref().is_some_and(|a| hidden.contains(a)) { continue; }
                     let mut data = e.payload.clone();
@@ -451,17 +524,21 @@ async fn session(
                         // no S.V.E.R author to block; hiding it later sends a delete.
                         Some("message") if !data["message"]["outside"].is_null() => {}
                         Some("message") => {
-                            let Some(message) = crate::chat::fresh(&app.chat, &data, hidden) else { continue; };
+                            let Some(mut message) = crate::chat::fresh(&app.chat, &data, hidden) else { continue; };
+                            if let Some(author) = &e.author {
+                                message["author"]["id"] = json!(crate::devapps::person_id(&app, &client, author));
+                            }
                             data["message"] = message;
                         }
                         Some("delete") => {}
                         _ => continue,
                     }
-                    if !reply(&mut ws, json!({"type": "event", "topic": chats[&e.channel], "data": data})).await {
-                        return;
+                    for topic in fed {
+                        if !reply(&mut ws, json!({"type": "event", "topic": topic, "data": data})).await {
+                            return;
+                        }
                     }
                 }
-                Ok(_) => {}
                 // Missed events: the client resubscribes with `since` to replay them.
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                     if !reply(&mut ws, json!({"type": "resync"})).await { return; }
@@ -497,7 +574,7 @@ async fn session(
                         continue;
                     };
                     let mut out = json!({"type": "reply", "id": call["id"]});
-                    let handled = handle(&app, user.as_ref(), &mut topics, &mut chats, &mut own, &call).await;
+                    let handled = handle(&app, &client, user.as_ref(), &mut topics, &mut chats, &mut own, &call).await;
                     dms.set(&app.dms, own.whispers.as_ref().map(|w| w.0.clone()).as_slice());
                     match handled {
                         Ok((result, replay)) => {
@@ -541,9 +618,10 @@ impl Own {
 /// chat `history` (the last 50 messages) and `send` (`chat:write`).
 async fn handle(
     app: &App,
+    client: &str,
     user: Option<&Person>,
     topics: &mut HashSet<String>,
-    chats: &mut HashMap<String, String>,
+    chats: &mut HashMap<String, Chat>,
     own: &mut Own,
     call: &Value,
 ) -> Result<(Value, Vec<Value>), String> {
@@ -571,18 +649,24 @@ async fn handle(
                 .await
                 .map_err(retry)?
                 .ok_or("Use a chat:{name} topic you can read.")?;
-            let (hidden, _) = crate::chat::hidden_for(
-                app,
-                user.map(|u| u.0.as_str()),
-                std::slice::from_ref(&channel),
-            )
-            .await
-            .map_err(retry)?;
-            let (_, mut messages) = crate::chat::history(app, &channel, &hidden, None)
+            // In a merged co-stream, the shared chat's, which is stored under its host.
+            let shared = shared_chat(app, &channel, user, Some(std::time::Instant::now())).await;
+            let (squad, members) = match shared {
+                Some((id, members)) => (Some(id), members),
+                None => (None, vec![channel]),
+            };
+            let (hidden, _) = crate::chat::hidden_for(app, user.map(|u| u.0.as_str()), &members)
                 .await
                 .map_err(retry)?;
+            let (_, mut messages) =
+                crate::chat::history(app, &members[0], &hidden, squad.as_deref())
+                    .await
+                    .map_err(retry)?;
             let extra = messages.len().saturating_sub(50);
             messages.drain(..extra);
+            identify_authors(app, client, &mut messages)
+                .await
+                .map_err(retry)?;
             Ok((json!({"topic": topic, "messages": messages}), Vec::new()))
         }
         Some("send") => {
@@ -595,15 +679,21 @@ async fn handle(
                 .await
                 .map_err(retry)?
                 .ok_or("That channel's chat isn't available.")?;
-            crate::chat::send_as_app(app, person, &channel, &call["params"])
+            let shared = shared_chat(app, &channel, user, Some(std::time::Instant::now())).await;
+            let (squad, room) = match &shared {
+                Some((id, members)) => (Some(id.as_str()), &members[0]),
+                None => (None, &channel),
+            };
+            let mut message = crate::chat::send_as_app(app, person, room, squad, &call["params"])
                 .await
-                .map(|message| (json!({"message": message}), Vec::new()))
-                .map_err(|f| f.message.to_string())
+                .map_err(|f| f.message.to_string())?;
+            message["author"]["id"] = json!(crate::devapps::person_id(app, client, person));
+            Ok((json!({"message": message}), Vec::new()))
         }
         Some("unsubscribe") => {
             for topic in &asked {
                 topics.remove(topic);
-                chats.retain(|_, t| t != topic);
+                chats.retain(|_, c| c.topic != *topic);
                 own.forget(topic);
             }
             Ok((
@@ -639,7 +729,13 @@ async fn handle(
                 if topic.starts_with("chat:") {
                     match chat_channel(app, &topic, user).await.map_err(retry)? {
                         Some(channel) => {
-                            chats.insert(channel, topic.clone());
+                            let now = Some(std::time::Instant::now());
+                            let shared = shared_chat(app, &channel, user, now).await;
+                            let chat = Chat {
+                                topic: topic.clone(),
+                                shared,
+                            };
+                            chats.insert(channel, chat);
                             added.push(topic);
                         }
                         None => refused.push(topic),

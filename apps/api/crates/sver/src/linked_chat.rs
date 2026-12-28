@@ -239,7 +239,7 @@ pub async fn receive(
     }
     // In a merged co-stream the line shows in the shared chat too, where every member's rules
     // apply, as they do to S.V.E.R lines and the bot's.
-    if let Some(squad) = app.chat.merged(app, &channel).await? {
+    if let Some(squad) = app.chat.merged(app, &channel, None).await? {
         let members = app.chat.squad(app, &squad).await?.unwrap_or_default();
         let rules: Vec<(Vec<String>, bool)> = sqlx::query_as(
             "SELECT banned_words,block_links FROM chat_settings WHERE channel_id=ANY($1)",

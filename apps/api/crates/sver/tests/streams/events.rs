@@ -151,6 +151,29 @@ pub async fn exercise(e: &Env) {
         ),
         (Some("chat:streamer"), Some("Hello from an app"))
     );
+    // Each author has a permanent ID for this app: the one `/api/v1/me` gives them, the same live
+    // and in history, another in another app, and never the internal one.
+    let author = heard["data"]["message"]["author"]["id"].clone();
+    assert_eq!(
+        author,
+        sver::devapps::person_id(&e.app, &client, "stream-owner")
+    );
+    assert_ne!(
+        author,
+        sver::devapps::person_id(&e.app, "sv_other", "stream-owner")
+    );
+    assert!(!heard.to_string().contains("stream-owner"));
+    let me: Value = reqwest::Client::new()
+        .get(format!("http://{address}/api/v1/me"))
+        .bearer_auth("ev-owner-token")
+        .header("sver-client-id", &client)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me["id"], author);
     late.send(say(7, json!({}))).await.unwrap();
     assert_eq!(
         next_json(&mut late).await["error"],
@@ -162,14 +185,108 @@ pub async fn exercise(e: &Env) {
     .await
     .unwrap();
     let history = next_json(&mut late).await;
+    let last = history["result"]["messages"].as_array().unwrap().last();
+    assert_eq!(last.unwrap()["body"], "Hello from an app");
+    assert_eq!(last.unwrap()["author"]["id"], author);
+
+    // A merged co-stream moves the channel's chat into a shared room: the topic follows it there
+    // for reading, history, sending and deletes, and comes back when it ends.
+    let partner = person(e, "ev-partner", "EvPartner", true).await;
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('ev-sq-host','ev-partner','ev-sq-host',1,'LIVE','s','v','ev-c',now(),now(),now()),('ev-sq-guest','stream-owner','ev-sq-guest',1,'LIVE','s','v','ev-c2',now(),now(),now())").await;
+    e.sql("INSERT INTO squads(id,host_id,mode) VALUES('ev-sq','ev-partner','MERGED')")
+        .await;
+    e.sql("INSERT INTO squad_members(squad_id,user_id,broadcast_id) VALUES('ev-sq','ev-partner','ev-sq-host'),('ev-sq','stream-owner','ev-sq-guest')").await;
+    let mut db = e.app.db.acquire().await.unwrap();
+    let roster = json!({"members":["EvPartner","Streamer"]});
+    sver::events::emit(&mut db, "stream-owner", "costream", roster)
+        .await
+        .unwrap();
+    sver::events::drain(&e.app).await.unwrap();
+    // A ping's answer means the socket has handled the event before it.
+    let settle = json!({"type":"method","id":"s","method":"ping"});
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    late.send(send(settle.clone())).await.unwrap();
+    assert_eq!(next_json(&mut late).await["result"], "pong");
+    let line = uuid::Uuid::new_v4().to_string();
+    let (status, body) = call(
+        e,
+        "POST",
+        "/api/squads/ev-sq/chat",
+        Some(&partner),
+        json!({"id":line,"body":"!play"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let heard = next_json(&mut late).await;
     assert_eq!(
-        history["result"]["messages"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()["body"],
-        "Hello from an app"
+        (heard["topic"].as_str(), &heard["data"]["message"]["body"]),
+        (Some("chat:streamer"), &json!("!play"))
     );
+    assert_eq!(
+        heard["data"]["message"]["author"]["id"],
+        sver::devapps::person_id(&e.app, &client, "ev-partner")
+    );
+    owner
+        .send(say(11, json!({"body":"The race is on"})))
+        .await
+        .unwrap();
+    let sent = next_json(&mut owner).await;
+    assert_eq!(
+        sent["result"]["message"]["author"]["id"], author,
+        "an app can post in the shared chat: {sent}"
+    );
+    assert_eq!(
+        next_json(&mut late).await["data"]["message"]["body"],
+        "The race is on"
+    );
+    let past =
+        json!({"type":"method","id":12,"method":"history","params":{"topic":"chat:streamer"}});
+    late.send(send(past)).await.unwrap();
+    let history = next_json(&mut late).await;
+    let bodies: Vec<&str> = history["result"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["body"].as_str())
+        .collect();
+    assert_eq!(bodies, ["!play", "The race is on"]);
+    let (status, _) = call(
+        e,
+        "DELETE",
+        &format!("/api/squads/ev-sq/chat/messages/{line}"),
+        Some(&partner),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next_json(&mut late).await["data"],
+        json!({"type":"delete","id":line})
+    );
+    // Someone banned in a member's channel can't read the shared chat, through an app either.
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('ev-partner','stream-owner')")
+        .await;
+    owner.send(say(13, json!({}))).await.unwrap();
+    assert!(next_json(&mut owner).await["error"].is_string());
+    e.sql("DELETE FROM user_blocks WHERE blocker_id='ev-partner'")
+        .await;
+    for statement in [
+        "DELETE FROM squad_members WHERE squad_id='ev-sq'",
+        "DELETE FROM chat_messages WHERE squad_id='ev-sq'",
+        "DELETE FROM squads WHERE id='ev-sq'",
+        "DELETE FROM channel_moderation_log WHERE actor_id='ev-partner'",
+        "DELETE FROM broadcasts WHERE id IN ('ev-sq-host','ev-sq-guest')",
+    ] {
+        e.sql(statement).await;
+    }
+    sver::events::emit(&mut db, "stream-owner", "costream", json!({"members":[]}))
+        .await
+        .unwrap();
+    drop(db);
+    sver::events::drain(&e.app).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    late.send(send(settle)).await.unwrap();
+    assert_eq!(next_json(&mut late).await["result"], "pong");
     // Linked chat reaches the topic live too, marked with its platform.
     sver::linked_chat::post_system(
         &e.app,
