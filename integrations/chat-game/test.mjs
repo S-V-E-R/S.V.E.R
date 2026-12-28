@@ -17,10 +17,12 @@ race.chat({ author: { username: null }, body: "!play" });
 race.chat(line("d", "Di", "!playing"));
 assert.deepEqual([...race.players], [["a", "AnnRenamed"], ["b", "Bo"]], "one entry a person, S.V.E.R accounts only");
 assert.equal(race.chat(line("b", "Bo", "!start")), null, "only the streamer starts");
-assert.equal(race.chat(line("host", "Streamer", "!start")), "AnnRenamed wins against 1 other! Wins so far: 1.");
+assert.equal(race.chat(line("host", "Streamer", "!start")), "Winner: AnnRenamed, against 1 other! Wins so far: 1.");
 assert.equal(race.players.size, 0);
 race.chat(line("a", "Ann3", "!play"));
-assert.equal(race.chat(line("host", "Streamer", "!start")), "Ann3 wins against 0 others! Wins so far: 2.", "wins follow a rename");
+assert.equal(race.chat(line("host", "Streamer", "!start")), "Winner: Ann3, against 0 others! Wins so far: 2.", "wins follow a rename");
+race.chat(line("e", "!giveaway end", "!play"));
+assert.ok(!race.chat(line("host", "Streamer", "!start")).startsWith("!"), "a name can't run a command as the streamer");
 
 // End to end: subscribes, takes joins, posts the winner, and subscribes again after a drop.
 const calls = [];
@@ -47,7 +49,7 @@ try {
   await until(() => calls.length === 2);
   assert.equal(calls[1].method, "send");
   assert.equal(calls[1].params.channel, "Streamer");
-  assert.equal(calls[1].params.body, "Ann wins against 0 others! Wins so far: 1.");
+  assert.equal(calls[1].params.body, "Winner: Ann, against 0 others! Wins so far: 1.");
   socket.close();
   await until(() => calls.length === 3);
   assert.equal(calls[2].method, "subscribe");

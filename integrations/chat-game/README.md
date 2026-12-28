@@ -10,4 +10,6 @@ The sign-in stays in `chat-game.tokens.json`, in the folder you run it from. Del
 
 Players are kept by their permanent ID (`author.id`), so a rename doesn't lose their wins or hand them to someone else. Lines from linked chats on other platforms are skipped, because no S.V.E.R account is behind them. Wins last until the game stops; a real game would save them.
 
+The game posts as the streamer, and chat commands work from the first word. So start every line with your own text, never with a player's name: someone could be called `!giveaway end`.
+
 `node chat-game/test.mjs` (from `integrations/`) tests it against a fake S.V.E.R. It has not run in a live channel yet.

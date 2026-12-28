@@ -37,7 +37,9 @@ export class Race {
     const raced = this.players.size;
     this.players.clear();
     this.wins.set(id, (this.wins.get(id) ?? 0) + 1);
-    return `${name} wins against ${raced - 1} other${raced === 2 ? "" : "s"}! Wins so far: ${this.wins.get(id)}.`;
+    // Never start a line with a player's name: it is posted as the streamer, and a player named
+    // "!giveaway end" would run that command.
+    return `Winner: ${name}, against ${raced - 1} other${raced === 2 ? "" : "s"}! Wins so far: ${this.wins.get(id)}.`;
   }
 }
 
