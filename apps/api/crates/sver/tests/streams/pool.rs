@@ -85,18 +85,35 @@ pub async fn exercise(e: &Env) {
         }
     }
     let message = json!({"id": id(), "body": "!marker hello"});
+    e.sql("INSERT INTO video_objects(key,video_id,content_type,ready) SELECT 'pool/'||n,'pool-HIGHLIGHT','video/mp2t',true FROM generate_series(0,7) n").await;
+    e.sql("INSERT INTO video_segments(id,video_id,object_key,source_identity,start_ms,duration_ms,wall_start) SELECT 'pool-'||n,'pool-HIGHLIGHT','pool/'||n,'pool-'||n,n*1000,1000,now() FROM generate_series(0,7) n").await;
+    let cut = json!({"kind": "CLIP", "title": "A moment", "start_ms": 0, "end_ms": 6000, "request_id": uuid::Uuid::new_v4().to_string()});
+    let report =
+        |kind: &str, id: &str| json!({"target_type": kind, "target_id": id, "reason": "spam"});
     for (method, path, token, body) in [
         ("POST", "/api/channels/streamer/chat", &e.cookie, message),
         ("PUT", "/api/follows/streamer", &viewer, Value::Null),
         ("DELETE", "/api/follows/streamer", &viewer, Value::Null),
         ("PUT", "/api/blocks/streamer", &viewer, Value::Null),
         ("DELETE", "/api/blocks/streamer", &viewer, Value::Null),
+        ("POST", "/api/videos/pool-HIGHLIGHT/cuts", &viewer, cut),
+        (
+            "POST",
+            "/api/reports",
+            &viewer,
+            report("highlight", "pool-HIGHLIGHT"),
+        ),
+        (
+            "POST",
+            "/api/reports",
+            &viewer,
+            report("beacon", "00000000-0000-4000-8000-000000000001"),
+        ),
     ] {
         let (status, answer) = call(&one, method, path, Some(token), body).await;
-        assert!(
-            status.is_success(),
-            "{method} {path} stalled: {status} {answer}"
-        );
+        if !status.is_success() {
+            stalled.push(format!("{method} {path}: {status} {answer}"));
+        }
     }
     assert!(stalled.is_empty(), "{}", stalled.join("\n"));
     returning_member(e, &viewer).await;

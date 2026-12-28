@@ -102,8 +102,8 @@ async fn create(
             "Recording and clipping are restricted on this channel.",
         ));
     }
-    profiles::rate(
-        &app,
+    profiles::rate_in(
+        &mut tx,
         format!("video-upload:{}", user.id),
         app.config.videos.tuning.clips_per_viewer_hour,
         3600,
