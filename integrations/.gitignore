@@ -3,3 +3,4 @@ bridge/bridge.json
 # The automation bridge's filled-in config and its sign-in tokens.
 automation/automation.json
 automation/*.tokens.json
+chat-game/*.tokens.json

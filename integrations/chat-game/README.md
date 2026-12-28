@@ -1,0 +1,13 @@
+# Chat game example
+
+Viewers type `!play` in chat to join, the streamer types `!start`, and the game posts the winner. It shows the parts any chat game needs: sign-in, the chat socket, telling players apart and posting back. The guide is at [sver.tv/developers](https://sver.tv/developers#chat-games).
+
+1. Register an app in Settings → Developer on sver.tv and copy its client ID.
+2. With Node 22 or newer: `node chat-game.mjs YOUR_CLIENT_ID`
+3. Open the link it prints, signed in as the streamer, and approve the code.
+
+The sign-in stays in `chat-game.tokens.json`, in the folder you run it from. Delete it, or remove the app under Settings → Connected apps, to sign out.
+
+Players are kept by their permanent ID (`author.id`), so a rename doesn't lose their wins or hand them to someone else. Lines from linked chats on other platforms are skipped, because no S.V.E.R account is behind them. Wins last until the game stops; a real game would save them.
+
+`node chat-game/test.mjs` (from `integrations/`) tests it against a fake S.V.E.R. It has not run in a live channel yet.

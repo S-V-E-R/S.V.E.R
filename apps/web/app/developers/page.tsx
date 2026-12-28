@@ -42,7 +42,7 @@ const privateTopics = [
 ] as const;
 
 const calls = [
-  ["GET /api/v1/me", "The signed-in person: username, display name and faction (user:read)"],
+  ["GET /api/v1/me", "The signed-in person: their permanent ID for your app, username, display name and faction (user:read)"],
   ["GET /api/v1/channels/{name}", "A channel: live, title, category, faction and followers (client ID only)"],
   ["PATCH /api/me/stream", "Change the title, category, language, tags and labels (channel:edit)"],
   ["POST /api/me/raids", "Start a raid (channel:run)"],
@@ -55,7 +55,7 @@ const calls = [
 
 const sections = [
   ["start", "Get started"], ["sign-in", "Sign-in"], ["scopes", "Scopes"], ["api", "API"],
-  ["events", "Live events"], ["webhooks", "Webhooks"], ["catalog", "CrowdSync catalog"], ["rules", "Rules"],
+  ["events", "Live events"], ["chat-games", "Chat games"], ["webhooks", "Webhooks"], ["catalog", "CrowdSync catalog"], ["rules", "Rules"],
 ] as const;
 
 function Table({ head, rows }: { head: [string, string]; rows: readonly (readonly [string, string])[] }) {
@@ -137,6 +137,29 @@ export default function DevelopersPage() {
           <p>With a person&apos;s own token, you can also subscribe to <code>{"user:{name}:notifications"}</code> (<code>user:read</code>) and <code>{"user:{name}:whispers"}</code> (<code>whispers:read</code>).</p>
         </section>
 
+        <section id="chat-games">
+          <h2>Chat games</h2>
+          <p>For a game people join by typing in chat, such as <code>!play</code>:</p>
+          <ol>
+            <li>Sign the streamer in with device sign-in and the scopes <code>user:read chat:write</code>. <code>GET /api/v1/me</code> gives you their username.</li>
+            <li>Subscribe to <code>{"chat:{name}"}</code> on the live events socket. Each message looks like this, with more fields for badges and replies:</li>
+          </ol>
+          <pre><code>{`{"type":"event","topic":"chat:joe","data":{"type":"message","message":{
+  "id":"…","body":"!play","created_at":"…",
+  "author":{"id":"PERMANENT_ID","username":"ann","display_name":"Ann",…},
+  "role":null,"moderator":false,"vip":false,"sub":{"tier":1,"months":3},…}}}`}</code></pre>
+          <ul>
+            <li><strong>Who typed it:</strong> S.V.E.R signs people in before they can chat, and only accounts with a verified email can. You don&apos;t need to check the player again.</li>
+            <li><strong>Save progress by <code>author.id</code>, not by name.</strong> It stays the same when someone changes their username, and an old username can go to someone else. The ID belongs to your app: the same person has a different one in every other app. If a player signs in to your game or site, <code>GET /api/v1/me</code> returns the same <code>id</code>.</li>
+            <li><strong>Skip lines with <code>outside</code>.</strong> They come from a linked Twitch, YouTube or Kick chat or the channel&apos;s bot, so there is no S.V.E.R account behind them.</li>
+            <li><strong>Subscribers, moderators and VIPs:</strong> <code>sub</code> is null without an active subscription, and <code>moderator</code> and <code>vip</code> are true or false. The streamer is the author whose <code>id</code> matches their own <code>GET /api/v1/me</code>.</li>
+            <li><strong>Co-streams:</strong> when streamers merge their chats, the topic delivers the shared chat, and <code>send</code> posts there. If you follow several of them, the same message arrives on each topic with the same <code>id</code>.</li>
+            <li><strong>Posting:</strong> <code>send</code> posts as the streamer, under the chat&apos;s limits of 2 messages a second and 20 in 10 seconds. Announce results together, not one line per player.</li>
+            <li><strong>Slow mode, followers-only and subscribers-only chat</strong> also apply to <code>!play</code>.</li>
+          </ul>
+          <p>A complete example is on <a href="https://github.com/S-V-E-R/S.V.E.R/tree/main/integrations/chat-game">GitHub</a>. For buttons beside the stream instead of chat commands, use a <a href="#crowdsync-games">CrowdSync board</a>.</p>
+        </section>
+
         <section id="webhooks">
           <h2>Webhooks</h2>
           <p>Get the same events posted to your server. <code>POST /api/hooks</code> with <code>{`{"topics":[…],"url":"https://…"}`}</code> returns a signing secret once. <code>GET /api/hooks</code> lists your hooks and <code>{"DELETE /api/hooks/{id}"}</code> removes one. You can also manage them in Settings → Developer. Each hook takes up to 50 topics, and each person can have 20 hooks. Apps register hooks with the person&apos;s bearer token.</p>
@@ -162,7 +185,7 @@ export default function DevelopersPage() {
           <h2>Rules</h2>
           <ul>
             <li>Third-party apps can never move money: no Valor spending, tributes, Skills, payouts or purchases. The one exception: a game with &ldquo;Game confirms&rdquo; on decides whether a viewer&apos;s board press is charged or refunded. S.V.E.R Desktop, our own app, can press CrowdSync buttons for a viewer, spending their Engagement Valor, but only when that viewer clicks.</li>
-            <li>Events and responses never include email, IP address or internal IDs. Under-18 accounts never appear by name in public events.</li>
+            <li>Events and responses never include email, IP address or internal IDs. The permanent ID your app sees for a person works only in your app. Under-18 accounts never appear by name in public events.</li>
             <li>Follow the <Link href="/terms">Terms</Link> and <Link href="/guidelines">Community Guidelines</Link>. Staff can suspend an app that breaks them.</li>
             <li>SDKs for JavaScript, Unity and Unreal, the OBS bridge and the Stream Deck plugin are open source on <a href="https://github.com/S-V-E-R/S.V.E.R/tree/main/integrations">GitHub</a>. Questions? <Link href="/contact">Get in touch</Link>.</li>
           </ul>

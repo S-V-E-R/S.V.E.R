@@ -13,6 +13,7 @@ Connect your stream's board ([docs/CROWDSYNC.md](../docs/CROWDSYNC.md)) to OBS a
 | [`example-unreal/`](example-unreal) | Crowd Runner for Unreal, on the plugin: an actor for levels and a headless commandlet | `UnrealEditor-Cmd CrowdRunner.uproject -run=CrowdRunner -token=<token> [-gateway=<url>] [-seconds=60]` |
 | [`streamdeck/`](streamdeck) | Stream Deck plugin: title, raid, polls and predictions, highlight markers, board pause | Tested against fakes (`node streamdeck/test.mjs`); not yet run on a real Stream Deck |
 | [`automation/`](automation) | Automation bridge: S.V.E.R events into Streamer.bot (DoAction) and SAMMI (webhook triggers) | Tested against fakes (`node automation/test.mjs`); not yet run against real Streamer.bot or SAMMI |
+| [`chat-game/`](chat-game) | A game chat plays by typing `!play`, on the live events socket | Tested against fakes (`node chat-game/test.mjs`); not yet run in a live channel |
 
 ## Get a token
 
