@@ -469,4 +469,10 @@ pub async fn exercise(e: &Env) {
         waiting, 2,
         "the tampered checkout and the early refund wait for a retry"
     );
+    let bodies: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM stripe_events WHERE payload IS NOT NULL")
+            .fetch_one(&e.app.db)
+            .await
+            .unwrap();
+    assert_eq!(bodies, 0, "Stripe's personal details are never stored");
 }
