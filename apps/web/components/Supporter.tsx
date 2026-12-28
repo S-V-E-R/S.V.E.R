@@ -25,11 +25,12 @@ function months(n?: number) {
   return n && n > 0 ? `, ${n} ${n === 1 ? "month" : "months"}` : "";
 }
 
-/** Chat and user-card badge: the Wolf mark in a square tag. Greycloak's Wolf watches. */
-export function SupporterBadge({ tier, monthsSupported }: { tier: SupporterTier; monthsSupported?: number }) {
-  const label = `${TIER_NAMES[tier]} supporter${months(monthsSupported)}`;
+/** Chat and user-card badge: the Wolf mark in a square tag. Greycloak's Wolf watches. `founder`: in
+ *  chat a Founder's number sits inside this badge instead of a second one. */
+export function SupporterBadge({ tier, monthsSupported, founder }: { tier: SupporterTier; monthsSupported?: number; founder?: number | null }) {
+  const label = `${TIER_NAMES[tier]} supporter${months(monthsSupported)}${founder ? `, Founder #${String(founder).padStart(3, "0")}` : ""}`;
   return <span className="badge supporter-badge" data-tier={tier} title={label}>
-    <WolfMark size={14} watching={tier === "greycloak"} /><span className="sr-only">{label}</span>
+    <WolfMark size={14} watching={tier === "greycloak"} />{founder ? <span className="founder-number" aria-hidden="true">#{String(founder).padStart(3, "0")}</span> : null}<span className="sr-only">{label}</span>
   </span>;
 }
 

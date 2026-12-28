@@ -5,12 +5,13 @@ import { type CSSProperties, type MouseEvent, type ReactNode, useEffect, useRef,
 import { send } from "../lib/client-api";
 import { CREATOR_TIERS, joined, platformNames, subBadge, type Chip, type Sizes } from "../lib/types";
 import { Crest } from "./FactionIdentity";
+import { LoyaltyMark } from "./LoyaltyMark";
 import { Avatar } from "./Avatar";
 import { useDialogFocus } from "../lib/dialog-focus";
 
 type Card = { username: string; display_name: string; avatar: Sizes; bio: string; follower_count: number; joined_at: string; faction?: Chip["faction"]; viewer: { signed_in: boolean; is_self: boolean; following: boolean; blocked: boolean; can_message?: boolean }; live: boolean; level?: number; title?: string; frame?: number; showcase?: { key: string; name: string }[]; also_known_as?: { platform: string; handle: string; url: string | null }[]; supporter?: SupporterMarks; creator_tier?: number | null; staff?: boolean; in_channel?: InChannel | null };
 /** The person's role in the channel whose chat opened the card. Broadcaster is the owner only. */
-type InChannel = { channel: string; role: "owner" | "moderator" | null; editor: boolean; vip?: boolean; sub: { tier: number; months: number } | null };
+type InChannel = { channel: string; role: "owner" | "moderator" | null; editor: boolean; vip?: boolean; loyalty?: number; sub: { tier: number; months: number } | null };
 
 /**
  * A button that opens someone's player card (docs/PROFILES.md, "User card"): used by name chips,
@@ -77,12 +78,13 @@ export function PlayerCardButton({ username, channel, className, title, data, ch
           {card.live && <span className="live badge">Live</span>}
         </span>
         {(card.supporter?.tier || card.supporter?.founder) && <span className="card-supporter">{card.supporter.tier && <SupporterBadge tier={card.supporter.tier} monthsSupported={card.supporter.months ?? undefined} />}{!!card.supporter.founder && <FounderMark number={card.supporter.founder} />}</span>}
-        {card.in_channel && (card.in_channel.role || card.in_channel.editor || card.in_channel.vip || card.in_channel.sub) && <span className="card-supporter card-role">
+        {card.in_channel && (card.in_channel.role || card.in_channel.editor || card.in_channel.vip || card.in_channel.sub || !!card.in_channel.loyalty) && <span className="card-supporter card-role">
           <span className="muted small">In @{card.in_channel.channel}:</span>
           {card.in_channel.role && <span className="badge">{card.in_channel.role === "owner" ? "Broadcaster" : "Moderator"}</span>}
           {card.in_channel.editor && <span className="badge">Editor</span>}
           {card.in_channel.vip && <span className="badge">VIP</span>}
           {card.in_channel.sub && <span className="badge sub-badge">Tier {card.in_channel.sub.tier} sub · {subBadge(card.in_channel.sub.months)}</span>}
+          <LoyaltyMark rank={card.in_channel.loyalty} named />
         </span>}
         {(card.staff || !!card.creator_tier) && <span className="card-supporter">{card.staff && <span className="badge">Staff</span>}{card.creator_tier ? <Link href="/help/creator-tiers" className="badge tier-badge" title={`${CREATOR_TIERS[card.creator_tier]} creator tier: see every tier`}>{CREATOR_TIERS[card.creator_tier]}<span className="sr-only"> creator tier</span></Link> : null}</span>}
         {card.level ? <span className="card-level"><span className="player-level" data-frame={card.frame ?? 0}>Level {card.level}</span>{!card.faction && card.title && ` ${card.title}`}</span> : null}

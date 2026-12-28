@@ -19,7 +19,7 @@ export default function CreatorTiersPage() {
         <li>Average and unique viewers count Trusted viewers only, so viewbots never help anyone climb.</li>
         <li>Your tier never goes down.</li>
         <li>Staff can pause promotion if a review finds fake viewers on your streams. A review that is only open changes nothing.</li>
-        <li>Trailblazer, Pioneer and Pathfinder show as a badge on your channel and beside your name in chat.</li>
+        <li>Trailblazer, Pioneer and Pathfinder show as a badge on your channel and on your player card.</li>
       </ul>
     </section>
     <section>

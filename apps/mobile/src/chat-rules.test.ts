@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mentions, merge, newStream, outsideRole, retryDelay, subBadge } from "./chat-rules.ts";
+import { badges, mentions, merge, newStream, outsideRole, retryDelay, subBadge } from "./chat-rules.ts";
 import type { ChatMessage } from "./types";
 
 const line = (seq: number, over: Partial<ChatMessage> = {}): ChatMessage => ({ id: `m${seq}`, seq, body: "hi", created_at: "2026-11-20T12:00:00Z", author: { username: "a", display_name: "A" }, ...over });
@@ -44,4 +44,14 @@ test("a mention highlights only the viewer, case-insensitively", () => {
   assert.equal(mentions(line(1, { mentions: ["Joe"] }), "joe"), true);
   assert.equal(mentions(line(1, { mentions: ["Joe"] }), "ann"), false);
   assert.equal(mentions(line(1), null), false);
+});
+
+test("a line shows one role, the Founder number inside the supporter badge, and the loyalty rank", () => {
+  const texts = (over: Partial<ChatMessage>, host: string | null = null) => badges(line(1, over), host).map(badge => badge.text);
+  assert.deepEqual(texts({ role: "moderator", editor: true, vip: true, loyalty: 3, sub: { tier: 1, months: 7 }, supporter: { tier: "greycloak", months: 2, founder: 12 } }),
+    ["Moderator", "Sub 6 months", "Greycloak supporter #012", "Veteran"]);
+  assert.deepEqual(texts({ editor: true, vip: true }), ["Editor"]);
+  assert.deepEqual(texts({ vip: true, loyalty: 0 }), ["VIP"], "a Newcomer has no rank badge");
+  assert.deepEqual(texts({ role: "owner", loyalty: 4 }), ["Broadcaster"], "nobody ranks in their own channel");
+  assert.deepEqual(texts({ role: "owner" }, "someone"), ["Co-streamer"]);
 });

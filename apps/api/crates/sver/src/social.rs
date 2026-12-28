@@ -773,7 +773,7 @@ pub async fn also_known_as(db: &mut PgConnection, user_id: &str) -> Res<Vec<Valu
 #[derive(Deserialize)]
 pub struct CardQuery {
     /// The channel whose chat the card was opened from: the card then shows the person's role
-    /// there (Broadcaster, Moderator, Editor, VIP, subscriber).
+    /// there (Broadcaster, Moderator, Editor, VIP, subscriber) and loyalty rank.
     channel: Option<String>,
 }
 /// The person's marks in one channel, the same ones its chat shows beside their name. The
@@ -782,11 +782,12 @@ async fn in_channel(db: &mut PgConnection, channel: &str, user: &str) -> Res<Opt
     let Some(owner) = eligible_by_name(db, channel).await? else {
         return Ok(None);
     };
-    let (moderator, editor, vip, sub): (bool, bool, bool, Option<Value>) = sqlx::query_as(
+    let (moderator, editor, vip, sub, earned): (bool, bool, bool, Option<Value>, i64) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM channel_moderators WHERE channel_id=$1 AND user_id=$2),
             EXISTS(SELECT 1 FROM channel_editors WHERE channel_id=$1 AND user_id=$2),
             EXISTS(SELECT 1 FROM channel_vips WHERE channel_id=$1 AND user_id=$2),
-            (SELECT jsonb_build_object('tier',tier,'months',months) FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND paid_through>now())",
+            (SELECT jsonb_build_object('tier',tier,'months',months) FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND paid_through>now()),
+            coalesce((SELECT earned FROM engagement WHERE channel_id=$1 AND user_id=$2),0)",
     )
     .bind(&owner.id)
     .bind(user)
@@ -800,7 +801,7 @@ async fn in_channel(db: &mut PgConnection, channel: &str, user: &str) -> Res<Opt
         None
     };
     Ok(Some(
-        json!({"channel": owner.username, "role": role, "editor": editor, "vip": vip, "sub": sub}),
+        json!({"channel": owner.username, "role": role, "editor": editor, "vip": vip, "sub": sub, "loyalty": crate::progression::loyalty(earned)}),
     ))
 }
 /// GET /api/users/{username}/card

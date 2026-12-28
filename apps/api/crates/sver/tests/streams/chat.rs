@@ -539,9 +539,16 @@ pub async fn exercise(e: &Env) {
     let editor_card = card("/api/users/ChatMod/card?channel=streamer").await;
     assert_eq!(
         editor_card["in_channel"],
-        json!({"channel": "Streamer", "role": null, "editor": true, "vip": false, "sub": null}),
+        json!({"channel": "Streamer", "role": null, "editor": true, "vip": false, "sub": null, "loyalty": 0}),
         "{editor_card}"
     );
+    // The loyalty rank they earned here shows on the card too.
+    e.sql("INSERT INTO engagement(channel_id,user_id,balance,earned) VALUES('stream-owner','chat-mod',0,1000) ON CONFLICT(channel_id,user_id) DO UPDATE SET earned=1000")
+        .await;
+    let ranked = card("/api/users/ChatMod/card?channel=streamer").await;
+    assert_eq!(ranked["in_channel"]["loyalty"], 2, "{ranked}");
+    e.sql("DELETE FROM engagement WHERE user_id='chat-mod'")
+        .await;
     let owner_card = card("/api/users/streamer/card?channel=streamer").await;
     assert_eq!(owner_card["in_channel"]["role"], "owner", "{owner_card}");
     assert!(card("/api/users/ChatMod/card").await["in_channel"].is_null());
