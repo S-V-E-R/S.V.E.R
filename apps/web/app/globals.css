@@ -550,6 +550,11 @@ a.takedown-link:hover { color: var(--ink); }
 .supporter-badge { padding: 1px 4px; border-color: var(--wolf-mid); }
 .supporter-badge[data-tier="greycloak"] { border: 1px solid var(--wolf); background: var(--wolf-deep); box-shadow: inset 0 0 0 1px var(--bg), inset 0 0 0 2px var(--wolf-mid); padding: 2px 4px; }
 .founder-mark { gap: 4px; border-color: var(--wolf); color: var(--wolf); background: var(--wolf-deep); }
+/* Loyalty rank chevrons: earned, so in the accent, never the supporters' silver. */
+.loyalty-mark { gap: 4px; padding: 1px 4px; border-color: var(--line); color: var(--accent-light); }
+.chat-messages .chat-name ~ .badge, .chat-messages .user-chip ~ .badge { margin-left: 4px; }
+.loyalty-mark svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.supporter-badge:has(.founder-number) { gap: 4px; }
 .founder-number { font-variant-numeric: tabular-nums; color: var(--wolf-light); }
 .supporting-since { display: inline-flex; align-items: center; gap: 8px; color: var(--wolf); font-size: 13px; }
 .card-supporter, .supporter-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 0; }

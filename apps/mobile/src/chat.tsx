@@ -6,7 +6,7 @@ import { BOARD_EVENT, BOARD_TYPES } from "./crowd";
 import { send } from "./api";
 import { useAuth } from "./auth";
 import { factionColor } from "./brand";
-import { CREATOR_TIERS, PLATFORM_NAMES, SUPPORTER_TIERS, mentions, merge, newStream, outsideRole, retryDelay, subBadge } from "./chat-rules";
+import { badges, mentions, merge, newStream, retryDelay } from "./chat-rules";
 import { cookieHeader } from "./cookies";
 import { canDelete, chatRules, lostRole, modRole, type ChatRules, type ModRole } from "./mod-rules";
 import { ChatModes, MessageActions } from "./mod-tools";
@@ -444,38 +444,6 @@ function Composer({ username, path, border, onRoomGone, onSent }: { username: st
 function Name({ message }: { message: ChatMessage }) {
   const outside = message.outside;
   return <Text style={[styles.name, { color: outside ? ink : factionColor(message.author.faction) }]}>{outside ? outside.name : message.author.display_name}</Text>;
-}
-
-type Badge = { text: string; label?: string };
-
-/** The badges before the name, as on the website: platform or guild, role, tiers, sub and MAGNet. */
-function badges(message: ChatMessage, host: string | null): Badge[] {
-  const outside = message.outside;
-  if (outside) {
-    if (outside.platform === "bot") return [{ text: "Bot", label: "This channel's bot" }];
-    const platform = PLATFORM_NAMES[outside.platform] ?? outside.platform;
-    const role = outsideRole(outside);
-    return [
-      { text: `${platform}${outside.channel ? ` · @${outside.channel}` : ""}`, label: `From ${platform}${outside.channel ? ` on @${outside.channel}'s stream` : ""}` },
-      ...(role ? [{ text: role }] : []),
-    ];
-  }
-  // A co-stream's other members are owners of their own channels: "Co-streamer" in the shared chat, as on the website.
-  const role = message.role === "owner" ? (host && message.author.username?.toLowerCase() !== host.toLowerCase() ? "Co-streamer" : "Broadcaster")
-    : message.role === "moderator" ? "Moderator" : message.role === "staff" ? "Staff" : null;
-  const { supporter, sub } = message;
-  const list: (Badge | null)[] = [
-    message.author.guild ? { text: `[${message.author.guild.tag}]`, label: `Guild ${message.author.guild.name}` } : null,
-    role ? { text: role } : null,
-    message.editor ? { text: "Editor" } : null,
-    message.vip ? { text: "VIP", label: "VIP of this channel" } : null,
-    message.creator_tier && CREATOR_TIERS[message.creator_tier] ? { text: CREATOR_TIERS[message.creator_tier] } : null,
-    supporter ? { text: `${SUPPORTER_TIERS[supporter.tier] ?? supporter.tier} supporter` } : null,
-    supporter?.founder ? { text: `Founder #${String(supporter.founder).padStart(3, "0")}` } : null,
-    sub ? { text: `Sub ${subBadge(sub.months)}`, label: `Tier ${sub.tier} subscriber${sub.channel ? ` to ${sub.channel}` : ""}, ${subBadge(sub.months)}` } : null,
-    message.origin ? { text: "MAGNet" } : null,
-  ];
-  return list.filter((badge): badge is Badge => badge !== null);
 }
 
 /** What reporting a line targets; the channel's bot isn't reportable (linked_chat.rs report_target), other platforms' lines are. */
