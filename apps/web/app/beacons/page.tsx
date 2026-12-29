@@ -6,7 +6,7 @@ import { apiGet } from "../../lib/server-api";
 import { currentAccount } from "../session";
 
 import { publicMeta } from "../../lib/seo";
-export const metadata = publicMeta("Beacons | S.V.E.R", "Short videos from S.V.E.R creators that lead to their live streams.", "/beacons");
+export const metadata = publicMeta("Beacons: short videos from live streamers | S.V.E.R", "Short videos from S.V.E.R creators that lead to their live streams.", "/beacons");
 
 /** The Beacons feed (docs/BEACONS.md "The feed"). */
 export default async function Beacons({ searchParams }: { searchParams: Promise<{ faction?: string }> }) {

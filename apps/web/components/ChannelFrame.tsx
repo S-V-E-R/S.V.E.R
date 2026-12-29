@@ -36,7 +36,7 @@ const day = (iso: string | null) => iso ? new Date(iso).toLocaleDateString("en-U
 export async function ChannelFrame({ data, path, children }: { data: Channel; path: string; children: React.ReactNode }) {
   const account = await currentAccount();
   const c = data.channel;
-  const description = c.bio?.trim() ? c.bio.slice(0, 200) : "Channel on S.V.E.R";
+  const description = c.bio?.trim() ? c.bio.slice(0, 200) : `${c.display_name}'s channel on S.V.E.R, a live streaming platform.`;
   const banner = c.banner ? Object.entries(c.banner) : [];
   const faction = factionOf(c.faction);
   // People who have never streamed show no "Next stream" line (docs/PROFILES.md "Persona pass").
