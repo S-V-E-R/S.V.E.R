@@ -352,6 +352,8 @@ pub async fn exercise(e: &Env, g: Shared) {
     // The person taking the access back does.
     g.lock().unwrap().refuse = Some((400, "invalid_grant"));
     e.sql(age).await;
+    e.sql("UPDATE linked_chat_accounts SET expires_at=now()")
+        .await;
     pass(e).await;
     assert_eq!(account(e).await.0, "revoked");
     g.lock().unwrap().refuse = None;
