@@ -69,6 +69,16 @@ pub async fn exercise(e: &Env) {
     assert!(!recent.contains(&"DvVeteran"), "only the last 14 days");
 
     live(e, "dv-b-art", "dv-art", "art", 50).await;
+    // The sitemap lists categories people stream, and leaves out the ones nobody has.
+    let (_, map) = get(e, "/api/discovery/sitemap", None).await;
+    let listed = map["categories"].as_array().unwrap();
+    assert!(listed.iter().any(|c| c["id"] == "art"));
+    e.sql("INSERT INTO stream_categories(id,name,genre) SELECT 'dv-empty','Dv empty',genre FROM stream_categories WHERE id='art'").await;
+    let (_, map) = get(e, "/api/discovery/sitemap", None).await;
+    let listed = map["categories"].as_array().unwrap();
+    assert!(listed.iter().all(|c| c["id"] != "dv-empty"));
+    e.sql("DELETE FROM stream_categories WHERE id='dv-empty'")
+        .await;
     live(e, "dv-b-fps", "dv-fps", "valorant", 40).await;
     live(e, "dv-b-old", "dv-old", "minecraft", 20).await;
     live(e, "dv-b-new", "dv-new", "art", 10).await;

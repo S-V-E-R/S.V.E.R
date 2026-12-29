@@ -11,7 +11,7 @@ pub(crate) use create::auto_from_clip;
 mod delivery;
 pub mod export;
 mod feed;
-pub use feed::search;
+pub use feed::{listed, search};
 pub mod review;
 pub use comments::target as comment_target;
 pub mod watermark;

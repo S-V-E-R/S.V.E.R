@@ -6,7 +6,8 @@ Taglines and descriptions carried over from the legacy site on October 3, 2026, 
 
 | Where | Copy |
 | --- | --- |
-| Home page title | S.V.E.R — Find Your People. Forge Your Legacy. |
+| Home page title | S.V.E.R (SVER) Live Streaming — Find Your People. Forge Your Legacy. |
+| Home page, one plain line above the banner for guests | S.V.E.R (SVER) is live streaming for people who play, build and make. |
 | Site description | A live streaming platform built on community. Choose your faction, grow with your people, and get discovered: every live stream gets a fair turn. |
 | Footer tagline | Your people are here. Your destiny is yours to forge. Choose your faction. |
 | App manifest | S.V.E.R - Streaming Vigorously Ensures Revenue · "Join the warfront. Choose your faction. Stream with purpose." |
@@ -16,6 +17,15 @@ Taglines and descriptions carried over from the legacy site on October 3, 2026, 
 | Help | Answers that get you unstuck. |
 | Contact | We read everything. |
 | Footer, beside the copyright | Matthew 5:16 (Joe's favorite verse; the reference only, small and dim, like the verse printed on a cup: discreet but easy to find) |
+
+## Search
+
+How S.V.E.R describes itself to search engines (December 29, 2026). The code is `apps/web/lib/seo.ts`.
+
+- **Name:** S.V.E.R, with SVER and sver.tv listed as its other names. People type "sver", so the home page says SVER in plain text too.
+- **Titles say what a page is** ("Browse live streams", "Fortnite live streams"), then the name.
+- **Videos:** live streams, clips, recordings and Beacons carry the details Google needs to list a video. `robots.txt` lets crawlers fetch their stills and share files and keeps the rest of `/api/` closed.
+- **Sitemap:** public pages, channels with something on them, guilds, public clips, recordings and Beacons, and categories streamed in the last 90 days. An empty category page has nothing of its own, so it stays out.
 
 ## Factions (in use)
 
