@@ -26,6 +26,7 @@ export default async function StudioGrowth() {
   const earned = growth.achievements.filter(a => a.earned_at);
   const locked = growth.achievements.filter(a => !a.earned_at);
   return <><h1>Growth</h1>
+    <p className="muted">Compare whole months, or look back on your year, in <Link href="/recap">your recaps</Link>.</p>
     <Section title={`Creator tier · ${tier.name}`} intro={`You keep ${tier.split}% of subscriptions and gift subs. Tiers are checked every Monday against the last 90 days and never go down; viewer numbers count Trusted viewers only.`}>
       {tier.held && <p className="form-message">Staff have paused promotion after reviewing your streams.</p>}
       {next ? <table className="table"><thead><tr><th>Last 90 days</th><th>You</th><th>{next.name} ({next.split}%)</th></tr></thead>

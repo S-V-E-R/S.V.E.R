@@ -90,6 +90,10 @@ pub async fn tick(app: &App) -> Result<()> {
     if crate::analytics::rollup::tick(app).await.is_err() {
         eprintln!("analytics_event=rollup outcome=retry");
     }
+    // After the rollup: a month's last day is read from its daily totals.
+    if crate::recaps::tick(app).await.is_err() {
+        eprintln!("recaps_event=close outcome=retry");
+    }
     if crate::commands::tick(app).await.is_err() {
         eprintln!("commands_event=timers outcome=retry");
     }

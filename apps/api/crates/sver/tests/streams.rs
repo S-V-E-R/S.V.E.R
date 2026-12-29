@@ -116,6 +116,8 @@ mod raids;
 mod ravens_eye;
 #[path = "streams/real_media.rs"]
 mod real_media;
+#[path = "streams/recaps.rs"]
+mod recaps;
 #[path = "streams/renewal_stops.rs"]
 mod renewal_stops;
 #[path = "streams/reports.rs"]
@@ -1361,6 +1363,7 @@ async fn exercise(e: &Env) {
     plays::exercise(e).await;
     magnet::exercise(e).await;
     analytics::exercise(e).await;
+    recaps::exercise(e).await;
     ravens_eye::exercise(e).await;
     achievements::exercise(e).await;
     lights::exercise(e).await;
