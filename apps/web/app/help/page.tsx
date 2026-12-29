@@ -1,13 +1,13 @@
 import Link from "next/link";
 import SitePage from "../../components/SitePage";
-import { publicMeta } from "../../lib/seo";
+import { GUIDES, publicMeta } from "../../lib/seo";
 
 export const metadata = publicMeta("Help & FAQ | S.V.E.R", "Help with S.V.E.R accounts, profiles, watching, streaming setup, safety and support.", "/help");
 
 export default function HelpPage() {
   return <SitePage path="/help" title="Help & FAQ" intro="Answers that get you unstuck: accounts, channels, streaming and support.">
     <nav className="site-links" aria-label="Help topics">
-      <a href="#accounts">Accounts</a><a href="#channels">Channels & watching</a><a href="#start-streaming">Start streaming</a><a href="#streaming">Streaming</a><a href="#safety">Safety & support</a>
+      <a href="#accounts">Accounts</a><a href="#channels">Channels & watching</a><a href="#start-streaming">Start streaming</a><a href="#guides">Guides</a><a href="#streaming">Streaming</a><a href="#safety">Safety & support</a>
     </nav>
     <section id="accounts">
       <h2>Accounts</h2>
@@ -33,33 +33,19 @@ export default function HelpPage() {
         <li>Add alerts from <Link href="/studio/overlays">Creator Studio → Alerts &amp; overlays</Link>. Add the link to OBS as a Browser source, or download the OBS scene collection and import it. If you use StreamElements or Streamlabs, add a Custom widget there and paste the iframe snippet Studio shows as its HTML.</li>
       </ol>
     </section>
+    <section id="guides">
+      <h2>Streaming guides</h2>
+      <ul>{GUIDES.map(g => <li key={g.path}><Link href={g.path}>{g.title}</Link></li>)}</ul>
+    </section>
     <section id="streaming">
       <h2>Streaming</h2>
       <details><summary>Who can stream, and do I need a special app?</summary><p>Streaming requires a verified email and two-factor authentication. No application or follower threshold is required. Use OBS or other software that supports RTMP, WHIP or SRT. The S.V.E.R desktop app is optional, and multistreaming is welcome.</p></details>
       <details><summary>Where do I get my server address and stream key?</summary><p>Open <Link href="/studio/stream">Creator Studio → Live stream</Link>, set a title and category, and complete the security check to create or reveal a key. Copy the Server and Stream key fields into your broadcasting software. Always use those fields; do not reuse a server address or key from the old site.</p><p>If Studio says streaming is not configured, keys are unavailable until setup is finished. A key is private: replacing it disconnects the current publisher, and you must update OBS before reconnecting.</p></details>
-      <details id="obs-setup"><summary>How do I set up OBS?</summary>
-        <ol>
-          <li>In <Link href="/studio/stream">Creator Studio → Live stream</Link>, save a title and category. S.V.E.R refuses the connection until both are saved.</li>
-          <li>Create or show your stream key, then copy the Server and Stream key fields.</li>
-          <li>In OBS, open Settings → Stream, choose Service: Custom, and paste the Server. Paste the whole Stream key, including the part after <code>?key=</code>.</li>
-          <li>Open Settings → Output and set Output Mode to Advanced. On the Streaming tab, choose Rate Control CBR, a bitrate of 6000 Kbps and a Keyframe Interval of 1 s (not 0, which means automatic).</li>
-          <li>Turn B-frames off. With the x264 encoder, set Tune to zerolatency. With a hardware encoder (AMD, NVIDIA or Intel), set B-frames to 0.</li>
-          <li>Use AAC audio at 160 Kbps. In Settings → Video, use an output resolution up to 1920×1080 at up to 60 frames per second.</li>
-          <li>Click Start Streaming. Studio shows you live within a few seconds, with input health readings for codec, resolution, bitrate, keyframe interval and B-frames.</li>
-          <li>Optional: keep Studio inside OBS. Choose View → Docks → Custom Browser Docks, name it S.V.E.R and paste <code>https://sver.tv/dock</code>; add another named Chat with <code>https://sver.tv/your-name/chat?dock=1</code>. Sign in with email inside the dock.</li>
-        </ol>
-        <p>You don&apos;t need OBS&apos;s Auto-Configuration Wizard; its bandwidth test can fail even when streaming works. If your upload speed is under about 10 Mbps, lower the bitrate or resolution.</p>
-      </details>
+      <details id="obs-setup"><summary>How do I set up OBS?</summary><p>Save a title and category in <Link href="/studio/stream">Creator Studio → Live stream</Link>, copy the Server and Stream key into OBS under Settings → Stream → Custom, then use CBR at 6000 Kbps, a 1-second keyframe interval and no B-frames. <Link href="/help/obs-setup">How to set up OBS to stream</Link> has every step.</p></details>
       <details id="two-cameras"><summary>Can I use two cameras?</summary><p>Yes. In OBS, add a second Video Capture Device source, choose the other camera, and place it in your scene.</p></details>
       <details id="phone"><summary>Can I stream from my phone?</summary><p>Yes, with a phone app that streams to a custom RTMP or SRT server. Copy the Server and Stream key (RTMP) or the SRT server from <Link href="/studio/stream">Creator Studio → Live stream</Link>. The app must send H.264 video and AAC audio. SRT copes better with mobile connections that drop packets.</p></details>
       <details><summary>What happens if OBS disconnects?</summary><p>A broadcast has a 60-second reconnect window so a brief drop can continue the same session. Check your connection and the status in Studio. Replacing or revoking the key requires a new key in OBS; simply reconnecting with the old one will not work.</p></details>
-      <details id="obs-troubleshooting"><summary>OBS says “Failed to connect to server”</summary><p>OBS can&apos;t show the reason, so check these in order:</p><ul>
-        <li>Your title and category are saved in <Link href="/studio/stream">Creator Studio</Link>. Studio warns you when they aren&apos;t.</li>
-        <li>The Server and the whole Stream key are copied from Studio, not from the old site. If you replaced the key, paste the new one.</li>
-        <li>Your account can still stream: email verified, two-factor authentication on, channel in good standing. Turning two-factor authentication off or resetting your password cancels the key.</li>
-        <li>Your channel isn&apos;t already live from another copy of OBS or another computer.</li>
-        <li>Your network or firewall allows outgoing connections to the server&apos;s port (the number after the colon in the Server address).</li>
-      </ul></details>
+      <details id="obs-troubleshooting"><summary>OBS says “Failed to connect to server”</summary><p>First check that your title and category are saved in <Link href="/studio/stream">Creator Studio</Link> and that you pasted the whole Stream key. Then work through <Link href="/help/obs-failed-to-connect">the full checklist</Link>.</p></details>
       <details><summary>OBS won&apos;t let me change output settings</summary><p>OBS locks output settings while any output is running: streaming, recording, Virtual Camera, Replay Buffer, or plugins that start their own output, such as an RTSP server. Stop them all, change the settings, then start streaming again.</p></details>
       <details><summary>My stream is seconds behind, arrives in chunks or skips ahead</summary><p>Check the input health readings in <Link href="/studio/stream">Creator Studio</Link>. Playback is smooth and about one second behind only when the keyframe interval reads “1 second or less” and B-frames read “Off”. If either is wrong, fix it in OBS (see How do I set up OBS?) and restart the stream. With x264, use Tune: zerolatency; options typed into the x264 Options box can be rejected silently. If the readings are right and it still stutters, lower the bitrate. A viewer whose network blocks low-latency playback falls back to a few seconds of delay.</p></details>
       <details><summary>My audio is late or out of sync</summary><p>If an audio device stalls, OBS adds up to a second of audio buffering and keeps it until restarted. OBS&apos;s log shows “Max audio buffering reached”. Restart OBS before going live, and check that the device isn&apos;t dropping out.</p></details>
