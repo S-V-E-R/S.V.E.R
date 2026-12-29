@@ -17,6 +17,8 @@ pub struct Google {
     quota: bool,
     /// The streamer took S.V.E.R's access back in their Google Account.
     removed: bool,
+    /// How Google refuses to renew access: its status and error, or nothing when it doesn't.
+    refuse: Option<(u16, &'static str)>,
     posted: Vec<Value>,
     revoked: Vec<String>,
 }
@@ -64,8 +66,11 @@ fn google(g: Shared) -> Router {
     Router::new()
         .route(
             "/token",
-            post(|| async {
-                Json(json!({"access_token":"yt-fresh","token_type":"Bearer","expires_in":3600,"scope":SCOPE}))
+            post(|State(g): State<Shared>| async move {
+                if let Some((status, error)) = g.lock().unwrap().refuse {
+                    return (StatusCode::from_u16(status).unwrap(), Json(json!({"error":error}))).into_response();
+                }
+                Json(json!({"access_token":"yt-fresh","token_type":"Bearer","expires_in":3600,"scope":SCOPE})).into_response()
             }),
         )
         .route(
@@ -317,6 +322,23 @@ pub async fn exercise(e: &Env, g: Shared) {
     e.sql(age).await;
     pass(e).await;
     assert_eq!(handle().await.as_deref(), Some("@renamed"));
+    // Google being busy, or refusing S.V.E.R's own keys, doesn't end a working link.
+    for refusal in [(429, "rate_limit_exceeded"), (401, "invalid_client")] {
+        g.lock().unwrap().refuse = Some(refusal);
+        e.sql(age).await;
+        e.sql("UPDATE linked_chat_accounts SET expires_at=now()")
+            .await;
+        pass(e).await;
+        assert_eq!(account(e).await.0, "idle", "{refusal:?}");
+    }
+    // The person taking the access back does.
+    g.lock().unwrap().refuse = Some((400, "invalid_grant"));
+    e.sql(age).await;
+    pass(e).await;
+    assert_eq!(account(e).await.0, "revoked");
+    g.lock().unwrap().refuse = None;
+    save(SCOPE).await.unwrap();
+    assert_eq!(account(e).await.0, "idle");
     // Access taken back at Google is noticed by that check, and the link is deleted a week later.
     g.lock().unwrap().removed = true;
     e.sql(age).await;
