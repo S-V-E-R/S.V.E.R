@@ -125,7 +125,7 @@ async function render(route, signedIn = false) {
     assert.deepEqual(navLabels, ['Home', 'Browse', 'MAGNet', 'Beacons', 'War map', 'Factions']);
     assert.equal(document.querySelectorAll('aside [aria-disabled="true"]').length, 0);
     const menuLinks = [...document.querySelectorAll('details.player-menu nav a')].map(a => a.textContent);
-    assert.deepEqual(menuLinks, ['My channel', 'Following', 'Creator Studio', 'Valor', 'Settings', 'Account security']);
+    assert.deepEqual(menuLinks, ['My channel', 'Following', 'Creator Studio', 'Recaps', 'Valor', 'Settings', 'Account security']);
     assert.ok(document.querySelector('details.player-menu a[href="/settings/profile"][aria-current="page"]'));
     await render('/studio/channel', true);
     assert.ok(document.querySelector('details.player-menu a[href="/studio/channel"][aria-current="page"]'));
