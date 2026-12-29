@@ -226,25 +226,19 @@ async fn deliver_bulk(app: &App) -> Result<()> {
         return Ok(());
     }
     for _ in 0..10 {
-        let room = match app.config.mail_daily_limit {
-            0 => i64::MAX,
-            limit => {
-                let sent: i64 = sqlx::query_scalar(
-                    "SELECT coalesce((SELECT sent::bigint FROM mail_days WHERE day=current_date),0)",
-                )
-                .fetch_one(&app.db)
-                .await?;
-                limit * BULK_SHARE / 100 - sent
-            }
+        // Emails in a group that is named but not yet sent already have their share of the day.
+        let (sent, waiting): (i64, i64) = sqlx::query_as("SELECT coalesce((SELECT sent::bigint FROM mail_days WHERE day=current_date),0),(SELECT count(*) FROM mail_jobs WHERE bulk AND batch IS NOT NULL AND attempts<10 AND expires_at>now())")
+            .fetch_one(&app.db)
+            .await?;
+        let (left, share) = match app.config.mail_daily_limit {
+            0 => (i64::MAX, 100),
+            limit => (limit - sent, limit * BULK_SHARE / 100 - sent - waiting),
         };
-        if room <= 0 {
-            return Ok(());
-        }
         // Groups are named and saved before anything is sent; see migration 0240. People no push
         // can reach come first, in case the day's emails run out.
         sqlx::query("UPDATE mail_jobs SET batch=$1 WHERE id IN (SELECT id FROM mail_jobs WHERE bulk AND batch IS NULL AND available_at<=now() AND expires_at>now() ORDER BY EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.user_id=mail_jobs.user_id) OR EXISTS(SELECT 1 FROM expo_devices d WHERE d.user_id=mail_jobs.user_id),available_at,id LIMIT $2)")
             .bind(uuid::Uuid::new_v4().to_string())
-            .bind(room.min(100))
+            .bind(share.clamp(0, 100))
             .execute(&app.db)
             .await?;
         let mut tx = app.db.begin().await?;
@@ -254,8 +248,8 @@ async fn deliver_bulk(app: &App) -> Result<()> {
         let Some((_, batch, _, attempts)) = mails.first() else {
             return Ok(());
         };
-        // A group from an earlier pass that no longer fits today waits, whole.
-        if mails.len() as i64 > room {
+        // Account mail sent since the group was named doesn't hold it back, unless the day is full.
+        if mails.len() as i64 > left {
             return Ok(());
         }
         let (batch, attempts) = (batch.clone(), *attempts);

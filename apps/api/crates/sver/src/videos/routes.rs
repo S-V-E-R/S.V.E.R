@@ -279,7 +279,7 @@ async fn cut(
         .execute(&mut *tx)
         .await?;
     let source = load(&mut tx, &id).await?;
-    accessible(&app, &source, Some(&user), input.age_ack).await?;
+    accessible_in(&mut tx, &source, Some(&user), input.age_ack).await?;
     if !matches!(source.status.as_str(), "RECORDING" | "READY")
         || held(&mut tx, &id).await?
         || source.expires_at.is_some_and(|t| t <= Utc::now())
@@ -331,15 +331,15 @@ async fn cut(
                 "Clipping isn't available to you on this channel.",
             ));
         }
-        profiles::rate(
-            &app,
+        profiles::rate_in(
+            &mut tx,
             format!("video-clip-user:{}", user.id),
             app.config.videos.tuning.clips_per_viewer_hour,
             3600,
         )
         .await?;
-        profiles::rate(
-            &app,
+        profiles::rate_in(
+            &mut tx,
             format!("video-clip-channel:{channel}"),
             app.config.videos.tuning.clips_per_channel_hour,
             3600,

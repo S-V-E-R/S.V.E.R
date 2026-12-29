@@ -139,7 +139,7 @@ impl Alert<'_> {
     /// Its name in `alert_sends`, and whether it ignores quiet hours and caps: leadership notices are
     /// required, and a summary has already waited. A direct-message notice that comes back after
     /// being read is a new push, so the name carries its time.
-    async fn event(&self, db: &mut PgConnection) -> Res<(String, bool)> {
+    pub async fn event(&self, db: &mut PgConnection) -> Res<(String, bool)> {
         match (self.notification, self.broadcast) {
             (Some(id), _) => Ok(sqlx::query_as("SELECT id||':'||extract(epoch FROM created_at),kind='summary' OR coalesce(split_part(event_key,':',2)='unmutable',false) FROM notifications WHERE id=$1")
                 .bind(id).fetch_one(db).await?),
@@ -184,13 +184,17 @@ impl Alert<'_> {
     /// Counts it toward the caps, once however many devices it reaches.
     pub async fn sent(&self, db: &mut PgConnection) -> Res<()> {
         let (event, _) = self.event(db).await?;
-        sqlx::query("INSERT INTO alert_sends(user_id,event) VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(self.user)
-            .bind(event)
-            .execute(db)
-            .await?;
-        Ok(())
+        record(db, self.user, &event).await
     }
+}
+/// `Alert::sent` for an alert whose event was read before it went out.
+pub(super) async fn record(db: &mut PgConnection, user: &str, event: &str) -> Res<()> {
+    sqlx::query("INSERT INTO alert_sends(user_id,event) VALUES($1,$2) ON CONFLICT DO NOTHING")
+        .bind(user)
+        .bind(event)
+        .execute(db)
+        .await?;
+    Ok(())
 }
 
 /// Sends what has finished waiting. Runs before the push loops.

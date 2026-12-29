@@ -436,8 +436,10 @@ pub async fn deliver(app: &App) -> Res<()> {
                 .and_then(|s| serde_json::from_str(&s).ok());
             let payload = json!({"id":job,"tag":format!("sver-live-{}",username.to_lowercase()),
                 "title":format!("{display_name} is live"),"body":live_body(guild.as_deref()),"url":format!("/{username}?src=alert")});
-            ready.push((job, subscription, attempts, user, broadcast, input, payload));
+            let event = alert.event(&mut tx).await?.0;
+            ready.push((job, subscription, attempts, user, event, input, payload));
         }
+        claim(tx, "push_jobs", ready.iter().map(|r| r.0.clone()).collect()).await?;
         // The push services take one message a request, so a group goes out together.
         let sent = futures_util::future::join_all(ready.iter().map(async |row| {
             match &row.5 {
@@ -450,15 +452,11 @@ pub async fn deliver(app: &App) -> Res<()> {
             }
         }))
         .await;
-        for ((job, subscription, attempts, user, broadcast, ..), sent) in ready.iter().zip(sent) {
+        let mut tx = settle(app, ready.iter().map(|r| r.3.clone()).collect()).await?;
+        for ((job, subscription, attempts, user, event, ..), sent) in ready.iter().zip(sent) {
             match sent {
                 Sent::Accepted => {
-                    let alert = Alert {
-                        user,
-                        notification: None,
-                        broadcast: broadcast.as_deref(),
-                    };
-                    alert.sent(&mut tx).await?;
+                    hold::record(&mut tx, user, event).await?;
                     sqlx::query("DELETE FROM push_jobs WHERE id=$1")
                         .bind(job)
                         .execute(&mut *tx)
@@ -480,6 +478,32 @@ pub async fn deliver(app: &App) -> Res<()> {
         tx.commit().await?;
     }
     Ok(())
+}
+/// Puts a group's jobs aside for five minutes and lets go of them before it is sent, so nobody
+/// signing out waits on the push service. If the server stops midway, they are sent again.
+async fn claim(
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    table: &str,
+    jobs: Vec<String>,
+) -> Res<()> {
+    // The table name is fixed in this file.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET available_at=now()+interval '5 minutes' WHERE id=ANY($1)"
+    )))
+    .bind(jobs)
+    .execute(&mut *tx)
+    .await?;
+    Ok(tx.commit().await?)
+}
+/// Opens the transaction that records what a group's sends came to. It locks the accounts first,
+/// as signing out does, so the two can't deadlock and lose the record of the whole group.
+async fn settle(app: &App, users: Vec<String>) -> Res<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = app.db.begin().await?;
+    sqlx::query("SELECT 1 FROM users WHERE id=ANY($1) ORDER BY id FOR KEY SHARE")
+        .bind(users)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
 }
 /// One alert per person in a group sent together: a send counts toward their caps only afterwards,
 /// so a second alert waits for the next group. The same alert to their other devices goes along.
@@ -1086,8 +1110,9 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
             };
             match message {
                 Some(message) if alert.ready(app, &mut tx).await? => {
+                    let event = alert.event(&mut tx).await?.0;
                     messages.push(message);
-                    jobs.push((job, device, attempts, owner, notification, broadcast));
+                    jobs.push((job, device, attempts, owner, event));
                 }
                 _ => {
                     sqlx::query("DELETE FROM expo_push_jobs WHERE id=$1")
@@ -1097,22 +1122,22 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
                 }
             }
         }
+        claim(
+            tx,
+            "expo_push_jobs",
+            jobs.iter().map(|j| j.0.clone()).collect(),
+        )
+        .await?;
         let sent = if messages.is_empty() {
             Vec::new()
         } else {
             post_expo(app, &messages).await
         };
-        for ((job, device, attempts, owner, notification, broadcast), sent) in
-            jobs.into_iter().zip(sent)
-        {
+        let mut tx = settle(app, jobs.iter().map(|j| j.3.clone()).collect()).await?;
+        for ((job, device, attempts, owner, event), sent) in jobs.into_iter().zip(sent) {
             match sent {
                 Sent::Accepted => {
-                    let alert = Alert {
-                        user: &owner,
-                        notification: notification.as_deref(),
-                        broadcast: broadcast.as_deref(),
-                    };
-                    alert.sent(&mut tx).await?;
+                    hold::record(&mut tx, &owner, &event).await?;
                     sqlx::query("DELETE FROM expo_push_jobs WHERE id=$1")
                         .bind(&job)
                         .execute(&mut *tx)

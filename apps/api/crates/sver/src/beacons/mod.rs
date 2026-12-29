@@ -128,9 +128,18 @@ pub async fn accessible(
     user: Option<&auth::User>,
     age_ack: bool,
 ) -> Res<()> {
+    accessible_in(&mut *app.db.acquire().await?, beacon, user, age_ack).await
+}
+/// `accessible` for code that already holds a connection.
+pub async fn accessible_in(
+    db: &mut PgConnection,
+    beacon: &Beacon,
+    user: Option<&auth::User>,
+    age_ack: bool,
+) -> Res<()> {
     let owner = beacon.owner_id.as_deref().ok_or_else(Fail::missing)?;
     if let Some(clip) = &beacon.clip_id
-        && crate::videos::review::source_held(&mut *app.db.acquire().await?, clip).await?
+        && crate::videos::review::source_held(&mut *db, clip).await?
     {
         return Err(Fail::missing());
     }
@@ -144,24 +153,23 @@ pub async fn accessible(
     if beacon.status != "PUBLISHED" || beacon.hidden {
         return Err(Fail::missing());
     }
-    let mut db = app.db.acquire().await?;
     // A clip Beacon follows its source clip: others see it only while that clip is public.
-    if crate::videos::review::beacon_source_restricted(&mut db, &beacon.id).await? {
+    if crate::videos::review::beacon_source_restricted(&mut *db, &beacon.id).await? {
         return Err(Fail::missing());
     }
-    let channel = profiles::channel_user_by_id(&mut db, owner)
+    let channel = profiles::channel_user_by_id(&mut *db, owner)
         .await?
         .ok_or_else(Fail::missing)?;
     if !channel.eligible {
         return Err(Fail::missing());
     }
     if let Some(user) = user
-        && (profiles::blocked_between(&mut db, owner, &user.id).await?
-            || moderation::banned_in(&mut db, owner, &user.id).await?)
+        && (profiles::blocked_between(&mut *db, owner, &user.id).await?
+            || moderation::banned_in(&mut *db, owner, &user.id).await?)
     {
         return Err(Fail::denied("This Beacon is unavailable."));
     }
-    if beacon.mature && !auth::age_ok(&mut db, user, age_ack).await? {
+    if beacon.mature && !auth::age_ok(&mut *db, user, age_ack).await? {
         return Err(Fail::denied(if user.is_some() {
             "This Beacon is for viewers aged 18 and over."
         } else {
