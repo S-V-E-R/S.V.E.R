@@ -1,0 +1,54 @@
+/* Monthly and yearly recaps (docs/RECAPS.md): a deck of framed cards that scrolls sideways, one card in the middle. */
+.recap-list { list-style: none; margin: 0 0 24px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.recap-list a { display: grid; align-content: center; gap: 4px; min-height: 88px; padding: 16px; color: var(--ink); }
+.recap-list a:hover { border-color: var(--accent); text-decoration: none; }
+.recap-list strong { font-family: var(--font-display); font-size: 20px; color: var(--accent-light); }
+.recap-list .recap-year { border-color: var(--accent); }
+.recap-setting { margin-top: 32px; }
+.recap-setting h2 { margin-top: 0; }
+
+.recap { min-width: 0; }
+.recap-progress { display: flex; gap: 4px; max-width: 400px; margin: 0 auto 12px; }
+.recap-progress span { flex: 1; height: 3px; background: var(--line); transition: background-color .2s; }
+.recap-progress span[data-on] { background: var(--accent); }
+.recap-deck {
+  position: relative; display: flex; gap: 24px; margin: 0; list-style: none;
+  padding: 2px calc(50% - 200px); overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none;
+}
+.recap-deck::-webkit-scrollbar { display: none; }
+.recap-card { flex: none; width: 400px; min-height: 560px; padding: 24px; scroll-snap-align: center; scroll-snap-stop: always; display: flex; flex-direction: column; gap: 24px; opacity: .45; transition: opacity .2s; }
+.recap-card[data-current] { opacity: 1; }
+.recap-card h2 { margin: 0; }
+.recap-card figure { margin: 0; }
+.recap-big { margin: 0; display: grid; gap: 4px; }
+.recap-big strong { font-family: var(--font-display); font-weight: 800; font-size: 80px; line-height: 1; color: var(--accent-light); font-variant-numeric: lining-nums; }
+.recap-big strong.word { font-size: 40px; line-height: 1.15; }
+.recap-big span { font-size: 18px; }
+.recap-big .muted { font-size: 15px; }
+.recap-cover { margin: auto 0; display: grid; gap: 16px; justify-items: center; text-align: center; }
+.recap-cover p { margin: 0; }
+.recap-figures { margin: 0; display: grid; }
+.recap-figures div { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.recap-figures dt { color: var(--ink-muted); }
+.recap-figures dd { margin: 0; font-family: var(--font-display); font-weight: 700; font-size: 22px; color: var(--accent-light); font-variant-numeric: lining-nums; }
+.recap-top { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.recap-top li { display: flex; align-items: center; gap: 12px; }
+.recap-top li:first-child { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.recap-top li > span:last-child { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.recap-rank { flex: none; width: 24px; font-family: var(--font-display); font-weight: 800; font-size: 22px; color: var(--accent); font-variant-numeric: lining-nums; }
+.recap-bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.recap-bars li { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; overflow-wrap: anywhere; }
+.recap-bars .share-track { grid-column: 1 / -1; }
+.recap-table { width: 100%; border-collapse: collapse; }
+.recap-table th, .recap-table td { padding: 12px 0; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
+.recap-table th:first-child { text-align: left; font-weight: 400; color: var(--ink-muted); }
+.recap-share { margin: auto 0; display: grid; gap: 16px; justify-items: center; text-align: center; }
+.recap-share p { margin: 0; }
+.recap-share img { width: 216px; height: 270px; border: 1px solid var(--line); }
+.recap-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 400px; margin: 16px auto; }
+@media (max-width: 500px) {
+  .recap-deck { padding-inline: 2px; gap: 12px; }
+  .recap-card { width: 100%; min-height: 520px; }
+}
+@media (prefers-reduced-motion: no-preference) { .recap-deck { scroll-behavior: smooth; } }
+@media (prefers-reduced-motion: reduce) { .recap-card, .recap-progress span { transition: none; } }

@@ -68,6 +68,7 @@ pub mod profiles;
 pub mod progression;
 pub mod raids;
 pub mod ravens_eye;
+pub mod recaps;
 pub mod rename;
 pub mod reserved;
 pub mod restream;
@@ -602,6 +603,7 @@ pub fn router(app: App) -> Router {
         .merge(raids::routes())
         .merge(discovery::routes())
         .merge(analytics::routes())
+        .merge(recaps::routes())
         .merge(magnet::routes())
         .merge(staff_streams::routes())
         .merge(factions::routes())

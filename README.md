@@ -12,7 +12,7 @@ Read `AGENTS.md` before working in this repo. What's built and what's left is in
 - **Creators and developers:** [Native alerts and overlays](docs/OVERLAYS.md), [OBS](docs/OBS.md), [SVER Desktop](docs/DESKTOP.md), [Developer platform](docs/DEVELOPER_PLATFORM.md), [S.V.E.R Plays](docs/PLAYS.md), [Fastmarch](docs/FASTMARCH.md)
 - **Apps:** [Mobile app for iOS and Android](docs/MOBILE.md), [Store setup](docs/STORE_SETUP.md), [Store release](docs/STORE_RELEASE.md)
 - **Revenue:** [S.V.E.R Ads](docs/ADVERTISERS.md), [Ad revenue sharing and Ad Valor](docs/ADS.md), [Merch store](docs/MERCH.md), [Creator storefronts](docs/STOREFRONTS.md)
-- **Staff and safety:** [Admin tools](docs/ADMIN.md), [Viewer analytics](docs/ANALYTICS.md), [Take It Down removals](docs/TAKE_IT_DOWN.md), [Load test](docs/LOAD_TEST.md)
+- **Staff and safety:** [Admin tools](docs/ADMIN.md), [Viewer analytics](docs/ANALYTICS.md), [Recaps](docs/RECAPS.md), [Take It Down removals](docs/TAKE_IT_DOWN.md), [Load test](docs/LOAD_TEST.md)
 - **Look and voice:** [Design](docs/DESIGN.md), [Mockups](docs/design/README.md), [Motion](docs/MOTION.md), [Copy](docs/COPY.md), [Lore](docs/LORE.md)
 
 ## Layout
@@ -54,6 +54,7 @@ Specs are in [docs/](docs). API paths are under `apps/api/crates/sver/src/`, web
 | Progression and achievements | [PROGRESSION](docs/PROGRESSION.md), [ACHIEVEMENTS](docs/ACHIEVEMENTS.md) | `progression.rs`, `achievements.rs` | `components/shell/DailyOrders.tsx`, `components/Achievements.tsx` | - |
 | Staff, safety and Take It Down | [ADMIN](docs/ADMIN.md), [TAKE_IT_DOWN](docs/TAKE_IT_DOWN.md) | `safety.rs`, `safety/`, `take_down.rs`, `bans.rs`, `switches.rs`, `staff_console.rs`, `staff_streams.rs` | `app/admin`, `app/take-it-down` | `src/safety.tsx` (report and block) |
 | Analytics | [ANALYTICS](docs/ANALYTICS.md) | `analytics.rs`, `analytics/`, `ravens_eye.rs` | `app/studio/analytics`, `app/admin/ravens-eye` | - |
+| Recaps | [RECAPS](docs/RECAPS.md) | `recaps.rs` | `app/recap` | - |
 | Overlays, OBS and developer apps | [OVERLAYS](docs/OVERLAYS.md), [OBS](docs/OBS.md), [DEVELOPER_PLATFORM](docs/DEVELOPER_PLATFORM.md) | `overlays.rs`, `devapps.rs`, `events.rs`, `probe.rs` | `app/overlay`, `app/dock`, `app/developers`, `app/settings/developer`, `app/go` | - |
 | Ads | [ADS](docs/ADS.md), [ADVERTISERS](docs/ADVERTISERS.md) | `ads.rs`, `adserve.rs`, `adnet.rs` | `app/advertise`, `app/admin/ads`, `components/Ads.tsx` | - |
 | Storefronts, The Wall and supporters | [STOREFRONTS](docs/STOREFRONTS.md), [WALL](docs/WALL.md), [SUPPORTERS](docs/SUPPORTERS.md) | `store.rs`, `seats.rs`, `supporters.rs` | `app/store`, `app/wall`, `app/supporters` | `src/subscriptions.tsx` (cancel a membership) |
