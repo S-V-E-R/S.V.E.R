@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { send } from "../lib/client-api";
 import type { Faction } from "../lib/factions";
-import { against, beforeName, count, DAY_PARTS, dayParts, isYear, monthName, periodName, type CreatorTotals, type Recap } from "../lib/recaps";
+import { against, beforeName, count, DAY_PARTS, dayParts, duration, isYear, lasted, monthName, periodName, watchRecorded, type CreatorTotals, type Recap } from "../lib/recaps";
 import { useStored } from "../lib/stored";
 import { Avatar } from "./Avatar";
 import { Bars, ShareBars, percent } from "./Charts";
@@ -13,38 +13,41 @@ import { LocalTime, useBrowser } from "./Text";
 
 // Monthly and yearly recaps (docs/RECAPS.md): a deck of cards, one figure or list to a card, swiped or stepped through.
 
-const SEEN = "recap-seen";
+// One mark per recap, so opening another doesn't bring back a line already dealt with.
+const seenKey = (period: string) => `recap-seen:${period}`;
 /** Home's line about a new recap, until it has been opened in this browser. */
 export function RecapReady({ period }: { period: string }) {
-  const [seen] = useStored(SEEN, "", period);
-  if (seen === period) return null;
+  const [seen] = useStored(seenKey(period), "", "1");
+  if (seen) return null;
   return <p className="notice">Your {periodName(period)} recap is ready. <Link href={`/recap/${period}`}>See your {isYear(period) ? "year" : "month"}</Link></p>;
 }
 
 type Slide = { title: string; body: ReactNode };
 /** Label and figure pairs; anything that's zero is left out. */
-function Figures({ rows }: { rows: [string, number | null | undefined][] }) {
+function Figures({ rows }: { rows: [string, number | string | null | undefined][] }) {
   return <dl className="recap-figures">{rows.map(([label, value]) => !!value && <div key={label}><dt>{label}</dt><dd>{value.toLocaleString("en-US")}</dd></div>)}</dl>;
 }
-function Big({ value, unit, note }: { value: number; unit: string; note?: string | null }) {
-  return <p className="recap-big"><strong>{value.toLocaleString("en-US")}</strong><span>{unit}</span>{note && <span className="muted">{note}</span>}</p>;
+/** A length of time as the card's main figure: "55.2" over "hours watched". */
+function Big({ hours, what, note }: { hours: number; what: string; note?: string | null }) {
+  const [value, unit] = lasted(hours);
+  return <p className="recap-big"><strong>{value.toLocaleString("en-US")}</strong><span>{unit}{value === 1 ? "" : "s"} {what}</span>{note && <span className="muted">{note}</span>}</p>;
 }
 function Categories({ rows, label }: { rows: { name: string; hours: number }[]; label: string }) {
-  const most = Math.max(...rows.map(r => r.hours), 0.1);
-  return <ol className="recap-bars" aria-label={label}>{rows.map(r => <li key={r.name}><span>{r.name}</span><span className="muted">{count(r.hours, "hour")}</span><span className="share-track" aria-hidden="true"><span style={{ width: `${r.hours / most * 100}%` }} /></span></li>)}</ol>;
+  const most = Math.max(...rows.map(r => r.hours));
+  return <ol className="recap-bars" aria-label={label}>{rows.map(r => <li key={r.name}><span>{r.name}</span><span className="muted">{duration(r.hours)}</span><span className="share-track" aria-hidden="true"><span style={{ width: `${r.hours / most * 100}%` }} /></span></li>)}</ol>;
 }
-/** One figure a month, for a year. */
-function ByMonth({ id, title, unit, months, value }: { id: string; title: string; unit: string; months: Recap["months"]; value: (m: Recap["months"][number]) => number }) {
-  return <figure><figcaption className="eyebrow">{title}</figcaption><Bars id={id} format={n => n.toLocaleString("en-US")} bars={months.map(m => {
+/** One figure a month, for a year; null where nothing was recorded. */
+function ByMonth({ id, title, unit, months, value }: { id: string; title: string; unit: string; months: Recap["months"]; value: (m: Recap["months"][number]) => number | null }) {
+  return <figure><figcaption className="eyebrow">{title}</figcaption><Bars id={id} format={n => (Math.round(n * 10) / 10).toLocaleString("en-US")} bars={months.map(m => {
     const n = value(m);
-    return { key: m.month, value: n, tick: monthName(m.month, "short"), title: `${monthName(m.month)}: ${count(n, unit)}` };
+    return { key: m.month, value: n, tick: monthName(m.month, "short"), title: `${monthName(m.month)}: ${n === null ? "nothing recorded" : unit === "hour" ? duration(n) : count(n, unit)}` };
   })} /></figure>;
 }
 const COMPARED: [string, keyof CreatorTotals][] = [["Hours live", "live_hours"], ["Watch hours", "watch_hours"], ["Average viewers", "avg_viewers"], ["Peak viewers", "peak"], ["New followers", "gained"]];
 function Compared({ now, before, period }: { now: CreatorTotals; before: CreatorTotals; period: string }) {
   return <table className="recap-table"><thead><tr><th scope="col"><span className="sr-only">Figure</span></th><th scope="col">{beforeName(period)}</th><th scope="col">{isYear(period) ? period : monthName(period)}</th></tr></thead>
-    <tbody>{COMPARED.map(([label, key]) => {
-      const [a, b] = [Number(before[key] ?? 0), Number(now[key] ?? 0)];
+    <tbody>{COMPARED.filter(([, key]) => key !== "watch_hours" || isYear(period) || period > "2026-11").map(([label, key]) => {
+      const [a, b] = [before, now].map(t => Math.round(Number(t[key] ?? 0) * 10) / 10);
       return <tr key={key}><th scope="row">{label}</th><td>{a.toLocaleString("en-US")}</td><td className={b > a ? "growth-up" : undefined}>{b.toLocaleString("en-US")}{b > a && <span className="sr-only"> (up)</span>}</td></tr>;
     })}</tbody></table>;
 }
@@ -62,21 +65,21 @@ function slides(recap: Recap, username: string, faction: Faction | null): Slide[
   const { period, viewer: v, creator: c, previous, months } = recap;
   const span = isYear(period) ? "year" : "month";
   const list: (Slide | false | null | undefined)[] = [
-    v.hours > 0 && { title: "What you watched", body: <><Big value={v.hours} unit={v.hours === 1 ? "hour watched" : "hours watched"} note={against(v.hours, previous?.viewer.hours, period)} /><Figures rows={[["Streams", v.streams], ["Channels", v.channels], ["Days you watched", v.days], ["Most days in a row", v.longest_run]]} /></> },
+    v.hours > 0 && { title: "What you watched", body: <><Big hours={v.hours} what="watched" note={against(v.hours, previous?.viewer.hours, period)} /><Figures rows={[["Streams", v.streams], ["Channels", v.channels], ["Days you watched", v.days], ["Most days in a row", v.longest_run]]} /></> },
     v.top.length > 0 && { title: "Your top channels", body: <ol className="recap-top">{v.top.map((t, i) => <li key={i}><span className="recap-rank">{i + 1}</span><Avatar sizes={t.channel.avatar} name={t.channel.display_name} size={i ? 44 : 72} /><span>
       <strong>{t.channel.linked && t.channel.username ? <Link href={`/${t.channel.username}`}>{t.channel.display_name}</Link> : t.channel.display_name}</strong>
-      <span className="muted">{count(t.hours, "hour")} · {count(t.streams, "stream")}</span>
+      <span className="muted">{duration(t.hours)} · {count(t.streams, "stream")}</span>
       {i === 0 && t.following_since && <span className="muted">Following since <LocalTime iso={t.following_since} options={{ month: "long", year: "numeric" }} /></span>}
     </span></li>)}</ol> },
     v.categories.length > 0 && { title: "Your top categories", body: <Categories rows={v.categories} label="Hours by category" /> },
     v.hours > 0 && { title: "When you watch", body: <Rhythm recap={recap} /> },
-    isYear(period) && months.filter(m => m.viewer.hours > 0).length > 1 && { title: "Your watching by month", body: <ByMonth id="watched" title="Hours watched" unit="hour" months={months} value={m => m.viewer.hours} /> },
+    isYear(period) && months.filter(m => m.viewer.hours > 0).length > 1 && { title: "Your watching by month", body: <ByMonth id="watched" title="Hours watched" unit="hour" months={months} value={m => m.viewer.hours || null} /> },
     v.follows + v.clips + v.chat_days + v.achievements + v.xp + v.influence > 0 && { title: "What you did", body: <Figures rows={[["Channels you followed", v.follows], ["Days you chatted", v.chat_days], ["Clips you made", v.clips], ["Achievements earned", v.achievements], ["XP earned", v.xp], ["Influence earned", v.influence]]} /> },
-    c && { title: "Your streams", body: <><Big value={c.live_hours} unit={c.live_hours === 1 ? "hour live" : "hours live"} note={against(c.live_hours, previous?.creator?.live_hours, period)} /><Figures rows={[["Streams", c.streams], ["Days you were live", c.days], ["Most days in a row", c.longest_run]]} />{c.categories.length > 0 && <Categories rows={c.categories.slice(0, 3)} label="Hours live by category" />}</> },
-    c && c.watch_hours > 0 && { title: "Your viewers", body: <><Big value={c.watch_hours} unit="hours watched on your channel" /><Figures rows={[["Different viewers", c.viewers], ["Average viewers", c.avg_viewers], ["Most at once", c.peak], ["Chat messages", c.messages], ["New followers", c.gained]]} /></> },
-    c?.best && { title: "Your biggest stream", body: <><p className="recap-big"><strong className="word"><LocalTime iso={c.best.started_at} options={{ month: "long", day: "numeric" }} /></strong>{c.best.category && <span>{c.best.category}</span>}</p><Figures rows={[["Hours watched", c.best.watch_hours], ["Viewers", c.best.viewers], ["Most at once", c.best.peak]]} /></> },
+    c && { title: "Your streams", body: <><Big hours={c.live_hours} what="live" note={against(c.live_hours, previous?.creator?.live_hours, period)} /><Figures rows={[["Streams", c.streams], ["Days you were live", c.days], ["Most days in a row", c.longest_run]]} />{c.categories.length > 0 && <Categories rows={c.categories.slice(0, 3)} label="Hours live by category" />}</> },
+    c && c.watch_hours > 0 && { title: "Your viewers", body: <><Big hours={c.watch_hours} what="watched on your channel" /><Figures rows={[["Different viewers", c.viewers], ["Average viewers", c.avg_viewers], ["Most at once", c.peak], ["Chat messages", c.messages], ["New followers", c.gained]]} /></> },
+    c?.best && { title: "Your biggest stream", body: <><p className="recap-big"><strong className="word"><LocalTime iso={c.best.started_at} options={{ month: "long", day: "numeric" }} /></strong>{c.best.category && <span>{c.best.category}</span>}</p><Figures rows={[["Time watched", duration(c.best.watch_hours)], ["Viewers", c.best.viewers], ["Most at once", c.best.peak]]} /></> },
     c && (isYear(period)
-      ? months.filter(m => m.creator).length > 1 && { title: "Your growth", body: <><ByMonth id="cwatch" title="Hours watched on your channel" unit="hour" months={months} value={m => m.creator?.watch_hours ?? 0} /><ByMonth id="cfollow" title="New followers" unit="follower" months={months} value={m => m.creator?.gained ?? 0} /></> }
+      ? months.filter(m => m.creator).length > 1 && { title: "Your growth", body: <><ByMonth id="cwatch" title="Hours watched on your channel" unit="hour" months={months} value={m => watchRecorded(m.month) ? m.creator?.watch_hours ?? 0 : null} /><ByMonth id="cfollow" title="New followers" unit="follower" months={months} value={m => m.creator?.gained ?? 0} /></> }
       : previous?.creator && { title: "Your growth", body: <Compared now={c} before={previous.creator} period={period} /> }),
   ];
   return [
@@ -113,8 +116,8 @@ function ShareCard({ period }: { period: string }) {
 export function RecapDeck({ recap, username, faction }: { recap: Recap; username: string; faction: Faction | null }) {
   const deck = useRef<HTMLOListElement>(null);
   const [at, setAt] = useState(0);
-  const [, setSeen] = useStored(SEEN, "");
-  useEffect(() => { setSeen(recap.period); }, [recap.period]); // eslint-disable-line react-hooks/exhaustive-deps -- once per recap; the setter is new on every render
+  const [, setSeen] = useStored(seenKey(recap.period), "");
+  useEffect(() => { setSeen("1"); }, [recap.period]); // eslint-disable-line react-hooks/exhaustive-deps -- once per recap; the setter is new on every render
   const cards = slides(recap, username, faction);
   const step = (to: number) => {
     const card = deck.current?.children[to] as HTMLElement | undefined;

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ImageResponse } from "next/og";
 import { factionInfo } from "../../../../lib/factions";
-import { count, isYear, periodName, type Recap } from "../../../../lib/recaps";
+import { duration, isYear, lasted, periodName, type Recap } from "../../../../lib/recaps";
 import { apiGet } from "../../../../lib/server-api";
 import { cardFonts, clip, corners, pngUrl, THEMES } from "../../../../lib/share-card";
 import { currentAccount } from "../../../session";
@@ -16,8 +16,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ per
   const [fonts, crest] = await Promise.all([cardFonts(), account.faction ? readFile(join(process.cwd(), "public/factions", `${account.faction}.webp`)).then(pngUrl).catch(() => null) : null]);
   const { viewer: v, creator: c } = data;
   const n = (value: number) => value.toLocaleString("en-US");
-  const watched = ([[v.hours, "Hours watched"], [v.streams, "Streams watched"], [v.channels, "Channels watched"]] as const).filter(([value]) => value > 0);
-  const channel = c ? ([[c.live_hours, "Hours live"], [c.watch_hours, "Watch hours"], [c.gained, "New followers"]] as const).filter(([value]) => value > 0) : [];
+  const time = (hours: number, what: string) => { const [value, unit] = hours > 0 ? lasted(hours) : [0, "hour"]; return [value, `${unit === "hour" ? "Hours" : "Minutes"} ${what}`] as const; };
+  const watched = ([time(v.hours, "watched"), [v.streams, "Streams watched"], [v.channels, "Channels watched"]] as const).filter(([value]) => value > 0);
+  const channel = c ? ([time(c.live_hours, "live"), time(c.watch_hours, "viewed"), [c.gained, "New followers"]] as const).filter(([value]) => value > 0) : [];
   const row = (figures: readonly (readonly [number, string])[]) => <div style={{ display: "flex", gap: 24, marginTop: 24 }}>{figures.map(([value, label]) =>
     <div key={label} style={{ display: "flex", flexDirection: "column", flex: 1, padding: "20px 24px", border: `1px solid ${t.accent}`, background: "#07080B" }}>
       <span style={{ fontFamily: "Cinzel", fontSize: 60, color: t.light }}>{n(value)}</span><span style={{ fontSize: 26, color: "#A3A6AE" }}>{label}</span>
@@ -40,7 +41,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ per
       {channel.length > 0 && heading("My channel")}{channel.length > 0 && row(channel)}
       {top.length > 0 && heading("Most watched")}
       {top.map((x, i) => <div key={i} style={{ display: "flex", alignItems: "center", gap: 24, marginTop: 20, fontSize: 36 }}>
-        <span style={{ fontFamily: "Cinzel", width: 48, color: t.accent }}>{i + 1}</span><span style={{ flex: 1, fontWeight: 600 }}>{clip(x.channel.display_name, 26)}</span><span style={{ color: "#A3A6AE" }}>{count(x.hours, "hour")}</span>
+        <span style={{ fontFamily: "Cinzel", width: 48, color: t.accent }}>{i + 1}</span><span style={{ flex: 1, fontWeight: 600 }}>{clip(x.channel.display_name, 26)}</span><span style={{ color: "#A3A6AE" }}>{duration(x.hours)}</span>
       </div>)}
       <div style={{ position: "absolute", bottom: 72, left: 88, right: 88, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
         <span style={{ fontFamily: "Cinzel", fontSize: 40, letterSpacing: 4, color: t.light }}>S.V.E.R</span>

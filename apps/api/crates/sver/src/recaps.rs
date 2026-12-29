@@ -200,11 +200,12 @@ fn categories<'a>(parts: impl Iterator<Item = &'a Value>) -> Vec<Value> {
     all.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
     all.iter()
         .take(5)
-        .map(|(name, seconds)| json!({"name":name,"hours":round(seconds / 3600.0, 1)}))
+        .map(|(name, seconds)| json!({"name":name,"hours":hours(*seconds)}))
         .collect()
 }
+/// Precise enough for the page to say minutes when there's less than an hour.
 fn hours(seconds: f64) -> Value {
-    json!(round(seconds / 3600.0, 1))
+    json!(round(seconds / 3600.0, 3))
 }
 /// Viewer figures over some months.
 fn viewer_totals(rows: &[Row]) -> Value {
@@ -324,7 +325,7 @@ async fn show(State(app): State<App>, jar: CookieJar, Path(raw): Path<String>) -
     // Someone they blocked, or who blocked them, stays out of the list.
     let (channels, mut top): (i64, Value) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "WITH t AS (SELECT channel_id,sum(seconds) AS seconds,sum(streams) AS streams FROM recap_channels WHERE user_id=$1 AND month BETWEEN $2 AND $3 GROUP BY 1)
-        SELECT (SELECT count(*) FROM t),(SELECT coalesce(jsonb_agg(jsonb_build_object('channel',chip,'hours',round((seconds/3600)::numeric,1),'streams',streams,'following_since',since) ORDER BY seconds DESC,id),'[]')
+        SELECT (SELECT count(*) FROM t),(SELECT coalesce(jsonb_agg(jsonb_build_object('channel',chip,'hours',round((seconds/3600)::numeric,3),'streams',streams,'following_since',since) ORDER BY seconds DESC,id),'[]')
           FROM (SELECT c.id,t.seconds,t.streams,{chip} AS chip,(SELECT created_at FROM follows f WHERE f.follower_id=$1 AND f.following_id=c.id) AS since
             FROM t JOIN channel_users c ON c.id=t.channel_id
             WHERE c.deleted_at IS NULL AND NOT EXISTS(SELECT 1 FROM user_blocks b WHERE (b.blocker_id=$1 AND b.blocked_id=c.id) OR (b.blocker_id=c.id AND b.blocked_id=$1))

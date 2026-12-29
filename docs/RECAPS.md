@@ -9,7 +9,7 @@
 - **Home** shows one line when a recap is new: the year's from January 2 to January 31, otherwise last month's from the 2nd to the 8th. It goes away once that recap has been opened in the browser.
 - **Share it**, the last card, is a 1080 × 1350 picture to download, or to send with the phone's share sheet. It's drawn on request for the signed-in person only and never stored or cached.
 
-A card is left out when it has nothing to show, and so is any figure that's zero.
+A card is left out when it has nothing to show, and so is any figure that's zero. Times under an hour are shown in minutes.
 
 | Card | Shows |
 | --- | --- |

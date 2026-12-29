@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-const { against, beforeName, dayParts, gaps, periodName } = await import("./recaps.ts");
+const { against, beforeName, dayParts, duration, gaps, periodName, watchRecorded } = await import("./recaps.ts");
 
 test("periods are named in words", () => {
   assert.equal(periodName("2026"), "2026");
@@ -14,6 +14,15 @@ test("changes say which way they went, and nothing without a figure to compare w
   assert.equal(against(2, 2, "2026-12"), "Same as November");
   assert.equal(against(2, 0, "2026-12"), null);
   assert.equal(against(2, undefined, "2026-12"), null);
+});
+test("a short watch is said in minutes, never as zero hours", () => {
+  assert.equal(duration(0.001), "1 minute");
+  assert.equal(duration(0.047), "3 minutes");
+  assert.equal(duration(0.999), "1 hour");
+  assert.equal(duration(2.449), "2.4 hours");
+  assert.equal(against(1.05, 1, "2026-12"), "3 minutes more than November");
+  assert.equal(watchRecorded("2026-10-01"), false);
+  assert.equal(watchRecorded("2026-11-01"), true);
 });
 test("watch time is split by the reader's own time of day", () => {
   const eastern = (_: string, hour: number) => (hour + 19) % 24;

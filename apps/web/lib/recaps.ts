@@ -30,11 +30,18 @@ export const beforeName = (period: string) => {
   return new Date(Date.UTC(year, month - 2, 1)).toLocaleDateString("en-US", { month: "long", timeZone: "UTC" });
 };
 export const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+/** Hours as a figure and its unit: minutes under an hour, so a short watch never reads "0 hours". */
+export function lasted(hours: number): [number, "hour" | "minute"] {
+  const minutes = Math.max(1, Math.round(hours * 60));
+  return minutes < 60 ? [minutes, "minute"] : [Math.round(hours * 10) / 10, "hour"];
+}
+/** "2.5 hours", or "4 minutes". */
+export const duration = (hours: number) => count(...lasted(hours));
 /** "2.5 hours more than November", or nothing when it's the same or there's nothing to compare with. */
 export function against(now: number, before: number | null | undefined, period: string) {
   if (before == null || before === 0) return null;
-  const change = Math.round((now - before) * 10) / 10;
-  return change === 0 ? `Same as ${beforeName(period)}` : `${count(Math.abs(change), "hour")} ${change > 0 ? "more" : "less"} than ${beforeName(period)}`;
+  const change = now - before;
+  return Math.abs(change) * 60 < 0.5 ? `Same as ${beforeName(period)}` : `${duration(Math.abs(change))} ${change > 0 ? "more" : "less"} than ${beforeName(period)}`;
 }
 
 export const DAY_PARTS = [["Morning", "5 AM to noon"], ["Afternoon", "Noon to 5 PM"], ["Evening", "5 PM to 10 PM"], ["Night", "10 PM to 5 AM"]] as const;
@@ -48,6 +55,8 @@ export function dayParts(rhythm: Rhythm, localHour = (month: string, hour: numbe
   return total ? seconds.map(s => s / total) : null;
 }
 
+/** Whether watch time was recorded in this month at all (it began November 3, 2026). */
+export const watchRecorded = (month: string) => month.slice(0, 7) >= "2026-11";
 /** What the records can't cover: visits began November 3, 2026, and chat totals on December 11 (docs/ANALYTICS.md). */
 export function gaps(recap: Recap) {
   const covers = (month: string) => isYear(recap.period) ? recap.period === month.slice(0, 4) : recap.period <= month;
