@@ -22,7 +22,10 @@ export function player({ author, outside }) {
   // permanent ID. If your game already reads that platform's chat itself, return null here, or its
   // players join twice.
   const platform = PLATFORMS[outside.platform];
-  return platform && outside.sender_id ? { id: `${outside.platform}:${outside.sender_id}`, name: `${outside.name} (${platform})` } : null;
+  if (!platform || !outside.sender_id) return null;
+  // S.V.E.R doesn't filter these names, and the game posts them as the streamer: no links or mentions.
+  const name = (outside.name ?? "").replace(/[@.:/]+/g, " ").trim() || "Someone";
+  return { id: `${outside.platform}:${outside.sender_id}`, name: `${name} (${platform})` };
 }
 
 /** One round at a time. `chat(message)` returns what to say in chat, or null. */
