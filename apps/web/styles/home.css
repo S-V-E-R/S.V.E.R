@@ -123,6 +123,7 @@ ul.browse-filters { list-style: none; padding: 0; }
 .staff-picks .eyebrow { color: var(--accent); }
 
 /* Front-line banner (Main mockup): crest, headline, the real three-part standing, call to action. */
+.home-what { margin: 0 0 -16px; font-family: inherit; font-size: 15px; font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--ink-muted); }
 .front-line { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; padding: 16px 24px; }
 .front-line-crests { display: flex; gap: 8px; flex: none; }
 .front-line-crests a { display: flex; align-items: center; min-height: 44px; }

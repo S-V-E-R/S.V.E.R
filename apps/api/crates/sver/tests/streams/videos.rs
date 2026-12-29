@@ -1201,6 +1201,9 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
         .0,
         StatusCode::OK
     );
+    let share = format!("/api/videos/{queued}/share");
+    let share = call(e, "GET", &share, None, Value::Null).await.1;
+    assert!(share["uploaded_at"].is_string() && share["duration_ms"].is_i64());
     let embed = format!("/api/oembed?url={}/clips/{queued}", e.app.config.origin);
     assert_eq!(
         call(e, "GET", &embed, None, Value::Null).await.1["type"],

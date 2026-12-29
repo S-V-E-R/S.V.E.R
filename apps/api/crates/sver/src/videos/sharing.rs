@@ -32,7 +32,7 @@ async fn shared(app: &App, id: &str) -> Res<(Video, Value)> {
     };
     let mp4 =
         (video.kind == "CLIP").then(|| format!("{origin}/api/videos/{id}/file?ticket={token}"));
-    let data = json!({"id":id,"kind":video.kind,"title":video.title,"author_name":owner.display_name,"author_url":format!("{origin}/{}",owner.username),"url":format!("{origin}/{page}/{id}"),"embed":format!("{origin}/embed/{id}"),"mp4":mp4,"thumbnail":video.thumbnail_key.as_ref().map(|_|format!("{origin}/api/videos/{id}/thumbnail?ticket={token}"))});
+    let data = json!({"id":id,"kind":video.kind,"title":video.title,"author_name":owner.display_name,"author_url":format!("{origin}/{}",owner.username),"url":format!("{origin}/{page}/{id}"),"embed":format!("{origin}/embed/{id}"),"mp4":mp4,"uploaded_at":video.created_at,"expires_at":video.expires_at,"duration_ms":video.duration_ms,"thumbnail":video.thumbnail_key.as_ref().map(|_|format!("{origin}/api/videos/{id}/thumbnail?ticket={token}"))});
     Ok((video, data))
 }
 async fn share(State(app): State<App>, Path(id): Path<String>) -> Res<Json<Value>> {
