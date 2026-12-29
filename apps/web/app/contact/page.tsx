@@ -1,6 +1,6 @@
 import Link from "next/link";
 import SitePage from "../../components/SitePage";
-import { publicMeta } from "../../lib/seo";
+import { OFFICIAL_PROFILES, publicMeta } from "../../lib/seo";
 
 export const metadata = publicMeta("Contact | S.V.E.R", "Contact S.V.E.R for account help, safety reports, privacy requests, copyright and appeals.", "/contact");
 
@@ -30,6 +30,10 @@ export default function ContactPage() {
       <h2>Appeals</h2>
       <p><a href="mailto:appeals@sver.tv">appeals@sver.tv</a></p>
       <p>Include your username and the decision or case reference. If you can sign in, review platform actions and available appeals in <Link href="/settings/standing">Account standing</Link>.</p>
+    </section>
+    <section>
+      <h2>Official accounts</h2>
+      <p>S.V.E.R is on {OFFICIAL_PROFILES.map((p, i) => <span key={p.name}>{i > 0 && (i === OFFICIAL_PROFILES.length - 1 ? " and " : ", ")}<a href={p.url} rel="me noopener">{p.name}</a></span>)}.</p>
     </section>
   </SitePage>;
 }

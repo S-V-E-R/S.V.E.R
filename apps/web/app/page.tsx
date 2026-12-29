@@ -14,12 +14,12 @@ import { BeaconGrid } from "../components/BeaconGrid";
 import type { BeaconItem } from "../lib/beacons";
 import type { Metadata } from "next";
 import { FrontLine } from "../components/WarStanding";
-import { publicMeta } from "../lib/seo";
+import { HOME_TITLE, publicMeta, SITE_DESCRIPTION } from "../lib/seo";
 import { SeasonReveal } from "../components/SeasonReveal";
 import { TerritoryGrid, type BrowseGenre } from "../components/Territories";
 import type { War } from "../lib/war";
 
-export const metadata: Metadata = publicMeta("S.V.E.R — Find Your People. Forge Your Legacy.", "A live streaming platform built on community. Choose your faction, grow with your people, and get discovered: every live stream gets a fair turn.", "/");
+export const metadata: Metadata = publicMeta(HOME_TITLE, SITE_DESCRIPTION, "/");
 
 type Spotlight = { kind: "staff" | "first_stream" | "returning"; reason: string; stream: LiveCard | null; user?: { username: string; display_name: string } };
 type Home = { live: LiveCard[]; following: LiveCard[]; faction: LiveCard[] | null; fresh: LiveCard[]; spotlights: Spotlight[]; recent: Recent[] };
@@ -56,7 +56,8 @@ export default async function Home() {
   const staffPicks = (home?.spotlights ?? []).filter(s => !s.stream && s.user);
 
   return <div className="home"><SeenCards surface="home" />
-    <h1 className="sr-only">S.V.E.R</h1>
+    {/* Guests, and the search engines that read as guests, get told what this is. */}
+    <h1 className={account ? "sr-only" : "home-what"}>S.V.E.R (SVER) is live streaming for people who play, build and make.</h1>
     {war?.season?.finished && war.season.winners.length
       ? <SeasonReveal war={war} season={war.season} faction={isFaction(viewerFaction) ? viewerFaction : null} signedIn={!!account} />
       : <FrontLine war={war} faction={isFaction(viewerFaction) ? viewerFaction : null} signedIn={!!account} />}

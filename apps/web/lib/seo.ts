@@ -2,6 +2,15 @@ import type { Metadata } from "next";
 
 export const ORIGIN = "https://sver.tv";
 export const SITE_NAME = "S.V.E.R";
+/** Names people type for S.V.E.R. Google reads these beside the name (docs/COPY.md "Search"). The domain goes last, in lowercase. */
+export const OTHER_NAMES = ["SVER", "sver.tv"];
+/** S.V.E.R's own accounts elsewhere (Joe, December 29, 2026). */
+export const OFFICIAL_PROFILES = [
+  { name: "X", url: "https://x.com/WeAreSver" },
+  { name: "TikTok", url: "https://www.tiktok.com/@sverofficial" },
+  { name: "Bluesky", url: "https://bsky.app/profile/svertv.bsky.social" },
+];
+export const HOME_TITLE = "S.V.E.R (SVER) Live Streaming — Find Your People. Forge Your Legacy.";
 export const SITE_DESCRIPTION = "A live streaming platform built on community. Choose your faction, grow with your people, and get discovered: every live stream gets a fair turn.";
 // 1200x630, rendered once from the no-channel branch of app/[username]/opengraph-image/route.tsx.
 export const DEFAULT_IMAGE = `${ORIGIN}/icons/og-default.png`;
@@ -36,6 +45,9 @@ export const ROBOTS_DISALLOW = [
   "/go$",
 ];
 
+/** Stills and share videos of public streams, clips and Beacons. A video result needs both, and the longer rule beats "/api/". */
+export const ROBOTS_ALLOW = ["/", "/api/discovery/thumbnails/", "/api/videos/*/thumbnail", "/api/videos/*/file", "/api/beacons/*/thumbnail", "/api/beacons/*/file"];
+
 /** Google-style prefix match, with $ for an exact path. */
 export function blockedByRobots(path: string): boolean {
   return ROBOTS_DISALLOW.some(rule => {
@@ -66,8 +78,10 @@ export function websiteJsonLd(): Ld {
     "@context": "https://schema.org",
     "@type": "WebSite",
     name: SITE_NAME,
+    alternateName: OTHER_NAMES,
     url: ORIGIN,
     description: SITE_DESCRIPTION,
+    publisher: { "@type": "Organization", name: SITE_NAME, alternateName: OTHER_NAMES, legalName: "SVER LLC", url: ORIGIN, logo: `${ORIGIN}/icons/icon-512.png`, sameAs: OFFICIAL_PROFILES.map(p => p.url) },
     potentialAction: {
       "@type": "SearchAction",
       target: { "@type": "EntryPoint", urlTemplate: `${ORIGIN}/search?q={search_term_string}` },
@@ -98,35 +112,39 @@ export function profileJsonLd(input: { username: string; name: string; descripti
   };
 }
 
+/** A live stream as Google's LIVE badge reads it: a video whose publication is the broadcast. */
 export function broadcastJsonLd(input: { username: string; name: string; description: string; image?: string; started?: string }): Ld {
-  const url = `${ORIGIN}/${input.username}/live`;
   return {
     "@context": "https://schema.org",
-    "@type": "BroadcastEvent",
+    "@type": "VideoObject",
     name: `${input.name} is live`,
     description: input.description,
-    isLiveBroadcast: true,
-    startDate: input.started,
-    url,
-    image: input.image,
-    broadcastOfEvent: { "@type": "VideoObject", name: `${input.name} is live`, description: input.description, thumbnailUrl: input.image, url, uploadDate: input.started, publication: { "@type": "BroadcastEvent", isLiveBroadcast: true, startDate: input.started } },
+    thumbnailUrl: input.image,
+    uploadDate: input.started,
+    url: `${ORIGIN}/${input.username}/live`,
+    publication: { "@type": "BroadcastEvent", isLiveBroadcast: true, startDate: input.started },
   };
 }
 
-export function videoJsonLd(input: { title: string; description: string; url: string; thumbnail?: string | null; embed?: string; authorName: string; authorUrl: string }): Ld {
+/** `uploaded` and a thumbnail are what Google requires before it lists a video. */
+export function videoJsonLd(input: { title: string; description: string; url: string; uploaded?: string | null; expires?: string | null; seconds?: number; thumbnail?: string | null; file?: string | null; embed?: string; authorName: string; authorUrl: string }): Ld {
   return {
     "@context": "https://schema.org",
     "@type": "VideoObject",
     name: input.title,
     description: input.description,
     thumbnailUrl: input.thumbnail ?? undefined,
+    uploadDate: input.uploaded ?? undefined,
+    expires: input.expires ?? undefined,
+    duration: input.seconds ? `PT${Math.round(input.seconds)}S` : undefined,
     url: input.url,
+    contentUrl: input.file ?? undefined,
     embedUrl: input.embed,
     author: { "@type": "Person", name: input.authorName, url: input.authorUrl },
   };
 }
 
-export type SitemapLists = { channels?: string[]; videos?: { id: string; kind: string }[]; guilds?: string[] };
+export type SitemapLists = { channels?: string[]; videos?: { id: string; kind: string }[]; guilds?: string[]; beacons?: string[]; categories?: { id: string; genre: string }[] };
 
 /** Static public pages plus whatever the API listed. Caps live on the API. */
 export function sitemapEntries(lists: SitemapLists): { url: string; changeFrequency: "daily" | "weekly" | "monthly"; priority: number }[] {
@@ -167,6 +185,14 @@ export function sitemapEntries(lists: SitemapLists): { url: string; changeFreque
     if (!/^[0-9a-f-]{36}$/i.test(video.id)) continue;
     const path = video.kind === "CLIP" ? "clips" : "videos";
     out.push({ url: `${ORIGIN}/${path}/${video.id}`, changeFrequency: "weekly", priority: 0.5 });
+  }
+  for (const id of lists.beacons ?? []) {
+    if (/^[0-9a-f-]{36}$/i.test(id)) out.push({ url: `${ORIGIN}/beacons/${id}`, changeFrequency: "weekly", priority: 0.5 });
+  }
+  // The same address as the category page's canonical (app/browse/page.tsx). Next writes sitemap
+  // addresses unescaped, and one bare "&" makes the whole file invalid XML.
+  for (const { id, genre } of lists.categories ?? []) {
+    out.push({ url: `${ORIGIN}/browse?${new URLSearchParams({ genre, category: id })}`.replaceAll("&", "&amp;"), changeFrequency: "daily", priority: 0.6 });
   }
   for (const slug of lists.guilds ?? []) {
     if (USERNAME_OK.test(slug)) out.push({ url: `${ORIGIN}/g/${slug}`, changeFrequency: "weekly", priority: 0.4 });
