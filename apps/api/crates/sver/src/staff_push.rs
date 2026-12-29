@@ -378,9 +378,9 @@ pub async fn tick(app: &App) -> Res<()> {
     };
     for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let row:Option<(String,String,String,i32,Option<Value>)> = sqlx::query_as("SELECT j.id,s.id,s.subscription,j.attempts,j.payload FROM staff_push_jobs j JOIN staff_push_subscriptions s ON s.id=j.subscription_id JOIN staff_roles r ON r.user_id=s.user_id AND r.role='admin' WHERE j.delivered_at IS NULL AND j.available_at<=now() AND j.created_at>now()-interval '2 days' ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")
+        let row:Option<(String,String,String,i32,Option<Value>,String)> = sqlx::query_as("SELECT j.id,s.id,s.subscription,j.attempts,j.payload,s.user_id FROM staff_push_jobs j JOIN staff_push_subscriptions s ON s.id=j.subscription_id JOIN staff_roles r ON r.user_id=s.user_id AND r.role='admin' WHERE j.delivered_at IS NULL AND j.available_at<=now() AND j.created_at>now()-interval '2 days' ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")
             .fetch_optional(&mut *tx).await?;
-        let Some((id, subscription, encrypted, attempts, stored)) = row else {
+        let Some((id, subscription, encrypted, attempts, stored, user)) = row else {
             break;
         };
         let input: Subscription =
@@ -389,7 +389,13 @@ pub async fn tick(app: &App) -> Res<()> {
         let mut payload = stored.unwrap_or_else(|| json!({"title":"S.V.E.R staff alert","body":"Check urgent removal requests in the staff console.","url":"/admin/take-it-down"}));
         payload["id"] = json!(id);
         payload["tag"] = json!(format!("sver-staff-{id}"));
-        match send(app, &key, &input, &id, &payload).await? {
+        // As for members' alerts, nothing stays locked while it is sent.
+        crate::alerts::claim(tx, "staff_push_jobs", vec![id.clone()]).await?;
+        let sent = send(app, &key, &input, &id, &payload)
+            .await
+            .unwrap_or(Sent::Retry);
+        let mut tx = crate::alerts::settle(app, vec![user]).await?;
+        match sent {
             Sent::Accepted => {
                 crate::take_down::notice_result(&mut tx, &id, "accepted", true).await?;
                 sqlx::query("UPDATE staff_push_jobs SET delivered_at=now() WHERE id=$1")
@@ -410,8 +416,15 @@ pub async fn tick(app: &App) -> Res<()> {
                 eprintln!("staff_push_event=subscription outcome=removed reason=gone");
             }
             Sent::Retry => {
-                crate::take_down::notice_result(&mut tx, &id, "retrying", true).await?;
-                sqlx::query("UPDATE staff_push_jobs SET attempts=attempts+1,available_at=now()+make_interval(secs=>$2) WHERE id=$1").bind(id).bind((30_i32 * 2_i32.pow(attempts.min(6) as u32)).min(1800) as f64).execute(&mut *tx).await?;
+                // Signing out during the send removed the job and logged the alert as failed.
+                let waiting = sqlx::query("UPDATE staff_push_jobs SET attempts=attempts+1,available_at=now()+make_interval(secs=>$2) WHERE id=$1")
+                    .bind(&id)
+                    .bind((30_i32 * 2_i32.pow(attempts.min(6) as u32)).min(1800) as f64)
+                    .execute(&mut *tx)
+                    .await?;
+                if waiting.rows_affected() == 1 {
+                    crate::take_down::notice_result(&mut tx, &id, "retrying", true).await?;
+                }
             }
         }
         tx.commit().await?;

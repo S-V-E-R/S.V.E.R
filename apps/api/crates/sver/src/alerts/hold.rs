@@ -181,13 +181,8 @@ impl Alert<'_> {
         }
         Ok(true)
     }
-    /// Counts it toward the caps, once however many devices it reaches.
-    pub async fn sent(&self, db: &mut PgConnection) -> Res<()> {
-        let (event, _) = self.event(db).await?;
-        record(db, self.user, &event).await
-    }
 }
-/// `Alert::sent` for an alert whose event was read before it went out.
+/// Counts an alert that was sent toward the caps, once however many devices it reaches.
 pub(super) async fn record(db: &mut PgConnection, user: &str, event: &str) -> Res<()> {
     sqlx::query("INSERT INTO alert_sends(user_id,event) VALUES($1,$2) ON CONFLICT DO NOTHING")
         .bind(user)
