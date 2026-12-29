@@ -316,6 +316,8 @@ pub async fn fan_out(app: &App) -> Res<()> {
             .bind(rows.0).bind(rows.1).bind(rows.2).bind(&owner).bind(&broadcast).execute(&mut *tx).await?;
         let mut push = pick(1);
         push.extend(guild.iter().filter(|r| r.3).map(|r| r.0.clone()));
+        // Someone with in-site alerts off has no notice above, and their email below needs the account.
+        lock_accounts(&mut tx, &push).await?;
         sqlx::query("INSERT INTO push_jobs(id,subscription_id,broadcast_id) SELECT gen_random_uuid()::text,s.id,$2 FROM push_subscriptions s WHERE s.user_id=ANY($1) ON CONFLICT DO NOTHING")
             .bind(&push).bind(&broadcast).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO expo_push_jobs(id,device_id,broadcast_id) SELECT gen_random_uuid()::text,d.id,$2 FROM expo_devices d WHERE d.user_id=ANY($1) ON CONFLICT DO NOTHING")
@@ -510,11 +512,16 @@ pub(crate) async fn settle(
     users: Vec<String>,
 ) -> Res<sqlx::Transaction<'static, sqlx::Postgres>> {
     let mut tx = app.db.begin().await?;
+    lock_accounts(&mut tx, &users).await?;
+    Ok(tx)
+}
+/// Locks accounts before their devices and jobs, as signing out does, so the two can't deadlock.
+pub(crate) async fn lock_accounts(db: &mut sqlx::PgConnection, users: &[String]) -> Res<()> {
     sqlx::query("SELECT 1 FROM users WHERE id=ANY($1) ORDER BY id FOR KEY SHARE")
         .bind(users)
-        .execute(&mut *tx)
+        .execute(db)
         .await?;
-    Ok(tx)
+    Ok(())
 }
 /// One alert per person in a group sent together: a send counts toward their caps only afterwards,
 /// so a second alert waits for the next group. The same alert to their other devices goes along.

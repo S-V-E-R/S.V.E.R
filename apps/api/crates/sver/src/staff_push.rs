@@ -176,6 +176,8 @@ pub async fn enqueue(
     user: &str,
     payload: Option<&Value>,
 ) -> Res<Vec<String>> {
+    // The caller's email to them needs the account too.
+    crate::alerts::lock_accounts(&mut *db, &[user.to_string()]).await?;
     Ok(sqlx::query_scalar("INSERT INTO staff_push_jobs(id,subscription_id,payload) SELECT $1||id,id,$3 FROM staff_push_subscriptions WHERE user_id=$2 RETURNING id")
         .bind(new_id()).bind(user).bind(payload).fetch_all(db).await?)
 }
@@ -359,8 +361,7 @@ pub(crate) async fn counter_lost(
         app.config.origin
     );
     for user in safety::take_down::staff_ids(db).await? {
-        sqlx::query("INSERT INTO staff_push_jobs(id,subscription_id,payload) SELECT $1||id,id,$3 FROM staff_push_subscriptions WHERE user_id=$2")
-            .bind(new_id()).bind(&user).bind(&payload).execute(&mut *db).await?;
+        enqueue(&mut *db, &user, Some(&payload)).await?;
         safety::queue_notice(app, db, &user, &title, &text).await?;
     }
     Ok(())
