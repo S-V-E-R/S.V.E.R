@@ -215,8 +215,9 @@ async fn recheck(app: &App, p: &Provider) -> Res<()> {
             if channel["id"].as_str() == Some(subject.as_str()) {
                 sqlx::query("UPDATE linked_chat_accounts SET handle=coalesce($2,handle),checked_at=now() WHERE owner_id=$1 AND platform='youtube'")
                     .bind(&owner).bind(handle).execute(&app.db).await?;
-            } else {
-                // The linked channel is gone from that Google account.
+            } else if body.is_object() {
+                // A real answer without the linked channel: it's gone from that Google account.
+                // An answer that couldn't be read is Null, and waits for the next check.
                 failed(app, &owner, Read::Revoked).await?;
             }
         }

@@ -19,6 +19,8 @@ pub struct Google {
     removed: bool,
     /// How Google refuses to renew access: its status and error, or nothing when it doesn't.
     refuse: Option<(u16, &'static str)>,
+    /// What `channels` answers instead of the streamer's channel.
+    channels: Option<&'static str>,
     posted: Vec<Value>,
     revoked: Vec<String>,
 }
@@ -78,6 +80,9 @@ fn google(g: Shared) -> Router {
             get(|State(g): State<Shared>| async move {
                 if g.lock().unwrap().removed {
                     return StatusCode::UNAUTHORIZED.into_response();
+                }
+                if let Some(body) = g.lock().unwrap().channels {
+                    return body.into_response();
                 }
                 Json(json!({"items":[{"id":"UCowner","snippet":{"customUrl":"@renamed","title":"Streamer"}}]})).into_response()
             }),
@@ -331,6 +336,19 @@ pub async fn exercise(e: &Env, g: Shared) {
         pass(e).await;
         assert_eq!(account(e).await.0, "idle", "{refusal:?}");
     }
+    // Nor does an answer that got cut off. A real answer without the linked channel does.
+    for (answer, status) in [
+        ("{\"items\":[{\"id\":", "idle"),
+        ("{}", "revoked"),
+        ("{\"items\":[{\"id\":\"UCother\"}]}", "revoked"),
+    ] {
+        g.lock().unwrap().channels = Some(answer);
+        e.sql(age).await;
+        pass(e).await;
+        assert_eq!(account(e).await.0, status, "{answer}");
+        save(SCOPE).await.unwrap();
+    }
+    g.lock().unwrap().channels = None;
     // The person taking the access back does.
     g.lock().unwrap().refuse = Some((400, "invalid_grant"));
     e.sql(age).await;
