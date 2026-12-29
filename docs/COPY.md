@@ -26,6 +26,7 @@ How S.V.E.R describes itself to search engines (December 29, 2026). The code is 
 - **Titles say what a page is** ("Browse live streams", "Fortnite live streams"), then the name.
 - **Videos:** live streams, clips, recordings and Beacons carry the details Google needs to list a video. `robots.txt` lets crawlers fetch their stills and share files and keeps the rest of `/api/` closed.
 - **Sitemap:** public pages, channels with something on them, guilds, public clips, recordings and Beacons, and categories streamed in the last 90 days. An empty category page has nothing of its own, so it stays out.
+- **Streaming guides** (`GUIDES`, one page each under `/help`) answer a question people search for, on any platform first and on S.V.E.R second. Add one only when there is something true and useful to say. Check OBS steps against OBS's own knowledge base, and link other platforms' rules rather than repeat them.
 
 ## Factions (in use)
 

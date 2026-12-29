@@ -18,6 +18,8 @@ import { HOME_TITLE, publicMeta, SITE_DESCRIPTION } from "../lib/seo";
 import { SeasonReveal } from "../components/SeasonReveal";
 import { TerritoryGrid, type BrowseGenre } from "../components/Territories";
 import type { War } from "../lib/war";
+import { RecapReady } from "../components/Recap";
+import type { RecapList } from "../lib/recaps";
 
 export const metadata: Metadata = publicMeta(HOME_TITLE, SITE_DESCRIPTION, "/");
 
@@ -33,12 +35,13 @@ type Home = { live: LiveCard[]; following: LiveCard[]; faction: LiveCard[] | nul
 export default async function Home() {
   const account = await currentAccount();
   const languages = await viewerLanguages();
-  const [homeRes, clipsRes, warRes, browseRes, beaconsRes] = await Promise.all([
+  const [homeRes, clipsRes, warRes, browseRes, beaconsRes, recapsRes] = await Promise.all([
     apiGet<Home>("/api/discovery/home"),
     apiGet<{ clips: VideoCard[] }>("/api/clips/latest"),
     apiGet<War>("/api/factions/war"),
     apiGet<{ genres: BrowseGenre[] }>("/api/discovery/browse"),
     apiGet<{ items: BeaconItem[] }>("/api/beacons/shelf"),
+    account ? apiGet<RecapList>("/api/me/recaps") : null,
   ]);
   const beacons = (beaconsRes.data?.items ?? []).slice(0, 8);
   const home = homeRes.data;
@@ -61,6 +64,7 @@ export default async function Home() {
     {war?.season?.finished && war.season.winners.length
       ? <SeasonReveal war={war} season={war.season} faction={isFaction(viewerFaction) ? viewerFaction : null} signedIn={!!account} />
       : <FrontLine war={war} faction={isFaction(viewerFaction) ? viewerFaction : null} signedIn={!!account} />}
+    {recapsRes?.data?.fresh && <RecapReady period={recapsRes.data.fresh} />}
 
     {!home && <p className="notice" role="alert">Live channels couldn&apos;t be loaded. Please refresh.</p>}
 

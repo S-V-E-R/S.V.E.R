@@ -114,7 +114,7 @@ Decided December 1, 2026 (organizations work, Phase 0). The flag and label are b
 - `sver.tv/{username}/chat` shows only the channel's chat: no top bar, sidebar or footer, in the owner's faction theme. It works from 280 px wide, so it fits a narrow window.
 - Same chat, same rules. Signed-out visitors can read; signing in works as usual. Moderators keep their actions.
 - A **Pop out** button in the chat header opens it in a 400 × 700 window.
-- `?dock=1` is a compact version for an OBS custom browser dock: no header, smaller padding. Creator Studio → Chat explains how to add it in OBS (View → Docks → Custom Browser Docks). Email sign-in works inside the dock. Google may refuse provider sign-in in an embedded browser, and Studio says so.
+- `?dock=1` is a compact version for an OBS custom browser dock: no header, smaller padding. Creator Studio → Chat explains how to add it in OBS (Docks → Custom Browser Docks). Email sign-in works inside the dock. Google may refuse provider sign-in in an embedded browser, and Studio says so.
 - `?overlay=1` is a read-only version for an OBS browser source: transparent background, no input box, messages fade after 30 seconds (an owner setting, 10 to 120 seconds). It shows only what chat already shows publicly. It honors deletions and timeouts.
 - The page can't be framed by other sites, like the rest of S.V.E.R (`X-Frame-Options: DENY`); OBS loads it as a top-level page.
 

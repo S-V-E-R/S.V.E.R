@@ -116,6 +116,8 @@ mod raids;
 mod ravens_eye;
 #[path = "streams/real_media.rs"]
 mod real_media;
+#[path = "streams/recaps.rs"]
+mod recaps;
 #[path = "streams/renewal_stops.rs"]
 mod renewal_stops;
 #[path = "streams/reports.rs"]
@@ -126,6 +128,8 @@ mod resets;
 mod rest;
 #[path = "streams/restream.rs"]
 mod restream;
+#[path = "streams/signing_out.rs"]
+mod signing_out;
 #[path = "streams/skirmish.rs"]
 mod skirmish;
 #[path = "streams/staff_alerts.rs"]
@@ -342,8 +346,13 @@ struct Env {
 /// Commits `tx` once another session waits on it, to test two changes that overlap. If nothing
 /// ever waits, it commits after 20 seconds and the caller's own check fails.
 async fn commit_once_waited_on(e: &Env, mut tx: sqlx::Transaction<'_, sqlx::Postgres>) {
+    until_waited_on(e, &mut tx).await;
+    tx.commit().await.unwrap();
+}
+/// True once another session waits on `tx`; false if none has within 20 seconds.
+async fn until_waited_on(e: &Env, tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> bool {
     let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .unwrap();
     for _ in 0..400 {
@@ -355,11 +364,11 @@ async fn commit_once_waited_on(e: &Env, mut tx: sqlx::Transaction<'_, sqlx::Post
         .await
         .unwrap();
         if waited_on {
-            break;
+            return true;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    tx.commit().await.unwrap();
+    false
 }
 impl Env {
     async fn request(
@@ -1091,6 +1100,25 @@ async fn staff_hear_about_reports() {
     admin.close().await;
     result.unwrap();
 }
+/// Signing out while alerts are queued or sent (tests/streams/signing_out.rs), alone in its
+/// database so nothing else is waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signing_out_during_alerts() {
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    config.staff_push = Default::default();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { signing_out::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
 /// Paid support earning faction influence (tests/streams/subs.rs), against the synthetic Stripe.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn support_influence() {
@@ -1335,6 +1363,7 @@ async fn exercise(e: &Env) {
     plays::exercise(e).await;
     magnet::exercise(e).await;
     analytics::exercise(e).await;
+    recaps::exercise(e).await;
     ravens_eye::exercise(e).await;
     achievements::exercise(e).await;
     lights::exercise(e).await;

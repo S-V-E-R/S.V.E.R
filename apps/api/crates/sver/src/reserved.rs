@@ -18,6 +18,8 @@ pub const RESERVED: &[&str] = &[
     "mfa",
     "account",
     "welcome",
+    "recap",
+    "recaps",
     "api",
     "_next",
     // Planned module routes.

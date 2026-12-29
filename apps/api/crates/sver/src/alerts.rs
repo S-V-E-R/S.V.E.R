@@ -167,7 +167,7 @@ async fn deliver_community(app: &App) -> Res<()> {
     };
     for _ in 0..50 {
         let mut tx = app.db.begin().await?;
-        let row:Option<PushRow>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,n.user_id,n.channel_id,n.kind,n.guild_id,n.payload,({STALE_DM} OR {PUSH_OFF}),n.id FROM push_jobs j JOIN notifications n ON n.id=j.notification_id JOIN push_subscriptions s ON s.id=j.subscription_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")))
+        let row:Option<PushRow>=sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,n.user_id,n.channel_id,n.kind,n.guild_id,n.payload,({STALE_DM} OR {PUSH_OFF}),n.id FROM push_jobs j JOIN notifications n ON n.id=j.notification_id JOIN push_subscriptions s ON s.id=j.subscription_id JOIN users u ON u.id=n.user_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED FOR KEY SHARE OF u SKIP LOCKED LIMIT 1")))
             .fetch_optional(&mut *tx).await?;
         let Some((
             job,
@@ -202,26 +202,32 @@ async fn deliver_community(app: &App) -> Res<()> {
             notification: Some(&notification),
             broadcast: None,
         };
-        let allowed = allowed && alert.ready(app, &mut tx).await?;
+        if !allowed || !alert.ready(app, &mut tx).await? {
+            sqlx::query("DELETE FROM push_jobs WHERE id=$1")
+                .bind(&job)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            continue;
+        }
+        let event = alert.event(&mut tx).await?.0;
+        claim(tx, "push_jobs", vec![job.clone()]).await?;
         let input: Option<Subscription> = sec::unseal(app, "push", &sealed)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok());
         payload["id"] = json!(job);
         payload["tag"] = json!(format!("sver-{kind}-{job}"));
-        let sent = if !allowed {
-            Sent::Accepted
-        } else if let Some(input) = input {
+        let sent = if let Some(input) = input {
             staff_push::send(app, &key, &input, &job, &payload)
                 .await
                 .unwrap_or(Sent::Retry)
         } else {
             Sent::Gone
         };
+        let mut tx = settle(app, vec![user.clone()]).await?;
         match sent {
             Sent::Accepted => {
-                if allowed {
-                    alert.sent(&mut tx).await?;
-                }
+                hold::record(&mut tx, &user, &event).await?;
                 sqlx::query("DELETE FROM push_jobs WHERE id=$1")
                     .bind(&job)
                     .execute(&mut *tx)
@@ -310,6 +316,8 @@ pub async fn fan_out(app: &App) -> Res<()> {
             .bind(rows.0).bind(rows.1).bind(rows.2).bind(&owner).bind(&broadcast).execute(&mut *tx).await?;
         let mut push = pick(1);
         push.extend(guild.iter().filter(|r| r.3).map(|r| r.0.clone()));
+        // Someone with in-site alerts off has no notice above, and their email below needs the account.
+        lock_accounts(&mut tx, &push).await?;
         sqlx::query("INSERT INTO push_jobs(id,subscription_id,broadcast_id) SELECT gen_random_uuid()::text,s.id,$2 FROM push_subscriptions s WHERE s.user_id=ANY($1) ON CONFLICT DO NOTHING")
             .bind(&push).bind(&broadcast).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO expo_push_jobs(id,device_id,broadcast_id) SELECT gen_random_uuid()::text,d.id,$2 FROM expo_devices d WHERE d.user_id=ANY($1) ON CONFLICT DO NOTHING")
@@ -404,7 +412,7 @@ pub async fn deliver(app: &App) -> Res<()> {
     };
     for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let rows: Vec<LiveRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,c.username,c.display_name,{},s.user_id,b.id FROM push_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL JOIN broadcasts b ON b.id=j.broadcast_id JOIN channel_users c ON c.id=b.owner_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 50", via_guild("s.user_id"))))
+        let rows: Vec<LiveRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,s.id,s.subscription,j.attempts,c.username,c.display_name,{},s.user_id,b.id FROM push_jobs j JOIN push_subscriptions s ON s.id=j.subscription_id JOIN users u ON u.id=s.user_id AND u.deleted_at IS NULL JOIN broadcasts b ON b.id=j.broadcast_id JOIN channel_users c ON c.id=b.owner_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED FOR KEY SHARE OF u SKIP LOCKED LIMIT 50", via_guild("s.user_id"))))
             .fetch_all(&mut *tx)
             .await?;
         if rows.is_empty() {
@@ -480,8 +488,10 @@ pub async fn deliver(app: &App) -> Res<()> {
     Ok(())
 }
 /// Puts a group's jobs aside for five minutes and lets go of them before it is sent, so nobody
-/// signing out waits on the push service. If the server stops midway, they are sent again.
-async fn claim(
+/// signing out waits on the push service. If the server stops midway, they are sent again. The
+/// queries that pick jobs also lock each account, and skip one that is signing out: holding an
+/// alert for quiet hours needs that lock, and waiting for it with a job locked could deadlock.
+pub(crate) async fn claim(
     mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
     table: &str,
     jobs: Vec<String>,
@@ -497,13 +507,21 @@ async fn claim(
 }
 /// Opens the transaction that records what a group's sends came to. It locks the accounts first,
 /// as signing out does, so the two can't deadlock and lose the record of the whole group.
-async fn settle(app: &App, users: Vec<String>) -> Res<sqlx::Transaction<'static, sqlx::Postgres>> {
+pub(crate) async fn settle(
+    app: &App,
+    users: Vec<String>,
+) -> Res<sqlx::Transaction<'static, sqlx::Postgres>> {
     let mut tx = app.db.begin().await?;
+    lock_accounts(&mut tx, &users).await?;
+    Ok(tx)
+}
+/// Locks accounts before their devices and jobs, as signing out does, so the two can't deadlock.
+pub(crate) async fn lock_accounts(db: &mut sqlx::PgConnection, users: &[String]) -> Res<()> {
     sqlx::query("SELECT 1 FROM users WHERE id=ANY($1) ORDER BY id FOR KEY SHARE")
         .bind(users)
-        .execute(&mut *tx)
+        .execute(db)
         .await?;
-    Ok(tx)
+    Ok(())
 }
 /// One alert per person in a group sent together: a send counts toward their caps only afterwards,
 /// so a second alert waits for the next group. The same alert to their other devices goes along.
@@ -1006,7 +1024,7 @@ pub async fn deliver_expo(app: &App) -> Res<()> {
     }
     for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let rows: Vec<ExpoRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,d.id,d.token,j.attempts,c.username,c.display_name,n.kind,n.payload,n.user_id,n.channel_id,n.guild_id,({STALE_DM} OR {PUSH_OFF}),{},d.user_id,j.notification_id,j.broadcast_id FROM expo_push_jobs j JOIN expo_devices d ON d.id=j.device_id JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL LEFT JOIN broadcasts b ON b.id=j.broadcast_id LEFT JOIN channel_users c ON c.id=b.owner_id LEFT JOIN notifications n ON n.id=j.notification_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 100", via_guild("d.user_id"))))
+        let rows: Vec<ExpoRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT j.id,d.id,d.token,j.attempts,c.username,c.display_name,n.kind,n.payload,n.user_id,n.channel_id,n.guild_id,({STALE_DM} OR {PUSH_OFF}),{},d.user_id,j.notification_id,j.broadcast_id FROM expo_push_jobs j JOIN expo_devices d ON d.id=j.device_id JOIN users u ON u.id=d.user_id AND u.deleted_at IS NULL LEFT JOIN broadcasts b ON b.id=j.broadcast_id LEFT JOIN channel_users c ON c.id=b.owner_id LEFT JOIN notifications n ON n.id=j.notification_id WHERE j.available_at<=now() ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED FOR KEY SHARE OF u SKIP LOCKED LIMIT 100", via_guild("d.user_id"))))
             .fetch_all(&mut *tx).await?;
         if rows.is_empty() {
             break;

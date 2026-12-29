@@ -198,7 +198,7 @@ function ChatTools({ channel }: { channel: string | null }) {
       </form>
     </Section>
     <Section title="Chat in OBS" intro="Your chat can sit in OBS as a dock you type in, or on stream as an overlay.">
-      <p><strong>Dock:</strong> in OBS choose View → Docks → Custom Browser Docks, name it Chat, and paste <code>{`${location.origin}/${username}/chat?dock=1`}</code>. Sign in with email inside the dock; Google may refuse to sign in inside OBS.</p>
+      <p><strong>Dock:</strong> in OBS choose Docks → Custom Browser Docks, name it Chat, and paste <code>{`${location.origin}/${username}/chat?dock=1`}</code>. Sign in with email inside the dock; Google may refuse to sign in inside OBS.</p>
       <p><strong>Overlay:</strong> add a Browser source with <code>{`${location.origin}/${username}/chat?overlay=1`}</code>. It is read-only with a transparent background; messages fade after the time set in Rules, and deleted messages disappear.</p>
     </Section>
     <Section title="Moderators" intro="Moderators can delete messages, time out and ban chatters, and change these rules. They can't act on you, each other or staff.">

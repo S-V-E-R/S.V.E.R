@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { send } from "../../lib/client-api";
 import { linkPush } from "../../lib/push";
-import { FollowingIcon, SettingsIcon, ShieldIcon, StudioIcon, WalletIcon, HomeIcon } from "./Icons";
+import { ClockIcon, FollowingIcon, SettingsIcon, ShieldIcon, StudioIcon, WalletIcon, HomeIcon } from "./Icons";
 import { forgetObs } from "../../lib/obs-mic";
 
 /**
@@ -34,6 +34,7 @@ export function PlayerMenu({ username, chip }: { username: string; chip: React.R
     [`/${username}`, "My channel", <HomeIcon key="c" />],
     ["/following", "Following", <FollowingIcon key="f" />],
     ["/studio/channel", "Creator Studio", <StudioIcon key="s" />],
+    ["/recap", "Recaps", <ClockIcon key="r" size={18} />],
     ["/wallet", "Valor", <WalletIcon key="v" />],
     ["/settings/profile", "Settings", <SettingsIcon key="t" />],
     ["/account", "Account security", <ShieldIcon key="a" />],
