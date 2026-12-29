@@ -144,6 +144,14 @@ export function videoJsonLd(input: { title: string; description: string; url: st
   };
 }
 
+/** Streaming guides under /help, each its own page so a search can land on it (docs/COPY.md "Search"). */
+export const GUIDES = [
+  { path: "/help/obs-setup", title: "How to set up OBS to stream", description: "Set up OBS Studio step by step: server and stream key, encoder, bitrate, keyframe interval, B-frames, audio and a test before you go live." },
+  { path: "/help/obs-failed-to-connect", title: "OBS says “Failed to connect to server”", description: "Why OBS says “Failed to connect to server” and what to check, in order: server and stream key, VPN, firewall, network settings, and what S.V.E.R needs first." },
+  { path: "/help/obs-lag", title: "OBS stream lagging or dropping frames", description: "Find out whether your network, your encoder or your graphics card is the problem, using OBS's own Stats window, then fix the right one." },
+  { path: "/help/multistream", title: "How to stream to several sites at once", description: "Two ways to multistream from OBS, how much upload speed each needs, and how to send one stream to S.V.E.R and up to three other platforms." },
+] as const;
+
 export type SitemapLists = { channels?: string[]; videos?: { id: string; kind: string }[]; guilds?: string[]; beacons?: string[]; categories?: { id: string; genre: string }[] };
 
 /** Static public pages plus whatever the API listed. Caps live on the API. */
@@ -164,6 +172,7 @@ export function sitemapEntries(lists: SitemapLists): { url: string; changeFreque
     ["/help", "monthly", 0.3],
     ["/help/safety", "monthly", 0.3],
     ["/help/creator-tiers", "monthly", 0.3],
+    ...GUIDES.map(g => [g.path, "monthly", 0.5] as [string, "monthly", number]),
     ["/crowdsync", "weekly", 0.4],
     ["/developers", "monthly", 0.3],
     ["/roadmap", "weekly", 0.3],

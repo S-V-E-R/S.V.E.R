@@ -21,7 +21,7 @@ test("sitemap lists public pages, channels, clips and recordings", () => {
   }).map(entry => entry.url);
   assert.ok(urls.includes("https://sver.tv"));
   assert.ok(urls.includes("https://sver.tv/magnet"));
-  for (const path of ["/crowdsync", "/developers", "/help/safety", "/help/creator-tiers"]) assert.ok(urls.includes(`https://sver.tv${path}`), path);
+  for (const path of ["/crowdsync", "/developers", "/help/safety", "/help/creator-tiers", "/help/obs-setup", "/help/multistream"]) assert.ok(urls.includes(`https://sver.tv${path}`), path);
   assert.ok(urls.includes("https://sver.tv/Ada"));
   assert.ok(!urls.includes("https://sver.tv/bad name"));
   assert.ok(urls.includes("https://sver.tv/clips/11111111-1111-1111-1111-111111111111"));
