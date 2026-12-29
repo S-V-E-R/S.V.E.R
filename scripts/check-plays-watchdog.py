@@ -37,7 +37,7 @@ for at in range(10_000, 10_000 + 2 * 86400, 60):
         reports.append(at)
 starts = [at for at in reports if at - 60 not in reports]
 assert len(restarts) >= 20 and len(starts) == 2 and starts[1] - starts[0] >= 86400, (len(restarts), starts)
-assert len(reports) == 20, "ten minutes each: longer than Core's two, shorter than its hour"
+assert len(reports) == 122, "61 minutes each: past an earlier alert's hour, too short for a second email"
 # The runner's heartbeat: a hung main loop fails even while audio keeps the playlist moving.
 beat = lambda at, mode, changed: {"at": at, "mode": mode, "frame": 7, "changed": changed}  # noqa: E731
 restarts = []
@@ -65,7 +65,7 @@ s, reports = {}, []
 for at in range(0, 2 * 86400, 60):
     mode = "chat" if 3600 <= at < 7200 else "rl"  # An hour of viewers doesn't count as AI time.
     s = watchdog.stalled(s, at, beat(mode, [90, 3, 140]))
-    if s["stall"] and (not reports or at - reports[-1] > 660):
+    if s["stall"] and (not reports or at - reports[-1] > watchdog.REPORT_FOR + 60):
         reports.append(at)
 assert reports == [3 * 3600, 3 * 3600 + 86400], f"reported at two AI hours, then daily: {reports}"
 assert watchdog.stalled(s, 3 * 86400, beat("rl", [90, 3, 141]))["idle"] == 0, "a level-up is progress"

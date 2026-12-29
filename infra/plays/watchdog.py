@@ -22,7 +22,9 @@ ORIGIN_HLS = os.environ.get("PLAYS_ORIGIN_HLS", "http://127.0.0.1:8090/rebuild")
 SERVICE = os.environ.get("PLAYS_SERVICE", "sver-plays")
 RUN_DIR = Path(os.environ.get("PLAYS_RUN_DIR", "/var/run/sver-plays"))
 RESTART_GAP = 300
-REPORT_FOR = 600  # Longer than Core's two minutes, shorter than its hour: one email.
+# Core emails at most once an hour, after two minutes of a problem: an hour and a minute gets a report
+# past an earlier alert without a second email.
+REPORT_FOR = 3660
 REPEATS = 3  # This many restarts within a day is a problem of its own.
 DAY = 86400
 UNKNOWN = "unknown"  # Core couldn't be asked; restarting the game wouldn't help.
@@ -125,7 +127,7 @@ def check(state, sequence, now, restart, runner=None):
     failures = state.get("failures", 0) + 1 if reason else 0
     broken = state.get("broken", False) and bool(reason)  # A restart didn't help, so far.
     restarts = [at for at in state.get("restarts", []) if now - at < DAY]
-    repeats_at = state.get("repeats_at", 0)
+    repeats_at = state.get("repeats_at", -DAY)
     restarting = failures >= 2 and now - max(restarts, default=0) >= RESTART_GAP
     if restarting:
         restarts, failures = [*restarts, now], 0
