@@ -15,6 +15,8 @@ pub const SCOPE: &str = "https://www.googleapis.com/auth/youtube";
 pub struct Google {
     reads: usize,
     quota: bool,
+    /// The streamer took S.V.E.R's access back in their Google Account.
+    removed: bool,
     posted: Vec<Value>,
     revoked: Vec<String>,
 }
@@ -64,6 +66,15 @@ fn google(g: Shared) -> Router {
             "/token",
             post(|| async {
                 Json(json!({"access_token":"yt-fresh","token_type":"Bearer","expires_in":3600,"scope":SCOPE}))
+            }),
+        )
+        .route(
+            "/yt/channels",
+            get(|State(g): State<Shared>| async move {
+                if g.lock().unwrap().removed {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                Json(json!({"items":[{"id":"UCowner","snippet":{"customUrl":"@renamed","title":"Streamer"}}]})).into_response()
             }),
         )
         .route(
@@ -294,6 +305,31 @@ pub async fn exercise(e: &Env, g: Shared) {
     pass(e).await;
     let (status, _, chat, page) = account(e).await;
     assert_eq!((status.as_str(), chat, page), ("idle", None, None));
+
+    // Every week a link is confirmed with YouTube, off air too, and its handle refreshed.
+    let handle = || async {
+        sqlx::query_scalar::<_, String>("SELECT handle FROM linked_chat_accounts WHERE owner_id='stream-owner' AND platform='youtube'")
+            .fetch_optional(&e.app.db).await.unwrap()
+    };
+    pass(e).await;
+    assert_eq!(handle().await.as_deref(), Some("@streamer"), "not due yet");
+    let age = "UPDATE linked_chat_accounts SET checked_at=now()-interval '8 days'";
+    e.sql(age).await;
+    pass(e).await;
+    assert_eq!(handle().await.as_deref(), Some("@renamed"));
+    // Access taken back at Google is noticed by that check, and the link is deleted a week later.
+    g.lock().unwrap().removed = true;
+    e.sql(age).await;
+    pass(e).await;
+    assert_eq!(account(e).await.0, "revoked");
+    pass(e).await;
+    assert!(handle().await.is_some());
+    e.sql("UPDATE linked_chat_accounts SET status_at=now()-interval '8 days'")
+        .await;
+    pass(e).await;
+    assert_eq!(handle().await, None);
+    g.lock().unwrap().removed = false;
+    save(SCOPE).await.unwrap();
 
     // Unlinking deletes the tokens and revokes the access at Google.
     let mine = e

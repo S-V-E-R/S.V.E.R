@@ -121,6 +121,7 @@ pub(super) async fn tick(app: &App) -> Res<()> {
     if crate::switches::off(&mut *app.db.acquire().await?, "linked_chat_youtube").await? {
         return Ok(());
     }
+    recheck(app, p).await?;
     type Row = (
         String,
         String,
@@ -179,6 +180,45 @@ pub(super) async fn tick(app: &App) -> Res<()> {
         sqlx::query("UPDATE linked_chat_accounts SET page_token=$2 WHERE owner_id=$1 AND platform='youtube'")
             .bind(&owner).bind(body["nextPageToken"].as_str()).execute(&app.db).await?;
         settle(app, &owner, "connected", None, wait).await?;
+    }
+    Ok(())
+}
+/// YouTube's rules on kept data: a link whose access ended is deleted a week later, and every other
+/// one is confirmed weekly, with its handle refreshed. One link a pass; a failed check waits a day.
+async fn recheck(app: &App, p: &Provider) -> Res<()> {
+    sqlx::query("DELETE FROM linked_chat_accounts WHERE platform='youtube' AND status='revoked' AND coalesce(status_at,created_at)<now()-interval '7 days'")
+        .execute(&app.db).await?;
+    let due: Option<(String, String)> = sqlx::query_as("UPDATE linked_chat_accounts SET checked_at=now()-interval '6 days' WHERE platform='youtube' AND owner_id=(
+            SELECT owner_id FROM linked_chat_accounts WHERE platform='youtube' AND status<>'revoked' AND checked_at<now()-interval '7 days' ORDER BY checked_at LIMIT 1)
+        RETURNING owner_id,subject")
+        .fetch_optional(&app.db).await?;
+    let Some((owner, subject)) = due else {
+        return Ok(());
+    };
+    let query = [("part", "snippet"), ("mine", "true")];
+    match call(
+        app,
+        p,
+        &owner,
+        reqwest::Method::GET,
+        "/channels",
+        &query,
+        None,
+    )
+    .await
+    {
+        Read::Ok(body) => {
+            let channel = &body["items"][0];
+            let handle = channel["snippet"]["customUrl"]
+                .as_str()
+                .or(channel["snippet"]["title"].as_str());
+            if channel["id"].as_str() == Some(subject.as_str()) {
+                sqlx::query("UPDATE linked_chat_accounts SET handle=coalesce($2,handle),checked_at=now() WHERE owner_id=$1 AND platform='youtube'")
+                    .bind(&owner).bind(handle).execute(&app.db).await?;
+            }
+        }
+        Read::Revoked => failed(app, &owner, Read::Revoked).await?,
+        _ => {}
     }
     Ok(())
 }
