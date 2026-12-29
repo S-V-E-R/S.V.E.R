@@ -52,7 +52,7 @@ export default function ObsSetup() {
       <h2>Add your alerts and chat</h2>
       <ul>
         <li><strong>Alerts:</strong> make a link in <Link href="/studio/overlays">Creator Studio → Alerts &amp; overlays</Link> and add it to OBS as a Browser source.</li>
-        <li><strong>Studio inside OBS:</strong> choose View → Docks → Custom Browser Docks, name it S.V.E.R and paste <code>https://sver.tv/dock</code>. Add another named Chat with <code>https://sver.tv/your-name/chat?dock=1</code>. Sign in with email inside the dock.</li>
+        <li><strong>Studio inside OBS:</strong> choose Docks → Custom Browser Docks, name it S.V.E.R and paste <code>https://sver.tv/dock</code>. Add another named Chat with <code>https://sver.tv/your-name/chat?dock=1</code>. Sign in with email inside the dock.</li>
       </ul>
     </section>
   </Guide>;

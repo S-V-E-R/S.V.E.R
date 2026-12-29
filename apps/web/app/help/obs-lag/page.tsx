@@ -20,7 +20,7 @@ export default function ObsLag() {
       <h2>Fix dropped frames</h2>
       <ol>
         <li>Use a network cable instead of Wi-Fi.</li>
-        <li>Lower Video Bitrate in Settings → Output. About 75% of your steady upload speed is a sensible ceiling.</li>
+        <li>Lower the bitrate in Settings → Output. About 75% of your steady upload speed is a sensible ceiling.</li>
         <li>Pause downloads, cloud backups and other uploads on your network.</li>
         <li>Turn off your VPN, and any “network boost” software that came with your PC.</li>
         <li>Restart your modem and router, and update your network driver.</li>
