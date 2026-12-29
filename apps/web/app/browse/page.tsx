@@ -26,7 +26,7 @@ export async function generateMetadata({ searchParams }: { searchParams: Promise
   // Canonical keeps only genre and category; a category's canonical genre is the one that owns it.
   const genre = category ? genres.find(g => g.categories.includes(category)) : genres.find(g => g.id === params.genre);
   const name = category?.name ?? genre?.name;
-  if (!genre || !name) return publicMeta("Browse | S.V.E.R", "Live streams by category. Every channel gets a turn. Nothing here is ordered by viewer count.", "/browse");
+  if (!genre || !name) return publicMeta("Browse live streams | S.V.E.R", "Live streams by category. Every channel gets a turn. Nothing here is ordered by viewer count.", "/browse");
   const canonical = new URLSearchParams({ genre: genre.id });
   if (category) canonical.set("category", category.id);
   return publicMeta(`${name} live streams | S.V.E.R`, `Live ${name} streams on S.V.E.R. Every channel gets a turn. Nothing here is ordered by viewer count.`, `/browse?${canonical}`);

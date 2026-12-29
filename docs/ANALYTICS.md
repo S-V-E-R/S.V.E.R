@@ -10,9 +10,9 @@ Added November 3, 2026 at Joe's direction (`analytics.rs`, migration 0155). Deep
 
 - **Totals only.** A streamer never sees who watched; the smallest thing shown is a count.
 - **Real viewers only.** A visit counts once viewer integrity (Module 3) rated its session Counted or Trusted. Pending and Excluded sessions are recorded but never shown.
-- **Never used for anything else.** Analytics don't feed discovery, MAGNet, faction influence, creator tiers or money. A source the browser claims can't earn anything, so it can't be gamed for gain.
+- **Never used for anything else.** Analytics don't feed discovery, MAGNet, faction influence, creator tiers or money. The one other use is each person's own recap ([RECAPS.md](RECAPS.md)). A source the browser claims can't earn anything, so it can't be gamed for gain.
 - **Small groups are combined.** Devices, countries and ages show a group only when it has 10 or more viewers, and they and the viewing-hours heatmap are withheld below 10 viewers (Audience, below).
-- **Kept 90 days**, then deleted by the jobs loop: visits and follows lost. Deleting an account deletes its visits as a viewer. Daily totals per channel are kept longer (below).
+- **Kept 90 days**, then deleted by the jobs loop: visits and follows lost. Deleting an account deletes its visits as a viewer. Each signed-in viewer's own monthly totals are kept for their recaps ([RECAPS.md](RECAPS.md)). Daily totals per channel are kept longer (below).
 
 ## Visits
 

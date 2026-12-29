@@ -917,7 +917,8 @@ async fn admin_end(
     admin_list(State(app), jar).await
 }
 
-/// Usernames, public videos and guilds for the sitemap. Empty profiles stay out.
+/// Usernames, public videos, Beacons, guilds and categories for the sitemap. Empty profiles stay out,
+/// and so do categories nobody has streamed in the last 90 days: those pages have nothing of their own.
 /// ponytail: 10,000 of each; a sitemap index if the directory outgrows that.
 async fn sitemap(State(app): State<App>) -> Res<Json<Value>> {
     let channels: Vec<String> = sqlx::query_scalar("SELECT c.username FROM channel_users c WHERE c.eligible AND (c.bio<>'' OR c.avatar_key IS NOT NULL OR c.banner_key IS NOT NULL OR EXISTS(SELECT 1 FROM broadcasts b WHERE b.owner_id=c.id) OR EXISTS(SELECT 1 FROM videos v WHERE v.owner_id=c.id AND v.visibility='PUBLIC' AND v.status='READY' AND v.approval='APPROVED' AND NOT v.mature AND (v.expires_at IS NULL OR v.expires_at>now()))) ORDER BY lower(c.username) LIMIT 10000")
@@ -929,8 +930,13 @@ async fn sitemap(State(app): State<App>) -> Res<Json<Value>> {
     )
     .fetch_all(&app.db)
     .await?;
+    let categories: Vec<(String, String)> = sqlx::query_as("SELECT c.id, c.genre FROM stream_categories c WHERE c.active AND EXISTS(SELECT 1 FROM broadcast_categories b WHERE b.category_id=c.id AND coalesce(b.ended_at,now())>now()-interval '90 days') ORDER BY c.id LIMIT 5000")
+        .fetch_all(&app.db).await?;
+    let beacons = crate::beacons::listed(&mut *app.db.acquire().await?).await?;
     Ok(Json(json!({
         "channels": channels,
+        "beacons": beacons,
+        "categories": categories.into_iter().map(|(id, genre)| json!({"id": id, "genre": genre})).collect::<Vec<_>>(),
         "videos": videos.into_iter().map(|(id, kind)| json!({"id": id, "kind": kind})).collect::<Vec<_>>(),
         "guilds": guilds,
     })))

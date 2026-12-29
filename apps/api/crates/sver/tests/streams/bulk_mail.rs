@@ -131,6 +131,25 @@ pub async fn exercise(e: &Env) {
     e.sql("UPDATE mail_days SET day=day-1").await;
     sver::jobs::send_mail(&small).await;
     assert!(left(e).await.is_empty());
+
+    // A group that filled go-live email's share and failed once still goes out after more account
+    // email, under the same key, and nothing new joins it.
+    e.sql("DELETE FROM mail_days").await;
+    sent.lock().unwrap().clear();
+    *down.lock().unwrap() = true;
+    for i in 0..8 {
+        queue(e, &format!("full-{i}"), &format!("fan{i}"), true).await;
+    }
+    sver::jobs::send_mail(&small).await;
+    *down.lock().unwrap() = false;
+    queue(e, "reset", "old-member", false).await;
+    e.sql("UPDATE mail_jobs SET available_at=now()").await;
+    sver::jobs::send_mail(&small).await;
+    let requests = std::mem::take(&mut *sent.lock().unwrap());
+    let sizes: Vec<usize> = requests.iter().map(|r| r.1.len()).collect();
+    assert_eq!(sizes, [6, 1, 6], "{requests:?}");
+    assert_eq!(requests[0], requests[2]);
+    assert_eq!(left(e).await.len(), 2);
     e.sql("DELETE FROM mail_jobs").await;
     server.abort();
 }

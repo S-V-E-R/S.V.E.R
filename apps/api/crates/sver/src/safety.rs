@@ -276,11 +276,11 @@ pub async fn report(
     }
     if crate::videos::review::is_video(&input.target_type) {
         let video = crate::videos::load(&mut tx, &input.target_id).await?;
-        crate::videos::accessible(&app, &video, Some(&user), true).await?;
+        crate::videos::accessible_in(&mut tx, &video, Some(&user), true).await?;
     }
     if input.target_type == "beacon" {
         let beacon = crate::beacons::load(&mut tx, &input.target_id).await?;
-        crate::beacons::accessible(&app, &beacon, Some(&user), true).await?;
+        crate::beacons::accessible_in(&mut tx, &beacon, Some(&user), true).await?;
     }
     // A direct message's evidence is sealed (docs/COMMUNITY.md "Direct messages").
     let target = if input.target_type == "dm_message" {

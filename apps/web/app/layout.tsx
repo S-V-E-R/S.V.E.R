@@ -19,7 +19,7 @@ import { ModeratingSide } from "../components/Moderating";
 import { currentAccount, hasAlerts, moderatedChannels, seesUrgentRemovals } from "./session";
 import { JsonLd } from "../components/JsonLd";
 import { ReferralCapture } from "../components/ReferralCapture";
-import { DEFAULT_IMAGE, SITE_DESCRIPTION, websiteJsonLd } from "../lib/seo";
+import { DEFAULT_IMAGE, HOME_TITLE, SITE_DESCRIPTION, websiteJsonLd } from "../lib/seo";
 import "./globals.css";
 import "../styles/profiles.css";
 import "../styles/design.css";
@@ -35,11 +35,11 @@ const barlowCondensed = Barlow_Condensed({ subsets: ["latin"], weight: ["600", "
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://sver.tv"),
-  title: "S.V.E.R — Find Your People. Forge Your Legacy.",
+  title: HOME_TITLE,
   description: SITE_DESCRIPTION,
   applicationName: "S.V.E.R",
-  openGraph: { siteName: "S.V.E.R", title: "S.V.E.R — Find Your People. Forge Your Legacy.", description: SITE_DESCRIPTION, url: "https://sver.tv", type: "website", images: [{ url: DEFAULT_IMAGE, width: 1200, height: 630, alt: "S.V.E.R" }] },
-  twitter: { card: "summary_large_image", title: "S.V.E.R — Find Your People. Forge Your Legacy.", description: SITE_DESCRIPTION, images: [DEFAULT_IMAGE] },
+  openGraph: { siteName: "S.V.E.R", title: HOME_TITLE, description: SITE_DESCRIPTION, url: "https://sver.tv", type: "website", images: [{ url: DEFAULT_IMAGE, width: 1200, height: 630, alt: "S.V.E.R" }] },
+  twitter: { card: "summary_large_image", title: HOME_TITLE, description: SITE_DESCRIPTION, images: [DEFAULT_IMAGE] },
   robots: { index: true, follow: true },
 };
 

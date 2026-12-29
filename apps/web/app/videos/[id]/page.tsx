@@ -8,7 +8,7 @@ import { videoJsonLd } from "../../../lib/seo";
 import type { VideoPage } from "../../../lib/videos";
 import { currentAccount } from "../../session";
 
-type Share = { kind: string; title: string; author_name: string; author_url: string; url: string; embed: string; mp4: string | null; thumbnail: string | null };
+type Share = { kind: string; title: string; author_name: string; author_url: string; url: string; embed: string; mp4: string | null; thumbnail: string | null; uploaded_at?: string; expires_at?: string | null; duration_ms?: number };
 
 const loadShare = cache(async (id: string) => apiGet<Share>(`/api/videos/${encodeURIComponent(id)}/share`));
 
@@ -37,7 +37,7 @@ export default async function Recording({ params }: { params: Promise<{ id: stri
   const preview = share.data;
   const kind = preview?.kind === "CLIP" ? "clip" : preview?.kind === "HIGHLIGHT" ? "highlight" : "recording";
   return <>
-    {preview && <JsonLd data={videoJsonLd({ title: preview.title, description: `A ${kind} from ${preview.author_name} on S.V.E.R`, url: preview.url, thumbnail: preview.thumbnail, embed: preview.embed, authorName: preview.author_name, authorUrl: preview.author_url })} />}
+    {preview && <JsonLd data={videoJsonLd({ title: preview.title, description: `A ${kind} from ${preview.author_name} on S.V.E.R`, url: preview.url, thumbnail: preview.thumbnail, uploaded: preview.uploaded_at, expires: preview.expires_at, seconds: (preview.duration_ms ?? 0) / 1000, file: preview.mp4, embed: preview.embed, authorName: preview.author_name, authorUrl: preview.author_url })} />}
     <VideoWatch key={id} id={id} initial={result.data} credit={account?.username ?? null} />
   </>;
 }

@@ -228,8 +228,8 @@ export default function StreamStudio() {
       {data.credential && !data.credential.revoked && <button type="button" className="quiet danger-text" disabled={busy} onClick={stop}>Stop stream and revoke key</button>}
     </Section>
     <Section title="OBS setup and input health" intro="Use H.264 video and AAC audio, turn B-frames off, and set a one-second keyframe interval.">
-      <p>Start testing at 6 Mbps video and 160 Kbps audio, up to 1080p60. The bitrate recommendation is provisional while delivery testing continues. Step-by-step OBS setup and fixes for common problems are in <Link href="/help#obs-setup">Help</Link>; <Link href="/help#start-streaming">Start streaming on S.V.E.R</Link> also covers restreaming and alerts.</p>
-      <p><strong>Studio inside OBS:</strong> choose View → Docks → Custom Browser Docks, name it S.V.E.R and paste <code>{`${location.origin}/dock`}</code>. It shows whether you&apos;re live, viewers and these readings, and lets you change the title and category, mark a highlight and test alerts. Sign in with email inside the dock.</p>
+      <p>Start testing at 6 Mbps video and 160 Kbps audio, up to 1080p60. The bitrate recommendation is provisional while delivery testing continues. <Link href="/help/obs-setup">Set up OBS step by step</Link>, or fix <Link href="/help/obs-failed-to-connect">a failed connection</Link> or <Link href="/help/obs-lag">a stream that lags</Link>. <Link href="/help#start-streaming">Start streaming on S.V.E.R</Link> also covers restreaming and alerts.</p>
+      <p><strong>Studio inside OBS:</strong> choose Docks → Custom Browser Docks, name it S.V.E.R and paste <code>{`${location.origin}/dock`}</code>. It shows whether you&apos;re live, viewers and these readings, and lets you change the title and category, mark a highlight and test alerts. Sign in with email inside the dock.</p>
       <dl className="setup">
         <div><dt>Video / audio</dt><dd>{health.video_codec ?? "Not measured"} / {health.audio_codec ?? "Not measured"}</dd></div>
         <div><dt>Resolution</dt><dd>{health.width && health.height ? health.width + " × " + health.height : "Not measured"}</dd></div>

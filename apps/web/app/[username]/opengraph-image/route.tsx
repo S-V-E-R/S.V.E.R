@@ -1,9 +1,7 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
 import { ImageResponse } from "next/og";
-import sharp from "sharp";
 import { apiOrigin } from "../../../lib/server-api";
 import { factionInfo } from "../../../lib/factions";
+import { cardFonts, clip, corners, pngUrl, THEMES } from "../../../lib/share-card";
 import type { Channel } from "../../../lib/types";
 
 // The channel's share card: what X, Discord, Bluesky and messages show for a sver.tv/{name} link.
@@ -17,31 +15,22 @@ export const revalidate = 60;
 // No channels are built ahead; each card renders on first request, then is cached like the rest.
 export function generateStaticParams() { return []; }
 
-const THEMES = {
-  neutral: { accent: "#C9CED6", light: "#ECEEF2", deep: "#12151C" },
-  myria: { accent: "#FF9A1F", light: "#FFC56E", deep: "#2A1604" },
-  aetheron: { accent: "#A68BFF", light: "#D3C6FF", deep: "#1C1038" },
-  glint: { accent: "#E9C35A", light: "#F8E6A8", deep: "#0A1A3C" },
-};
-const font = (file: string) => readFile(join(process.cwd(), "assets/fonts", file));
-const clip = (text: string, max: number) => text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
-/** Media is WebP, which the card renderer can't draw: re-encode it as a PNG data URL (null on any failure, so the initial shows). */
+/** The avatar as a PNG data URL (null on any failure, so the initial shows). */
 async function png(url: string | undefined) {
   if (!url) return null;
   try {
     const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) return null;
-    const image = await sharp(Buffer.from(await response.arrayBuffer())).png().toBuffer();
-    return `data:image/png;base64,${image.toString("base64")}`;
+    return await pngUrl(Buffer.from(await response.arrayBuffer()));
   } catch { return null; }
 }
 
 export async function GET(_request: Request, { params }: { params: Promise<{ username: string }> }) {
   const { username } = await params;
-  const [{ status, data }, cinzel, barlow, barlowBold] = await Promise.all([
+  const [{ status, data }, fonts] = await Promise.all([
     fetch(`${apiOrigin()}/api/channels/${encodeURIComponent(username)}?tab=1`, { signal: AbortSignal.timeout(3000) })
       .then(async r => ({ status: r.status, data: r.ok ? (await r.json()) as Channel : null })).catch(() => ({ status: 0, data: null })),
-    font("Cinzel-Bold.ttf"), font("Barlow-Regular.ttf"), font("Barlow-SemiBold.ttf"),
+    cardFonts(),
   ]);
   // A plain route, not the opengraph-image file convention, so 404 pages under [username] carry no card;
   // real channels name it in channelMetadata (lib/channel.ts).
@@ -51,11 +40,9 @@ export async function GET(_request: Request, { params }: { params: Promise<{ use
   const faction = c?.faction ? factionInfo(c.faction) : null;
   const avatar = await png(c?.avatar?.["400"]);
   const bio = c?.bio?.trim() ? clip(c.bio.trim().replace(/\s+/g, " "), 150) : "Live on S.V.E.R. Come find your people.";
-  // Corner brackets (docs/DESIGN.md "Framed panel"), drawn as two borders on a square.
-  const corner = (top: boolean, left: boolean) => <div style={{ position: "absolute", [top ? "top" : "bottom"]: 28, [left ? "left" : "right"]: 28, width: 44, height: 44, display: "flex", borderColor: t.accent, borderStyle: "solid", borderWidth: 0, [top ? "borderTopWidth" : "borderBottomWidth"]: 4, [left ? "borderLeftWidth" : "borderRightWidth"]: 4 }} />;
   return new ImageResponse(
     <div style={{ display: "flex", width: "100%", height: "100%", position: "relative", background: `linear-gradient(135deg, ${t.deep} 0%, #07080B 70%)`, color: "#F2F0EA", fontFamily: "Barlow" }}>
-      {corner(true, true)}{corner(true, false)}{corner(false, true)}{corner(false, false)}
+      {corners(t.accent)}
       <div style={{ position: "absolute", top: 56, right: 72, display: "flex", fontFamily: "Cinzel", fontSize: 34, letterSpacing: 4, color: t.light }}>S.V.E.R</div>
       {c ? <div style={{ display: "flex", alignItems: "center", gap: 56, padding: "0 96px", width: "100%" }}>
         <div style={{ display: "flex", flexShrink: 0, width: 280, height: 280, borderRadius: 140, border: `6px solid ${t.accent}`, padding: 8, background: "#07080B" }}>
@@ -84,11 +71,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ use
     </div>,
     {
       ...size,
-      fonts: [
-        { name: "Cinzel", data: cinzel, weight: 700 },
-        { name: "Barlow", data: barlow, weight: 400 },
-        { name: "Barlow", data: barlowBold, weight: 600 },
-      ],
+      fonts,
     },
   );
 }

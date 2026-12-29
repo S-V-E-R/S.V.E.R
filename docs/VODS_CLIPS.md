@@ -42,7 +42,7 @@ Live streams are recorded so people can catch up. Streamers keep their best mome
 - **Who can clip:** by default, any signed-in viewer. Streamers can change this to Followers, Subscribers, Mods, or Off. Signed-out visitors can't clip. Accounts with a chat ban or timeout on the channel can't clip it.
 - **Length:** 5–60 seconds; the default is the last 30 seconds. The clip editor lets the viewer drag the start and end within the last 2 minutes of the live stream, or anywhere in a VOD or Highlight.
 - **Clipping still works with recording off.** The worker keeps a rolling 2-minute window of segments for clipping only, and deletes them as they age out.
-- **Rate limits:** per viewer per hour and per channel. Exact numbers live in the private tuning config.
+- **Rate limits:** per viewer per hour and per channel. Exact numbers live in the private tuning config. Only clips that are made count; a refused attempt does not.
 - **Processing:** a background job joins the clip's segments into one MP4 with no re-encode (the 1-second keyframe interval keeps cuts clean) and takes a thumbnail. A single file is what link previews and embeds need.
 - **Titles** are up to 100 characters and go through the same automod as chat.
 - **Optional approval:** streamers can require approval before clips go public. Clips by the streamer, their mods and their editors skip the queue, and only those people can approve or reject one (December 26, 2026; before, S.V.E.R staff could too). Editors here are the ones added in Studio → Videos & clips. Staff can watch a waiting clip and act on reports. Every approval and rejection is logged. Rejecting deletes the clip, so it works only while the clip is waiting for approval.
