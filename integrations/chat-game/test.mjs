@@ -12,17 +12,27 @@ assert.equal(race.chat(line("host", "Streamer", "!start")), "Nobody has joined y
 race.chat(line("a", "Ann", "!play"));
 race.chat(line("a", "AnnRenamed", " !PLAY 7"));
 race.chat(line("b", "Bo", "!play"));
-race.chat({ ...line("c", "Cy", "!play"), outside: { platform: "twitch" } });
+const linked = (platform, sender_id, name, body) => ({ author: { username: null, display_name: name }, body, outside: { platform, sender_id, name } });
+race.chat(linked("twitch", "7", "Cy", "!play"));
+race.chat(linked("twitch", "7", "CyRenamed", "!play"));
+race.chat(linked("youtube", "7", "@Cy", "!play"));
+race.chat(linked("bot", "bot", "Channel bot", "!play"));
+race.chat(linked("twitch", null, "Nobody", "!play"));
 race.chat({ author: { username: null }, body: "!play" });
 race.chat(line("d", "Di", "!playing"));
-assert.deepEqual([...race.players], [["a", "AnnRenamed"], ["b", "Bo"]], "one entry a person, S.V.E.R accounts only");
+assert.deepEqual([...race.players], [["a", "AnnRenamed"], ["b", "Bo"], ["twitch:7", "CyRenamed (Twitch)"], ["youtube:7", "Cy (YouTube)"]], "one entry a person on each platform, never the bot");
+assert.equal(race.chat(linked("twitch", "host", "Streamer", "!start")), null, "a linked chat can't pose as the streamer");
 assert.equal(race.chat(line("b", "Bo", "!start")), null, "only the streamer starts");
-assert.equal(race.chat(line("host", "Streamer", "!start")), "Winner: AnnRenamed, against 1 other! Wins so far: 1.");
+assert.equal(race.chat(line("host", "Streamer", "!start")), "Winner: AnnRenamed, against 3 others! Wins so far: 1.");
 assert.equal(race.players.size, 0);
 race.chat(line("a", "Ann3", "!play"));
 assert.equal(race.chat(line("host", "Streamer", "!start")), "Winner: Ann3, against 0 others! Wins so far: 2.", "wins follow a rename");
 race.chat(line("e", "!giveaway end", "!play"));
 assert.ok(!race.chat(line("host", "Streamer", "!start")).startsWith("!"), "a name can't run a command as the streamer");
+
+race.chat(linked("kick", "8", "https://bad.example/x", "!play"));
+race.chat(linked("kick", "9", "@", "!play"));
+assert.deepEqual([...race.players.values()], ["https bad example x (Kick)", "Someone (Kick)"], "a linked name can't post a link or mention anyone");
 
 // End to end: subscribes, takes joins, posts the winner, and subscribes again after a drop.
 const calls = [];
