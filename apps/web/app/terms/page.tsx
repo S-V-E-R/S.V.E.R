@@ -16,6 +16,7 @@ export default function TermsPage() {
   ]} sections={[
     { title: "Using S.V.E.R", content: <>
       <p>These Terms govern your use of SVER.TV and its related services (the Platform). By creating an account or using the Platform, you agree to these Terms and our <Link href="/guidelines">Community Guidelines</Link>. Our <Link href="/privacy">Privacy Policy</Link> explains how we handle your information. If you do not agree to these Terms, do not use the Platform.</p>
+      <p>Linked chat from YouTube uses YouTube API Services. By linking a YouTube channel to S.V.E.R, you agree to be bound by the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube Terms of Service</a>.</p>
     </> },
     { title: "Your account", content: <>
       <ul>
