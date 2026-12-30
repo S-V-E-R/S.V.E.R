@@ -114,7 +114,7 @@ pub(super) async fn advance(db: &mut PgConnection, tuning: &Tuning, at: DateTime
         let due: Option<Week> = sqlx::query_as("SELECT * FROM faction_weeks WHERE season_id=$1 AND completed_at IS NULL AND ends_at<=$2 ORDER BY ends_at LIMIT 1")
             .bind(season.id).bind(at).fetch_optional(&mut *db).await?;
         if let Some(week) = due {
-            checkpoint(db, tuning, &season, &week, at).await?;
+            checkpoint(db, tuning, &week, at).await?;
             if week.ends_at < season.ends_at {
                 let next = create_week(db, &season, week.ends_at).await?;
                 elect(db, week.id, next).await?;
@@ -176,12 +176,15 @@ pub(super) async fn standings(
         .bind(week.season_id).fetch_all(&mut *db).await?;
     let members: Vec<Value> = FACTIONS.iter().map(|f| json!({"faction":f,"active_members":active.iter().find(|(a,_)| a==f).map_or(0,|(_,n)|*n)})).collect();
     let rows: Vec<Value> = genres.into_iter().map(|(id,name,home,holder,position,neighbors,map_q,map_r,capital)| {
-        let scores: Vec<Value> = FACTIONS.iter().map(|f| {
+        let scores: Vec<(&str,(i64,i64))> = FACTIONS.iter().map(|f| {
             let raw=totals.iter().find(|(g,a,_)| g==&id && a==f).map_or(0,|(_,_,n)| *n);
             let divisor=active.iter().find(|(a,_)| a==f).map_or(0,|(_,n)|*n).max(tuning.minimum_divisor);
-            json!({"faction":f,"influence":raw,"score":raw as f64/divisor as f64})
+            (*f,(raw,divisor))
         }).collect();
-        json!({"id":id,"name":name,"home":home,"holder":holder,"position":position,"neighbors":neighbors,"map":map_q.zip(map_r).map(|(q,r)| json!({"q":q,"r":r})),"capital":capital,"scores":scores})
+        // Who takes the genre if the week ends on these scores. It changes hands only at the checkpoint.
+        let pending = taker(tuning, holder.as_deref(), &scores);
+        let scores: Vec<Value> = scores.iter().map(|(f,(raw,divisor))| json!({"faction":f,"influence":raw,"score":*raw as f64 / *divisor as f64})).collect();
+        json!({"id":id,"name":name,"home":home,"holder":holder,"position":position,"neighbors":neighbors,"map":map_q.zip(map_r).map(|(q,r)| json!({"q":q,"r":r})),"capital":capital,"scores":scores,"pending":pending})
     }).collect();
     Ok(json!({"genres":rows,"factions":members}))
 }
@@ -191,79 +194,55 @@ fn beats(a: (i64, i64), b: (i64, i64), margin: i64) -> bool {
     i128::from(a.0) * i128::from(b.1) * 10_000
         > i128::from(b.0) * i128::from(a.1) * i128::from(10_000 + margin)
 }
+/// The faction that takes a genre from `holder` on these (influence, divisor) scores, if any. The
+/// live standings and the checkpoint both use it, so a pending flip is the flip that would happen.
+fn taker<'a>(
+    tuning: &Tuning,
+    holder: Option<&str>,
+    scores: &[(&'a str, (i64, i64))],
+) -> Option<&'a str> {
+    scores
+        .iter()
+        .find(|(f, score)| {
+            if holder == Some(*f) || score.0 == 0 {
+                return false;
+            }
+            if holder.is_none() && score.0 < tuning.neutral_minimum {
+                return false;
+            }
+            scores.iter().all(|(other, other_score)| {
+                other == f
+                    || beats(
+                        *score,
+                        *other_score,
+                        if holder.is_none() || holder == Some(*other) {
+                            tuning.flip_margin_bps
+                        } else {
+                            0
+                        },
+                    )
+            })
+        })
+        .map(|(f, _)| *f)
+}
 async fn checkpoint(
     db: &mut PgConnection,
     tuning: &Tuning,
-    season: &Season,
     week: &Week,
     at: DateTime<Utc>,
 ) -> Res<()> {
-    let active: Vec<(String,i64)> = sqlx::query_as("SELECT i.faction,count(DISTINCT i.user_id) FROM faction_influence i JOIN faction_members m ON m.user_id=i.user_id AND m.faction=i.faction WHERE i.points>0 AND i.happened_at >= $1-interval '14 days' AND i.happened_at<$1 GROUP BY i.faction")
-        .bind(week.ends_at).fetch_all(&mut *db).await?;
-    let totals: Vec<(String,String,i64)> = sqlx::query_as("SELECT genre,faction,sum(points)::bigint FROM faction_influence WHERE week_id=$1 GROUP BY genre,faction")
-        .bind(week.id).fetch_all(&mut *db).await?;
-    let territories: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT genre,holder FROM faction_territories WHERE season_id=$1 ORDER BY genre",
-    )
-    .bind(season.id)
-    .fetch_all(&mut *db)
-    .await?;
     let mut result = standings(db, tuning, week, week.ends_at).await?;
-    for (genre, holder) in territories {
-        let scores: Vec<(&str, (i64, i64))> = FACTIONS
-            .iter()
-            .map(|f| {
-                (
-                    *f,
-                    (
-                        totals
-                            .iter()
-                            .find(|(g, a, _)| g == &genre && a == f)
-                            .map_or(0, |(_, _, n)| *n),
-                        active
-                            .iter()
-                            .find(|(a, _)| a == f)
-                            .map_or(0, |(_, n)| *n)
-                            .max(tuning.minimum_divisor),
-                    ),
-                )
-            })
-            .collect();
-        let winner = scores
-            .iter()
-            .find(|(f, score)| {
-                if holder.as_deref() == Some(*f) || score.0 == 0 {
-                    return false;
-                }
-                if holder.is_none() && score.0 < tuning.neutral_minimum {
-                    return false;
-                }
-                scores.iter().all(|(other, other_score)| {
-                    other == f
-                        || beats(
-                            *score,
-                            *other_score,
-                            if holder.is_none() || holder.as_deref() == Some(*other) {
-                                tuning.flip_margin_bps
-                            } else {
-                                0
-                            },
-                        )
-                })
-            })
-            .map(|(f, _)| *f)
-            .or(holder.as_deref());
-        sqlx::query("UPDATE faction_territories SET holder=$3 WHERE season_id=$1 AND genre=$2")
-            .bind(season.id)
-            .bind(&genre)
-            .bind(winner)
-            .execute(&mut *db)
-            .await?;
-        for item in result["genres"].as_array_mut().unwrap() {
-            if item["id"] == genre {
-                item["previous_holder"] = json!(holder);
-                item["holder"] = json!(winner);
-            }
+    for item in result["genres"].as_array_mut().unwrap() {
+        let taker = item.as_object_mut().unwrap().remove("pending");
+        item["previous_holder"] = item["holder"].clone();
+        if let Some(Value::String(faction)) = taker {
+            sqlx::query("UPDATE faction_territories SET holder=$3 WHERE season_id=$1 AND genre=$2")
+                .bind(week.season_id)
+                .bind(item["id"].as_str())
+                .bind(&faction)
+                .execute(&mut *db)
+                .await?;
+            item["holder"] = json!(faction);
         }
     }
     for faction in FACTIONS {
@@ -447,6 +426,41 @@ async fn pay_reward(app: &App, season: i64, user: &str, valor: i64) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn who_takes_a_genre() {
+        let tuning = Tuning {
+            flip_margin_bps: 500,
+            neutral_minimum: 100,
+            ..Tuning::default()
+        };
+        // (holder, influence per faction in FACTIONS order at equal size, taker)
+        for (holder, points, expected) in [
+            (Some("myria"), [100, 105, 0], None),
+            (Some("myria"), [100, 106, 0], Some("aetheron")),
+            (Some("myria"), [0, 1, 0], Some("aetheron")),
+            (Some("myria"), [0, 0, 0], None),
+            // Between two challengers any lead decides; the margin protects only the holder.
+            (Some("myria"), [0, 200, 201], Some("glint")),
+            (Some("myria"), [0, 200, 200], None),
+            // Second place never takes it, even clear of the holder.
+            (Some("myria"), [100, 150, 300], Some("glint")),
+            (None, [99, 0, 0], None),
+            (None, [100, 0, 0], Some("myria")),
+            (None, [0, 1000, 1050], None),
+            (None, [0, 1000, 1051], Some("glint")),
+        ] {
+            let scores: Vec<_> = FACTIONS
+                .iter()
+                .zip(points)
+                .map(|(f, n)| (*f, (n, 1)))
+                .collect();
+            assert_eq!(
+                taker(&tuning, holder, &scores),
+                expected,
+                "{holder:?} {points:?}"
+            );
+        }
+    }
     #[test]
     fn checkpoint_edges() {
         assert!(!beats((105, 25), (100, 25), 500));

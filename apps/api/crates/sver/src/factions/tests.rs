@@ -1016,7 +1016,35 @@ async fn exercise(app: App) {
         sqlx::query("INSERT INTO faction_influence(event_key,user_id,faction,week_id,genre,source,points,happened_at) VALUES($1,'faction-user-0',$2,$3,$4,'stream',$5,$6)")
             .bind(event).bind(side).bind(week.id).bind(genre).bind(points as i64).bind(now).execute(&app.db).await.unwrap();
     }
+    // Mid-week the map says who would take each genre, by the checkpoint's own rule, and nothing
+    // has changed hands. A lead inside the margin is not a pending flip.
+    let standing = |war: &Value, id: &str| {
+        let genres = war["genres"].as_array().unwrap();
+        let g = genres.iter().find(|g| g["id"] == id).unwrap();
+        (g["holder"].clone(), g["pending"].clone())
+    };
+    let (_, war) = call(&app, "GET", "/api/factions/war", None, Value::Null).await;
+    assert_eq!(standing(&war, "music"), (json!("glint"), Value::Null));
+    assert_eq!(standing(&war, "art"), (json!("aetheron"), json!("myria")));
+    assert_eq!(
+        standing(&war, "neutral_test"),
+        (Value::Null, json!("myria"))
+    );
     advance(&app, week.ends_at).await;
+    let (_, war) = call(&app, "GET", "/api/factions/war", None, Value::Null).await;
+    assert_eq!(
+        standing(&war, "art"),
+        (json!("myria"), Value::Null),
+        "the checkpoint makes the flip, and the new week starts with none pending"
+    );
+    let recorded = war["history"][0]["genres"].as_array().unwrap();
+    let art = recorded.iter().find(|g| g["id"] == "art").unwrap();
+    assert_eq!(art["previous_holder"], "aetheron");
+    assert_eq!(art["holder"], "myria");
+    assert!(
+        art.get("pending").is_none(),
+        "a finished week has nothing pending"
+    );
     let mut db = app.db.acquire().await.unwrap();
     let next = engine::current(&mut db, week.ends_at)
         .await

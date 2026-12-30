@@ -4,7 +4,7 @@ import { factionInfo } from "../lib/factions";
 import { accord, founders, homelands, yearAF } from "../lib/lore";
 import { contest, type Genre } from "../lib/war";
 import { warGeometry, type Territory } from "../lib/warmap";
-import { lastBattleLine } from "./WarStanding";
+import { ContestTag, PendingFlip, lastBattleLine } from "./WarStanding";
 
 type Camera = { x: number; y: number; s: number };
 const FULL: Camera = { x: 0, y: 0, s: 1 };
@@ -57,7 +57,7 @@ export function TerritoryMap({ genres, selected, onSelect, season, onBreak, rule
       </g>}
       <text textAnchor="middle" y={top}>{words.map((w, n) => <tspan key={n} x="0" dy={n ? 11 : 0}>{w}</tspan>)}</text>
       {/* Only the holder's own lead: in the break, an outscored holder no longer reads "Contested". */}
-      <text textAnchor="middle" y={top + words.length * 11 + 1} className="territory-detail">{c.contested ? "Contested" : c.top?.score && c.top.faction === g.holder ? `${c.lead.toFixed(0)}% lead` : ""}</text>
+      <text textAnchor="middle" y={top + words.length * 11 + 1} className="territory-detail">{c.pending ? <><tspan x="0">Flipping</tspan><tspan x="0" dy="10">to {factionInfo(c.pending).name}</tspan></> : c.contested ? "Contested" : c.top?.score && c.top.faction === g.holder ? `${c.lead.toFixed(0)}% lead` : ""}</text>
     </g>;
   };
   // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- catches Escape bubbling up from the map's controls; the div itself is never focused
@@ -67,6 +67,7 @@ export function TerritoryMap({ genres, selected, onSelect, season, onBreak, rule
       <defs>
         <radialGradient id={`${id}-static`} cx="50%" cy="50%" r="72%"><stop offset="55%" stopColor="#030508" stopOpacity="0" /><stop offset="100%" stopColor="#030508" stopOpacity=".7" /></radialGradient>
         <pattern id={`${id}-hatch`} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" className="hatch-line" /></pattern>
+        {(["myria", "aetheron", "glint"] as const).map(f => <pattern key={f} id={`${id}-hatch-${f}`} data-theme={f} width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" className="hatch-line flipping" /></pattern>)}
       </defs>
       <rect width={geo.width} height={geo.height} className="war-sea-bg" />
       <g className="war-camera" style={{ transform: `translate(${camera.x}px, ${camera.y}px) scale(${camera.s})` }}>
@@ -75,11 +76,11 @@ export function TerritoryMap({ genres, selected, onSelect, season, onBreak, rule
         {geo.territories.map(t => {
           const g = byId.get(t.genre.id) ?? t.genre, c = contest(g, onBreak);
           return <g key={g.id} data-theme={g.holder ?? "neutral"} className={`territory${c.contested ? " contested" : ""}${selected === g.id ? " selected" : ""}`} role="button" tabIndex={0}
-            aria-label={`${g.name}${g.capital && g.home ? `, ${factionInfo(g.home).name} capital` : ""}, held by ${g.holder ? factionInfo(g.holder).name : "nobody"}${c.contested ? ", contested" : ""}`} aria-pressed={selected === g.id}
+            aria-label={`${g.name}${g.capital && g.home ? `, ${factionInfo(g.home).name} capital` : ""}, held by ${g.holder ? factionInfo(g.holder).name : "nobody"}${c.pending ? `, flipping to ${factionInfo(c.pending).name}` : c.contested ? ", contested" : ""}`} aria-pressed={selected === g.id}
             onPointerEnter={() => { if (!drag.current?.moved) setHover(g.id); }} onFocus={() => setHover(g.id)} onBlur={() => setHover(null)} onClick={() => pick(g.id)}
             onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(selected === g.id ? null : g.id); } }}>
             {t.tones.map((d, n) => <path key={n} d={d} className={`tone tone-${n}`} />)}
-            {c.contested && <path d={t.tones.join("")} fill={`url(#${id}-hatch)`} className="hatch" />}
+            {c.contested && <path d={t.tones.join("")} fill={`url(#${id}-hatch${c.pending ? `-${c.pending}` : ""})`} className="hatch" />}
           </g>;
         })}
         <path d={geo.borders} className="war-border" /><path d={geo.frontiers} className="war-frontier" /><path d={geo.coast} className="war-coast" />
@@ -107,9 +108,10 @@ function TerritoryPlate({ genre: g, onBreak }: { genre: Genre; onBreak: boolean 
   return <>
     <p className="eyebrow">{g.capital && g.home ? `${homelands[g.home].city} · capital of ${factionInfo(g.home).name}` : g.home ? `${factionInfo(g.home).name} home turf` : "Open ground"}</p>
     <h3>{g.name}</h3>
-    <p>Held by {g.holder ? factionInfo(g.holder).name : "nobody, under the Accord"}{c.contested && <strong className="contested-tag">Contested</strong>}</p>
+    <p>Held by {g.holder ? factionInfo(g.holder).name : "nobody, under the Accord"}<ContestTag genre={g} onBreak={onBreak} /></p>
     <dl className="genre-scores">{[...g.scores].sort((a, b) => b.score - a.score).map(s => <div key={s.faction} data-theme={s.faction}><dt>{factionInfo(s.faction).name}</dt><dd><meter min={0} max={max} value={s.score} aria-label={`${factionInfo(s.faction).name} balanced score`} />{s.score.toLocaleString("en-US", { maximumFractionDigits: 1 })}</dd></div>)}</dl>
     <p className="muted">{onBreak ? lastBattleLine(g) : c.top?.score ? `${factionInfo(c.top.faction).name} leads by ${c.lead.toFixed(1)}%.` : "No influence this week."}</p>
+    <PendingFlip genre={g} onBreak={onBreak} />
     {(g.capital && g.home || founder) && <div className="plate-lore">
       {g.capital && g.home && <p>{homelands[g.home].about} Home of {homelands[g.home].relic}.</p>}
       {founder && <p><strong>{founder.name}.</strong> {founder.deed}</p>}

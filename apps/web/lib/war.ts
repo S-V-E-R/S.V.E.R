@@ -1,5 +1,7 @@
 import type { Faction } from "./factions";
-export type Genre = { id: string; name: string; home: Faction | null; holder: Faction | null; neighbors: string[]; position: number; map?: { q: number; r: number } | null; capital?: boolean; scores: { faction: Faction; influence: number; score: number }[] };
+export type Genre = { id: string; name: string; home: Faction | null; holder: Faction | null; neighbors: string[]; position: number; map?: { q: number; r: number } | null; capital?: boolean; scores: { faction: Faction; influence: number; score: number }[];
+  /** Who takes it if the week ends on these scores. The API decides, by the checkpoint's own rule. */
+  pending?: Faction | null };
 type Window = { starts_at: string; ends_at: string };
 export type War = {
   as_of?: string;
@@ -35,5 +37,5 @@ export function contest(genre: Genre, onBreak: boolean) {
   const top = scores[0];
   const second = scores[1];
   const lead = top && second && top.score > 0 ? (top.score - second.score) / top.score * 100 : 0;
-  return { top, lead, contested: !onBreak && !!top?.score && (top.faction !== genre.holder || (second.score > 0 && lead < 10)) };
+  return { top, lead, pending: onBreak ? null : genre.pending ?? null, contested: !onBreak && !!top?.score && (top.faction !== genre.holder || (second.score > 0 && lead < 10)) };
 }
