@@ -11,7 +11,7 @@ import { PlayerMenu } from "../components/shell/PlayerMenu";
 import { DailyOrders } from "../components/shell/DailyOrders";
 import type { LiveCard } from "../components/home/types";
 import { apiGet } from "../lib/server-api";
-import { themeFor } from "../lib/theme";
+import { themeOf } from "../lib/theme";
 import { factionOf } from "../lib/factions";
 import { Crest } from "../components/Crest";
 import { SupporterFrame, type SupporterMarks } from "../components/Supporter";
@@ -106,7 +106,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
     {account && <DailyOrders />}
   </>;
 
-  return <html lang="en" data-theme={themeFor(account)} className={`${cinzel.variable} ${barlow.variable} ${barlowCondensed.variable}`}>
+  return <html lang="en" {...themeOf(account)} className={`${cinzel.variable} ${barlow.variable} ${barlowCondensed.variable}`}>
     <body>
       <JsonLd data={websiteJsonLd()} />
       <ReferralCapture />

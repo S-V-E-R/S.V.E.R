@@ -10,7 +10,7 @@ S.V.E.R looks like a game client, not a generic streaming site. The layout is th
 
 ## Themes
 
-The server sets `data-theme` on `<html>` from the signed-in user's faction: `myria`, `aetheron`, `glint`, or `neutral` when signed out or when the user has no faction yet. It is server-rendered, so there's no flash of the wrong theme. Components use only the tokens below, never raw faction colors, except where they show *another* user's faction (a streamer's crest, an Ally or Enemy turf tag), which uses the fixed faction colors.
+The server sets `data-theme` on `<html>` from the signed-in user's faction: `myria`, `aetheron`, `glint`, or `neutral` when signed out or when the user has no faction yet. It is server-rendered, so there's no flash of the wrong theme. `data-variant` beside it carries the color variant the person picked, if not the default ([PROFILES.md](PROFILES.md), "Theme variants"). Components use only the tokens below, never raw faction colors, except where they show *another* user's faction (a streamer's crest, an Ally or Enemy turf tag), which uses the fixed faction colors.
 
 | Token | neutral | myria | aetheron | glint | Used for |
 | --- | --- | --- | --- | --- | --- |

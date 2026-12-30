@@ -7,6 +7,7 @@ import { ShareButton } from "../../../components/ShareButton";
 import { currentAccount } from "../../session";
 import { publicMeta } from "../../../lib/seo";
 import { apiGet } from "../../../lib/server-api";
+import { themeOf } from "../../../lib/theme";
 import { LICENSES, boothPath, itemPath, price, type Booth } from "../../../lib/store";
 import "../../../styles/store.css";
 
@@ -26,7 +27,7 @@ export default async function BoothPage({ params }: { params: Params }) {
   if (result.status === 404) notFound();
   if (!result.data) return <p role="alert" className="notice error">This store couldn&apos;t load. Try again in a moment.</p>;
   const { owner, products } = result.data;
-  return <div className="store-page" data-theme={owner.faction ?? "neutral"}>
+  return <div className="store-page" {...themeOf(owner)}>
     <header className="page-head store-head">
       <Avatar sizes={owner.avatar} name={owner.display_name} size={64} />
       <div className="grow">

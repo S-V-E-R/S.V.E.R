@@ -1082,8 +1082,10 @@ async fn booth(State(app): State<App>, Path(name): Path<String>) -> Res<Json<Val
         .map(|r| json!({"id": r.0, "slug": r.1, "title": r.2, "price_cents": r.3, "pwyw": r.4, "license": r.5, "image": image_urls(&app, &r.6).into_iter().next()}))
         .collect();
     let sales_open = !switches::off(&mut db, "store_sales").await?;
+    let theme_variant =
+        crate::persona::theme_variant(&mut db, &channel.id, channel.faction.as_deref()).await?;
     Ok(Json(json!({
-        "owner": {"username": channel.username, "display_name": channel.display_name, "avatar": profiles::avatar_json(&app, channel.avatar_key.as_deref()), "faction": channel.faction},
+        "owner": {"username": channel.username, "display_name": channel.display_name, "avatar": profiles::avatar_json(&app, channel.avatar_key.as_deref()), "faction": channel.faction, "theme_variant": theme_variant},
         "products": products,
         "sales_open": sales_open,
     })))
@@ -1123,10 +1125,12 @@ async fn item(
     let r = row.ok_or_else(Fail::missing)?;
     let sales_open = !switches::off(&mut db, "store_sales").await?;
     let can_report = viewer.is_some_and(|v| v.id != channel.id);
+    let theme_variant =
+        crate::persona::theme_variant(&mut db, &channel.id, channel.faction.as_deref()).await?;
     Ok(Json(json!({
         "id": r.0, "slug": slug, "title": r.1, "description": r.2, "price_cents": r.3, "pwyw": r.4,
         "license": r.5, "compatibility": r.6, "download_limit": r.7, "images": image_urls(&app, &r.8), "file": r.9,
-        "owner": {"username": channel.username, "display_name": channel.display_name, "avatar": profiles::avatar_json(&app, channel.avatar_key.as_deref()), "faction": channel.faction},
+        "owner": {"username": channel.username, "display_name": channel.display_name, "avatar": profiles::avatar_json(&app, channel.avatar_key.as_deref()), "faction": channel.faction, "theme_variant": theme_variant},
         "sales_open": sales_open, "can_report": can_report,
     })))
 }

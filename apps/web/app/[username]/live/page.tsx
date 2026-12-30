@@ -11,6 +11,7 @@ import { channelMetadata, loadChannel, type ChannelParams } from "../../../lib/c
 import { currentAccount } from "../../session";
 import { Crest } from "../../../components/FactionIdentity";
 import { factionInfo } from "../../../lib/factions";
+import { themeOf } from "../../../lib/theme";
 import { Avatar } from "../../../components/Avatar";
 import { ChannelActions } from "../../../components/ChannelActions";
 import { EffortLeaders, StandingPill } from "../../../components/Loyalty";
@@ -53,7 +54,7 @@ export default async function Live({ params }: { params: ChannelParams }) {
     {c.live && <JsonLd data={broadcastJsonLd({ username: c.username, name: c.display_name, description, image: c.live_preview ? `https://sver.tv${c.live_preview}` : c.avatar?.["400"], started: c.live_started_at ?? undefined })} />}
     <div className="watch-main">
     {ground && <TurfStrip genre={{ id: ground.id, name: ground.name }} holder={ground.holder} viewer={account?.faction ?? null} onBreak={!!war.data?.season?.finished} />}
-    <div className="watch-stage" data-theme={c.faction ?? "neutral"}>
+    <div className="watch-stage" {...themeOf(c)}>
     {squad ? <CoStreamPlayers initial={squad} focus={c.username} account={account?.username ?? null} /> : <div className="watch-player">
     <LivePlayer username={c.username} focused signedIn={!!account} initialLive={!!c.live}>
       <section className={c.trailer ? "watch-offline has-trailer" : "watch-offline"} aria-label="Stream">

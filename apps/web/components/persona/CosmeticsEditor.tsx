@@ -1,4 +1,5 @@
 "use client";
+import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useState } from "react";
 import { send, useLoad } from "../../lib/client-api";
 
@@ -8,6 +9,7 @@ type View = { level: number; name_style: string; frame: number | null; max_frame
 
 /** Settings → Cosmetics (docs/ACHIEVEMENTS.md): only what your level and achievements unlocked. */
 export function CosmeticsEditor({ embedded = false, onSaved }: { embedded?: boolean; onSaved?: () => void }) {
+  const router = useRouter();
   const [view, setView] = useState<View | null>(null);
   const [message, setMessage] = useState("");
   const load = useCallback(async () => {
@@ -20,7 +22,7 @@ export function CosmeticsEditor({ embedded = false, onSaved }: { embedded?: bool
     const form = new FormData(event.currentTarget);
     const frame = String(form.get("frame") ?? "");
     const r = await send<View>("PUT", "/api/me/cosmetics", { name_style: form.get("style"), frame: frame === "" ? null : Number(frame), showcase: form.getAll("showcase") });
-    if (r.ok) { setView(r.data); setMessage("Saved."); onSaved?.(); } else setMessage(r.error);
+    if (r.ok) { setView(r.data); setMessage("Saved."); router.refresh(); onSaved?.(); } else setMessage(r.error);
   }
   if (!view) return message ? <p role="alert" className="form-message error">{message}</p> : <p className="loading">Loading…</p>;
   return <section className="panel section">{!embedded && <h1>Cosmetics</h1>}

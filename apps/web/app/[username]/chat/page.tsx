@@ -2,6 +2,7 @@ import { CoStreamChat } from "../../../components/CoStreamChat";
 import type { Squad } from "../../../components/Squads";
 import { channelMetadata, loadChannel, type ChannelParams } from "../../../lib/channel";
 import { apiGet } from "../../../lib/server-api";
+import { themeOf } from "../../../lib/theme";
 import { currentAccount } from "../../session";
 import "../../../styles/profiles.css";
 
@@ -23,7 +24,7 @@ export default async function PopoutChat({ params, searchParams }: { params: Cha
     apiGet<{ squad: Squad | null }>(`/api/channels/${encodeURIComponent(c.username)}/squad`),
     variant === "overlay" ? apiGet<{ overlay_fade_seconds: number }>(`/api/channels/${encodeURIComponent(c.username)}/chat`) : null,
   ]);
-  return <div className={`popout-chat popout-${variant}`} data-theme={c.faction ?? "neutral"}>
+  return <div className={`popout-chat popout-${variant}`} {...themeOf(c)}>
     {/* The overlay is a transparent OBS browser source. */}
     {variant === "overlay" && <style>{"html,body{background:transparent!important}"}</style>}
     <CoStreamChat initial={costream.data?.squad ?? null} username={c.username} account={variant === "overlay" ? null : account?.username ?? null} variant={variant} fade={chat?.data?.overlay_fade_seconds ?? 30} />

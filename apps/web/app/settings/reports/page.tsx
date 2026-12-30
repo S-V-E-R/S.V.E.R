@@ -24,7 +24,9 @@ export default function Reports() {
   useLoad(load);
   async function toggle(enabled: boolean) {
     const result = await send<{ email_updates: boolean }>("PUT", "/api/me/reports/email", { enabled });
-    if (result.ok && page) setPage({ ...page, email_updates: result.data.email_updates });
+    if (!result.ok) return setError(result.error);
+    setError("");
+    if (page) setPage({ ...page, email_updates: result.data.email_updates });
   }
   const reason = (r: string) => reasons.find(x => x[0] === r)?.[1] || r;
   return <><h1>My reports</h1>

@@ -7,7 +7,7 @@ export type Compatibility = "OBS" | "SVER_DESKTOP" | "SVER_OVERLAYS" | "STREAMLA
 export type ListingStatus = "DRAFT" | "LISTED" | "UNLISTED";
 export type ScanStatus = "UPLOADING" | "SCANNING" | "CLEAN" | "REJECTED";
 
-export type StoreOwner = { username: string; display_name: string; avatar: Sizes; faction: string | null };
+export type StoreOwner = { username: string; display_name: string; avatar: Sizes; faction: string | null; theme_variant?: string | null };
 export type BoothCard = { id: string; slug: string; title: string; price_cents: number; pwyw: boolean; license: License; image: StoreImage | null };
 export type Booth = { owner: StoreOwner; products: BoothCard[]; sales_open: boolean };
 export type Item = {

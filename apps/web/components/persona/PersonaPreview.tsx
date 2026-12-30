@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { send } from "../../lib/client-api";
 import { factionOf } from "../../lib/factions";
+import { themeOf } from "../../lib/theme";
 import type { Channel } from "../../lib/types";
 import { Avatar } from "../Avatar";
 import { Crest } from "../Crest";
@@ -22,7 +23,7 @@ export function PersonaPreview({ username, version }: { username: string; versio
   const c = data.channel;
   const banner = c.banner ? Object.values(c.banner) : [];
   const faction = factionOf(c.faction);
-  return <aside className="persona-preview" aria-label="Preview of your header" data-theme={faction?.slug ?? "neutral"} data-variant={c.theme_variant ?? undefined}>
+  return <aside className="persona-preview" aria-label="Preview of your header" {...themeOf(c)}>
     <p className="eyebrow">What visitors see</p>
     <div className="channel-header frame">
       <div className={banner.length ? "channel-banner" : "channel-banner none"}>

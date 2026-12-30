@@ -327,6 +327,12 @@ async fn booths_list_scanned_files_and_take_reports() {
     assert_eq!(public["owner"]["username"], "BoothSeller");
     assert!(public["owner"]["avatar"].is_null());
     assert!(public["owner"].as_object().unwrap().contains_key("faction"));
+    assert!(
+        public["owner"]
+            .as_object()
+            .unwrap()
+            .contains_key("theme_variant")
+    );
     let (status, item) = call(
         &e,
         "GET",

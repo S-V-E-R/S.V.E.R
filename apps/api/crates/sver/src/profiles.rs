@@ -716,9 +716,11 @@ pub async fn card_settings(
         .bind(input.show_linked_accounts)
         .execute(&mut *tx)
         .await?;
+    // What the card now shows, so the page can say when there is nothing to show yet.
+    let shown = crate::social::also_known_as(&mut tx, &user.id).await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"saved": true, "show_linked_accounts": input.show_linked_accounts}),
+        json!({"saved": true, "show_linked_accounts": input.show_linked_accounts, "also_known_as": shown}),
     ))
 }
 

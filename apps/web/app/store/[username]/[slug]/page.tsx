@@ -7,6 +7,7 @@ import { ShareButton } from "../../../../components/ShareButton";
 import { currentAccount } from "../../../session";
 import { publicMeta } from "../../../../lib/seo";
 import { apiGet } from "../../../../lib/server-api";
+import { themeOf } from "../../../../lib/theme";
 import { COMPATIBILITY, LICENSES, boothPath, fileSize, itemPath, price, type Item } from "../../../../lib/store";
 import "../../../../styles/store.css";
 
@@ -30,7 +31,7 @@ export default async function ItemPage({ params }: { params: Params }) {
   const item = result.data;
   const { owner } = item;
   const [cover, ...more] = item.images;
-  return <div className="store-page" data-theme={owner.faction ?? "neutral"}>
+  return <div className="store-page" {...themeOf(owner)}>
     <p><Link href={boothPath(owner.username)}>← {owner.display_name}&apos;s store</Link></p>
     <article className="store-item panel">
       <div className="store-gallery">
