@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # dependabot-credits.yml starts CI after it updates a Dependabot branch.
+  workflow_dispatch:
 
 permissions:
   contents: read

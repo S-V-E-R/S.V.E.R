@@ -181,7 +181,7 @@ This repo is public and licensed AGPL-3.0.
 - **Write every commit and PR as if the world reads it.** No secrets, real user data, internal hostnames or server addresses, or tuning values in code, tests, commits, PR text or docs; only deployable config under `infra/` may hold a server path. Pushing publishes, so scan before every push (`gitleaks git --redact .`, or push with `scripts/publish.ps1`).
 - **CI's secret scan reads every branch,** so a fake secret on any branch fails every PR. Use obviously fake, low-entropy test values. For a confirmed false positive, add its `commit:path:rule:line` fingerprint to `.gitleaksignore` on main.
 - **The CLA, issue templates and PR template are for outside contributors.** They never slow work Joe asks for: no waiting on reviews or extra approvals.
-- **Dependabot:** merge its patch, minor and GitHub Actions bumps when CI passes, after regenerating `/credits` on the branch. A breaking bump (a new major, or a new 0.x minor for a Rust crate) is a normal task, not a click-merge. Dependabot skips `apps/mobile`, Docker images and the Rust toolchain; bump the toolchain in `rust-toolchain.toml`, `.github/workflows/ci.yml` and `infra/api.Dockerfile` together.
+- **Dependabot:** merge its patch, minor and GitHub Actions bumps when CI passes. `dependabot-credits.yml` regenerates `/credits` on the branch; if the list is still stale, regenerate it there by hand. A breaking bump (a new major, or a new 0.x minor for a Rust crate) is a normal task, not a click-merge. Dependabot skips `apps/mobile`, Docker images and the Rust toolchain; bump the toolchain in `rust-toolchain.toml`, `.github/workflows/ci.yml` and `infra/api.Dockerfile` together.
 
 ## Legacy code
 
