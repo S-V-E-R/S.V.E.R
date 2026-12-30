@@ -296,6 +296,8 @@ pub async fn exercise(e: &Env) {
         (&linked["body"], &linked["outside"]["channel"]),
         (&json!("hi from Twitch"), &json!("EvPartner"))
     );
+    // Games keep linked players by this ID (/developers#chat-games).
+    assert_eq!(linked["outside"]["sender_id"], "tw-ann");
     let hide = format!(
         "/api/channels/EvPartner/chat/outside/{}/hide",
         linked["id"].as_str().unwrap()
