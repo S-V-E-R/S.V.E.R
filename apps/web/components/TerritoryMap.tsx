@@ -57,7 +57,7 @@ export function TerritoryMap({ genres, selected, onSelect, season, onBreak, rule
       </g>}
       <text textAnchor="middle" y={top}>{words.map((w, n) => <tspan key={n} x="0" dy={n ? 11 : 0}>{w}</tspan>)}</text>
       {/* Only the holder's own lead: in the break, an outscored holder no longer reads "Contested". */}
-      <text textAnchor="middle" y={top + words.length * 11 + 1} className="territory-detail">{c.pending ? "Flipping" : c.contested ? "Contested" : c.top?.score && c.top.faction === g.holder ? `${c.lead.toFixed(0)}% lead` : ""}</text>
+      <text textAnchor="middle" y={top + words.length * 11 + 1} className="territory-detail">{c.pending ? <><tspan x="0">Flipping</tspan><tspan x="0" dy="10">to {factionInfo(c.pending).name}</tspan></> : c.contested ? "Contested" : c.top?.score && c.top.faction === g.holder ? `${c.lead.toFixed(0)}% lead` : ""}</text>
     </g>;
   };
   // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- catches Escape bubbling up from the map's controls; the div itself is never focused
@@ -98,7 +98,7 @@ export function TerritoryMap({ genres, selected, onSelect, season, onBreak, rule
       <g className="war-compass" transform={`translate(${geo.width - 34} ${geo.height - 36})`} aria-hidden="true"><circle r="20" /><path d="M0 -17L4 0L0 17L-4 0Z M-17 0L0 -3L17 0L0 3Z" /><text y="-23" textAnchor="middle">N</text></g>
     </svg>
     <div className="war-controls"><button type="button" className="quiet" onClick={() => zoom(1.4)} aria-label="Zoom in">+</button><button type="button" className="quiet" onClick={() => zoom(1 / 1.4)} aria-label="Zoom out" disabled={camera.s <= 1}>−</button><button type="button" className="quiet" onClick={() => { onSelect(null); setCamera(FULL); }} disabled={camera.s <= 1 && !selected}>Full map</button></div>
-    <ul className="war-legend" aria-label="Map key">{(["myria", "aetheron", "glint"] as const).map(f => <li key={f} data-theme={f}><span className="swatch" />{factionInfo(f).name}</li>)}<li data-theme="neutral"><span className="swatch" />Unclaimed</li>{!onBreak && <li><span className="swatch hatched" />Contested</li>}{!onBreak && genres.some(g => g.pending) && <li>Faction stripes: flipping</li>}<li><span className="swatch capital-key" />Capital</li><li><span className="swatch static-key" />The Static</li></ul></div>
+    <ul className="war-legend" aria-label="Map key">{(["myria", "aetheron", "glint"] as const).map(f => <li key={f} data-theme={f}><span className="swatch" />{factionInfo(f).name}</li>)}<li data-theme="neutral"><span className="swatch" />Unclaimed</li>{!onBreak && <li><span className="swatch hatched" />Contested</li>}<li><span className="swatch capital-key" />Capital</li><li><span className="swatch static-key" />The Static</li></ul></div>
     <aside className="war-plate" data-theme={shown?.holder ?? "neutral"}>{shown ? <TerritoryPlate genre={shown} onBreak={onBreak} /> : <AccordPlate rules={rules} onBreak={onBreak} />}</aside>
   </div>;
 }

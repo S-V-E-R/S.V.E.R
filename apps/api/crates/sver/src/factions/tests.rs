@@ -1040,6 +1040,7 @@ async fn exercise(app: App) {
     let recorded = war["history"][0]["genres"].as_array().unwrap();
     let art = recorded.iter().find(|g| g["id"] == "art").unwrap();
     assert_eq!(art["previous_holder"], "aetheron");
+    assert_eq!(art["holder"], "myria");
     assert!(
         art.get("pending").is_none(),
         "a finished week has nothing pending"

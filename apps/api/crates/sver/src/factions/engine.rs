@@ -427,6 +427,41 @@ async fn pay_reward(app: &App, season: i64, user: &str, valor: i64) -> Res<()> {
 mod tests {
     use super::*;
     #[test]
+    fn who_takes_a_genre() {
+        let tuning = Tuning {
+            flip_margin_bps: 500,
+            neutral_minimum: 100,
+            ..Tuning::default()
+        };
+        // (holder, influence per faction in FACTIONS order at equal size, taker)
+        for (holder, points, expected) in [
+            (Some("myria"), [100, 105, 0], None),
+            (Some("myria"), [100, 106, 0], Some("aetheron")),
+            (Some("myria"), [0, 1, 0], Some("aetheron")),
+            (Some("myria"), [0, 0, 0], None),
+            // Between two challengers any lead decides; the margin protects only the holder.
+            (Some("myria"), [0, 200, 201], Some("glint")),
+            (Some("myria"), [0, 200, 200], None),
+            // Second place never takes it, even clear of the holder.
+            (Some("myria"), [100, 150, 300], Some("glint")),
+            (None, [99, 0, 0], None),
+            (None, [100, 0, 0], Some("myria")),
+            (None, [0, 1000, 1050], None),
+            (None, [0, 1000, 1051], Some("glint")),
+        ] {
+            let scores: Vec<_> = FACTIONS
+                .iter()
+                .zip(points)
+                .map(|(f, n)| (*f, (n, 1)))
+                .collect();
+            assert_eq!(
+                taker(&tuning, holder, &scores),
+                expected,
+                "{holder:?} {points:?}"
+            );
+        }
+    }
+    #[test]
     fn checkpoint_edges() {
         assert!(!beats((105, 25), (100, 25), 500));
         assert!(beats((106, 25), (100, 25), 500));
