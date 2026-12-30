@@ -7,10 +7,10 @@ export const metadata = publicMeta("Developers | S.V.E.R", "Build apps, bots, ov
 // Mirrors devapps.rs SCOPES and events.rs PUBLIC/PRIVATE (docs/DEVELOPER_PLATFORM.md); update both together.
 const scopes = [
   ["user:read", "See the person's username, display name and faction"],
-  ["channel:read", "See their channel's stream settings"],
+  ["channel:read", "See who chatted during their live stream, and how many people are watching"],
   ["chat:read", "Read chat as them"],
   ["chat:write", "Send chat messages as them"],
-  ["channel:moderate", "Moderate their channel's chat"],
+  ["channel:moderate", "Delete messages, time out and ban in chats they own or moderate"],
   ["channel:edit", "Change their stream's title, category, language, tags and labels"],
   ["channel:run", "Run raids, polls, predictions, highlight markers, reaction clips and the board's pause"],
   ["events:private", "Receive their channel's private events, such as subscriptions and tributes"],
@@ -43,14 +43,19 @@ const privateTopics = [
 
 const calls = [
   ["GET /api/v1/me", "The signed-in person: their permanent ID for your app, username, display name and faction (user:read)"],
-  ["GET /api/v1/channels/{name}", "A channel: live, title, category, faction and followers (client ID only)"],
-  ["PATCH /api/me/stream", "Change the title, category, language, tags and labels (channel:edit)"],
+  ["GET /api/v1/channels/{name}", "A channel: live, title, category, faction and followers, plus the category_id and revision a title change needs (client ID only)"],
+  ["PATCH /api/me/stream", "Change the title, category, language, tags and labels. Send title, category_id and the current revision; an old revision is refused (channel:edit)"],
   ["POST /api/me/raids", "Start a raid (channel:run)"],
+  ["DELETE /api/me/raids", "Cancel a raid that is counting down (channel:run)"],
   ["POST /api/channels/{name}/polls", "Start a poll or prediction (channel:run)"],
   ["POST /api/channels/{name}/polls/{id}/close", "Close one (channel:run)"],
   ["POST /api/channels/{name}/marker", "Add a highlight marker (channel:run)"],
   ["POST /api/channels/{name}/reaction", "Suggest a clip when the streamer reacts (channel:run)"],
   ["PUT /api/channels/{name}/board/disabled", "Pause or resume the CrowdSync board (channel:run)"],
+  ["GET /api/channels/{name}/chatters", "Who has chatted during the live stream, and how many are watching (channel:read)"],
+  ["DELETE /api/channels/{name}/chat/messages/{id}", "Delete a chat message. Send a JSON body; its reason can be empty (channel:moderate)"],
+  ["POST /api/channels/{name}/chat/restrictions", "Time someone out for 60 seconds to 14 days, or ban them: username, kind (timeout or ban), seconds for a timeout, and an optional reason (channel:moderate)"],
+  ["GET /api/me/overlays/activity", "The channel's last 50 alerts: follows, subscriptions, tributes, Skills and raids (events:private)"],
 ] as const;
 
 const sections = [
@@ -189,7 +194,7 @@ export default function DevelopersPage() {
             <li>Third-party apps can never move money: no Valor spending, tributes, Skills, payouts or purchases. The one exception: a game with &ldquo;Game confirms&rdquo; on decides whether a viewer&apos;s board press is charged or refunded. S.V.E.R Desktop, our own app, can press CrowdSync buttons for a viewer, spending their Engagement Valor, but only when that viewer clicks.</li>
             <li>Events and responses never include email, IP address or internal IDs. The permanent ID your app sees for a person works only in your app. Under-18 accounts never appear by name in public events.</li>
             <li>Follow the <Link href="/terms">Terms</Link> and <Link href="/guidelines">Community Guidelines</Link>. Staff can suspend an app that breaks them.</li>
-            <li>SDKs for JavaScript, Unity and Unreal, the OBS bridge and the Stream Deck plugin are open source on <a href="https://github.com/S-V-E-R/S.V.E.R/tree/main/integrations">GitHub</a>. Questions? <Link href="/contact">Get in touch</Link>.</li>
+            <li>SDKs for JavaScript, Unity and Unreal, the OBS bridge, the Stream Deck plugin and the bridge for Streamer.bot and SAMMI are open source on <a href="https://github.com/S-V-E-R/S.V.E.R/tree/main/integrations">GitHub</a>. Questions? <Link href="/contact">Get in touch</Link>.</li>
           </ul>
         </section>
       </div>

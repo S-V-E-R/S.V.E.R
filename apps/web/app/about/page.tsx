@@ -31,7 +31,7 @@ export default function AboutPage() {
       <div className="about-why">
         <div className="about-prose">
           <p>S.V.E.R began as the platform Joe wanted as a streamer: somewhere people who care about their craft and their community can grow without having to be constant self-promoters. The people watching should matter as much as the people broadcasting.</p>
-          <p>Open a stream. Find someone doing something interesting. Stay to talk, learn, follow and come back. Gaming, art, crafting and making, music and education all belong here, and our <Link href="/guidelines">Community Guidelines</Link> explain what you can share.</p>
+          <p>Open a stream. Find someone doing something interesting. Stay to talk, learn, follow and come back. Gaming, art, crafting and making, music, education and coding all belong here, and our <Link href="/guidelines">Community Guidelines</Link> explain what you can share.</p>
           <p>No audience required to get started. Show up, pick a side, and go.</p>
         </div>
         <aside className="about-founder frame">

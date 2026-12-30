@@ -1,6 +1,6 @@
 # Guild tournaments and casters
 
-**Status:** built December 26, 2026 at Joe's direction ("It's easy to market to orgs if we already support what they're trying to do"), with the formats, rosters, records and caster showcase from the two outlines Joe sent the same day. Shipped early: not one of the nine modules.
+**Status:** built December 26, 2026 at Joe's direction ("It's easy to market to orgs if we already support what they're trying to do"), with the formats, rosters, records and caster showcase from the two outlines Joe sent the same day. Live since December 27, 2026. Shipped early: not one of the nine modules.
 
 A guild runs its own tournament on S.V.E.R: signups, check-in, matches, results, casters and OBS overlays. A viewer can follow it without an account.
 

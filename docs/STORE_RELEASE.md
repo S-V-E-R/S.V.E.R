@@ -2,7 +2,7 @@
 
 How the phone app (`apps/mobile`, [MOBILE.md](MOBILE.md)) goes into the App Store and Google Play. The code side is ready: store build profiles in `apps/mobile/eas.json`, the encryption answer in `app.config.ts`, and a **Store build** workflow (`.github/workflows/store.yml`) that starts builds on EAS by hand. The accounts, the forms below and pressing Submit are Joe's, because each store signs its terms with the account holder.
 
-The app already meets the store rules that usually hold a first review back: report and block on chat lines, Beacons and streams (`src/safety.tsx`), account deletion inside the app, no purchases and no links to buy, and no third-party sign-in on iOS (so Sign in with Apple isn't required; Android has Log in with Google, Twitch, Discord and Kick).
+The app already meets the store rules that usually hold a first review back: report and block on chat lines, Beacons and streams (`src/safety.tsx`), account deletion inside the app, Valor sold only through the store's own purchases ([STORE_SETUP.md](STORE_SETUP.md)), and no third-party sign-in on iOS (so Sign in with Apple isn't required; Android has Log in with Google, Twitch, Discord and Kick).
 
 ## 1. Accounts (Joe)
 
@@ -40,7 +40,7 @@ Written from what the app does today. Change any of it.
 
   Report and block are on every chat line, Beacon and stream. Mature streams ask before they play.
 
-  Subscriptions and other purchases are on sver.tv; the app has none.
+  Valor is sold in the app and can be spent on tributes, Skills and one-month subscriptions. Watching and chatting are free.
 
 - **Links:** privacy policy `https://sver.tv/privacy`, terms `https://sver.tv/terms`, support `https://sver.tv/help`, contact `https://sver.tv/contact`.
 - **Account deletion link (Google asks for one):** `https://sver.tv/account`, where a signed-in user schedules deletion (Account security). The help center or `privacy@sver.tv` covers someone who can't sign in.
@@ -55,6 +55,7 @@ From the app's own calls and the [privacy policy](https://sver.tv/privacy). Noth
 | Chat messages, reports | The chat and safety features | User content: linked, app functionality | Messages: other in-app messages; App activity: other user-generated content |
 | Watching heartbeat, device type (phone, tablet, app) | Viewer counts and streamers' totals | Usage data: product interaction, linked when signed in, analytics and app functionality | App activity: app interactions |
 | Country from the IP address (the IP isn't stored) | Streamers' country totals | See below | See below |
+| Valor purchases (the store's transaction ID or purchase token; never card details) | Crediting Valor, refunds | Purchases: linked, app functionality | Financial info: purchase history |
 | Expo push token | Go-live alerts | Identifiers: device ID, linked, app functionality | Device or other IDs |
 | Service logs | Security and troubleshooting | Diagnostics, not linked | App info and performance: diagnostics |
 
@@ -64,9 +65,9 @@ Users can delete their data: yes, in the app (Account) and on the website.
 
 ## 5. Age rating and review notes (Joe confirms)
 
-- **Content:** user-generated chat and live video from anyone with an account, moderated (AutoMod, moderators, reports), with a mature label that asks before playing. No gambling, no purchases, no unrestricted web browser. In both questionnaires, answer yes to user-generated content and to users being able to talk to each other. The mature label is the answer most likely to raise the rating.
+- **Content:** user-generated chat and live video from anyone with an account, moderated (AutoMod, moderators, reports), with a mature label that asks before playing. No gambling, no unrestricted web browser. The app sells Valor (in-app purchases), so say yes where a questionnaire asks about digital purchases. In both questionnaires, answer yes to user-generated content and to users being able to talk to each other. The mature label is the answer most likely to raise the rating.
 - **Review account:** Apple's reviewers need a working login. Make a plain account for review, without two-factor, and put its username and password in App Review Information (never in this repo). Note that streams may be offline during review, and that 24/7 SVER Plays is always live.
-- **Purchases:** if a reviewer asks, the app shows supporter badges and subscriptions people already have, and offers no way to buy them and no link out to buy.
+- **Purchases:** Valor packs use Apple's or Google's own purchase sheet. Valor pays for tributes, Skills, one-month subscriptions and gift subs. The app never charges a card. In the US storefront one line says bonus Valor packs are on sver.tv ([MOBILE.md](MOBILE.md), "One link to sver.tv"). The review account must be listed in `STORE_TEST_USERS`, or its test purchase is refused ([STORE_SETUP.md](STORE_SETUP.md)).
 
 ## 6. Screenshots
 
