@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useState } from "react";
+import { SignupAlerts } from "../../components/StaffRemovalAlerts";
 import { send, useLoad } from "../../lib/client-api";
 
 type Home = {
@@ -38,5 +39,6 @@ export default function AdminHome() {
     <ul className="dock-tiles admin-tiles">{tiles.map(([href, label, n, note]) => <li key={href}>
       <Link href={href} className="dock-tile"><span className="dock-tile-name">{n.toLocaleString()}</span><span>{label}</span>{note && <span className="muted small">{note}</span>}</Link>
     </li>)}</ul>
+    <SignupAlerts />
   </section>;
 }

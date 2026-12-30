@@ -110,6 +110,7 @@ Staff alerts go only to accounts that hold the staff role: a push to each browse
 | Everything else waiting: other reports, strike and ban appeals, viewer integrity cases | One daily summary at 9:00 AM Eastern | P + E |
 | Media that matches removed media, reported by S.V.E.R itself | At once, unless one from the last hour is still undelivered | P |
 | Someone goes live ([LIVE_STREAMS.md](LIVE_STREAMS.md), "Staff go-live alerts") | At once | P + E |
+| New sign-ups, only for an admin who turned them on | At most every 15 minutes | P |
 | Plays health ([PLAYS.md](PLAYS.md)) | At once, at most one an hour | E |
 | MAGNet can't read a game's players- or squads-left counter any more ([MAGNET.md](MAGNET.md), "When a counter stops being read") | At most once a week for each game | P + E |
 | Copyright notices and counter-notices ([VODS_CLIPS.md](VODS_CLIPS.md)) | At once | E |
@@ -124,7 +125,9 @@ Staff alerts go only to accounts that hold the staff role: a push to each browse
 - The summary lists what is open with a count and a link for each kind, urgent reports still open included. With nothing waiting it isn't sent, and something that arrives later that day waits for the next morning. Each day is recorded when its summary is queued (`support_runs`, kind `staff_summary`), so a restart or retry never sends a second one; if S.V.E.R was down at 9:00, it goes out when it's back that day.
 - Someone who no longer holds the staff role gets neither. Signing out ends push on that browser, and email still arrives.
 
-Staff alerts can't be turned off while someone holds the staff role.
+**Sign-ups (Joe, December 29, 2026: "let only me know when someone registers an account"; `staff_push::signups`, migration 0245):** off for everyone until an admin turns on "Sign-up alerts" on the staff console's home (`/admin`), and that choice covers only their own account. The push names the new account, or counts them and names the newest three. The first sign-up after a quiet spell arrives within about a minute; others wait until 15 minutes after the last alert and come together. It counts accounts as they are made, before the email is verified. There is no email, because each one would use the daily email limit that verification mail needs.
+
+Except for sign-up alerts, staff alerts can't be turned off while someone holds the staff role.
 
 A browser has one push subscription, so staff push and viewer push share it and are saved separately. Turning off viewer push in settings keeps the browser's subscription while staff push still uses it, and that button shows whether this account saved viewer push for this browser. `/admin/take-it-down` shows how many of the signed-in admin's browsers get staff push, and says plainly when none do. When the push service reports a staff subscription gone (404/410), it is removed and the API logs `staff_push_event=subscription outcome=removed reason=gone`, with no account or endpoint.
 

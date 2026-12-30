@@ -29,7 +29,7 @@ export function EnableStaffPush() {
       const config=await load();
       if(!config.ok) throw new Error(config.error);
       if(!config.data.public_key) throw new Error("Staff push has not been configured.");
-      if(await Notification.requestPermission()!=="granted") throw new Error("Allow notifications in your browser settings to receive urgent staff alerts.");
+      if(await Notification.requestPermission()!=="granted") throw new Error("Allow notifications in your browser settings to receive staff alerts.");
       const registration=await navigator.serviceWorker.register("/staff-push.js",{scope:"/"});
       await navigator.serviceWorker.ready;
       const encoded=config.data.public_key.replaceAll("-","+").replaceAll("_","/");
@@ -37,7 +37,7 @@ export function EnableStaffPush() {
       const subscription=await registration.pushManager.getSubscription() || await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:publicKey});
       const saved=await send("POST","/api/admin/push",subscription.toJSON());
       if(!saved.ok) throw new Error(saved.error);
-      setMessage("Urgent staff push alerts are enabled on this browser.");
+      setMessage("Staff push alerts are enabled on this browser.");
       await load();
     } catch(error) { setMessage(error instanceof Error ? error.message : "Push could not be enabled."); }
     setBusy(false);
@@ -47,4 +47,25 @@ export function EnableStaffPush() {
     {devices===0 && <strong role="alert">Staff push is off. No browser on your account gets staff alerts.</strong>}
     {devices!==null && devices>0 && <span>Staff push is on for {devices} browser{devices===1 ? "" : "s"} on your account.</span>}
   </div>{message && <p role="status">{message}</p>}</div>;
+}
+
+/** Sign-up alerts for the signed-in admin only (docs/NOTIFICATIONS.md, "Staff alerts"). */
+export function SignupAlerts() {
+  const [on,setOn]=useState<boolean | null>(null);
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const load=useCallback(async () => { const result=await send<{ signup_alerts:boolean }>("GET","/api/admin/push"); if(result.ok) setOn(result.data.signup_alerts); else setError(result.error); },[]);
+  useLoad(load);
+  async function save(next:boolean) {
+    setBusy(true); setError("");
+    const result=await send("POST","/api/admin/push/signups",{on:next});
+    if(result.ok) setOn(next); else setError(result.error);
+    setBusy(false);
+  }
+  return <section><h2>Sign-up alerts</h2>
+    <label className="checkbox"><input type="checkbox" disabled={busy || on===null} checked={on ?? false} onChange={e => save(e.target.checked)} /> Send me a push when someone makes an account</label>
+    <p className="muted small">This is for your account only. New accounts are grouped into one alert at most every 15 minutes, sent to browsers with staff push on.</p>
+    {error && <p role="alert" className="error">{error}</p>}
+    <EnableStaffPush />
+  </section>;
 }
