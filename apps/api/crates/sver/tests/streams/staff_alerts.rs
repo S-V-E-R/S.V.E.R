@@ -366,4 +366,85 @@ async fn summary(e: &Env) {
     assert_eq!((pushes(e).await.len(), mails(e).await.len()), (0, 0));
     daily("2027-07-02T13:00:00Z").await;
     assert_eq!((pushes(e).await.len(), mails(e).await.len()), (1, 2));
+
+    signups(e).await;
+}
+
+/// Sign-up alerts: only the admin who turned them on, by push only, grouped every 15 minutes.
+async fn signups(e: &Env) {
+    let admin = person(e, "su-on", "SuOn", true).await;
+    person(e, "su-off", "SuOff", true).await;
+    let member = person(e, "su-member", "SuMember", true).await;
+    e.sql("INSERT INTO staff_roles(user_id,role) VALUES('su-on','admin'),('su-off','admin')")
+        .await;
+    e.sql("INSERT INTO staff_push_subscriptions(id,user_id,subscription,session_id) SELECT id||'-sub',id,'sealed',id||'-session' FROM users WHERE id IN ('su-on','su-off')").await;
+    e.sql("UPDATE users SET mfa_enabled=true,mfa_secret='synthetic' WHERE id='su-on'")
+        .await;
+    e.sql("UPDATE sessions SET mfa_verified=true,authenticated_at=now() WHERE id='su-on-session'")
+        .await;
+    // Everyone so far joined long ago.
+    e.sql("UPDATE users SET created_at=now()-interval '1 day'")
+        .await;
+    clear(e).await;
+    let path = "/api/admin/push/signups";
+    let set = |token: String, on: bool| async move {
+        call(e, "POST", path, Some(&token), json!({"on":on}))
+            .await
+            .0
+    };
+    let shown = || async {
+        call(e, "GET", "/api/admin/push", Some(&admin), Value::Null)
+            .await
+            .1["signup_alerts"]
+            .clone()
+    };
+    assert_eq!(set(member, true).await, StatusCode::NOT_FOUND);
+    assert_eq!(shown().await, false);
+    assert_eq!(set(admin.clone(), true).await, StatusCode::OK);
+    assert_eq!(shown().await, true);
+
+    let run = || async { sver::staff_push::signups(&e.app).await.unwrap() };
+    let last =
+        "UPDATE staff_roles SET signup_alerts_at=now()-interval '20 minutes' WHERE user_id='su-on'";
+    // Nobody new sends nothing.
+    e.sql(last).await;
+    run().await;
+    assert_eq!(pushes(e).await.len(), 0);
+    // One new account, once, and only to the admin who asked.
+    person(e, "su-new-1", "SuNewOne", false).await;
+    e.sql("UPDATE users SET created_at=now()-interval '5 minutes' WHERE id='su-new-1'")
+        .await;
+    run().await;
+    run().await;
+    let sent = pushes(e).await;
+    assert_eq!(who(&sent), ["su-on"]);
+    assert_eq!(sent[0].1["title"], "New sign-up");
+    assert_eq!(sent[0].1["body"], "@SuNewOne made an account.");
+    assert_eq!(sent[0].1["url"], "/admin/users/SuNewOne");
+    assert_eq!(mails(e).await.len(), 0);
+
+    // More within 15 minutes wait, then come as one alert.
+    clear(e).await;
+    e.sql("INSERT INTO users(id,email,username,date_of_birth,created_at) SELECT 'su-rush-'||n,'su-rush-'||n||'@example.test','SuRush'||n,'1990-01-01',now()-make_interval(secs=>60+n) FROM generate_series(1,5) n").await;
+    e.sql(
+        "UPDATE staff_roles SET signup_alerts_at=now()-interval '4 minutes' WHERE user_id='su-on'",
+    )
+    .await;
+    run().await;
+    assert_eq!(pushes(e).await.len(), 0);
+    e.sql("UPDATE users SET created_at=now()-interval '1 day' WHERE id='su-new-1'")
+        .await;
+    e.sql(last).await;
+    run().await;
+    let sent = pushes(e).await;
+    assert_eq!(who(&sent), ["su-on"]);
+    assert_eq!(sent[0].1["title"], "5 new sign-ups");
+    assert_eq!(sent[0].1["body"], "@SuRush1, @SuRush2, @SuRush3 and 2 more");
+
+    // Off means off.
+    clear(e).await;
+    e.sql(last).await;
+    assert_eq!(set(admin.clone(), false).await, StatusCode::OK);
+    run().await;
+    assert_eq!(pushes(e).await.len(), 0);
 }

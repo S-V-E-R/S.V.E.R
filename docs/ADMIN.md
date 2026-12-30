@@ -133,7 +133,7 @@ The page only reads. Every action happens on its own page.
   - *Stalled recordings (October 11, 2026):* a read-only row counting live broadcasts whose recording or clipping window got no new segment for two minutes (storage outage, stuck spool). It adds to the home dashboard's stuck total; live clips and MAGNet spotlights already refuse a recording stalled for a minute.
 - **Audit log** (`/admin/audit`): `moderation_actions`, searchable by staff member, action, target and date. It is read-only, and nobody can edit or delete rows, admins included.
 
-*Home and audit log as built (October 10, 2026):* `/admin` shows Take It Down open requests, any past the 48-hour deadline (as an alert) and the next deadline, open reports, appeals, copyright and integrity cases, emotes awaiting review, stuck jobs, live broadcasts and switched-off features. `/admin/audit` searches by staff member, action, target and date, newest first, read-only.
+*Home and audit log as built (October 10, 2026):* `/admin` shows Take It Down open requests, any past the 48-hour deadline (as an alert) and the next deadline, open reports, appeals, copyright and integrity cases, emotes awaiting review, stuck jobs, live broadcasts and switched-off features, and has each admin's own switch for sign-up alerts ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Staff alerts"). `/admin/audit` searches by staff member, action, target and date, newest first, read-only.
 
 ## Raven's Eye (built October 10, 2026; `ravens_eye.rs`, migration 0083)
 
