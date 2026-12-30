@@ -59,7 +59,7 @@ s = watchdog.check(s, 40, 6080, restarts.append, beat(6080, "rl", 5780))
 assert len(restarts) == 1 and "not changed for 300 seconds" in s["reason"], "a truly still picture restarts the game"
 old = {"at": 7000, "mode": "rl", "frame": 7}
 assert watchdog.check({}, 1, 7000, restarts.append, old)["failures"] == 0, "an older runner sends no time"
-# The story marker: two hours of AI mode without it changing is reported once, then once a day.
+# The story marker: three hours of AI mode without a new furthest objective is reported once, then once a day.
 beat = lambda mode, marker: {"mode": mode, "progress": marker}  # noqa: E731
 s, reports = {}, []
 for at in range(0, 2 * 86400, 60):
@@ -67,8 +67,9 @@ for at in range(0, 2 * 86400, 60):
     s = watchdog.stalled(s, at, beat(mode, [90, 3, 140]))
     if s["stall"] and (not reports or at - reports[-1] > watchdog.REPORT_FOR + 60):
         reports.append(at)
-assert reports == [3 * 3600, 3 * 3600 + 86400], f"reported at two AI hours, then daily: {reports}"
-assert watchdog.stalled(s, 3 * 86400, beat("rl", [90, 3, 141]))["idle"] == 0, "a level-up is progress"
+assert reports == [4 * 3600, 4 * 3600 + 86400], f"reported at three AI hours, then daily: {reports}"
+assert watchdog.stalled(s, 3 * 86400, beat("rl", [91, 3, 140]))["idle"] == 0, "a new objective is progress"
+assert watchdog.stalled(s, 3 * 86400, beat("rl", [90, 3, 141]))["idle"] > 86400, "a level-up is not (Dec 2026)"
 assert watchdog.stalled(s, 3 * 86400, {"mode": "rl"})["stall"] is None, "an older runner sends no marker"
 # The AI rewinds to a map's entrance and wins the same level again: old ground, not progress.
 s = watchdog.stalled({}, 0, beat("rl", [128, 3, 78]))
@@ -76,7 +77,7 @@ s = watchdog.stalled(s, 60, beat("rl", [128, 3, 77]))
 s = watchdog.stalled(s, 120, beat("rl", [128, 3, 78]))
 assert (s["idle"], s["progress"]) == (120, [128, 3, 78]), "a rewind's replay is not progress"
 s = watchdog.stalled(s, 180, beat("rl", [90, 3, 79]))
-assert (s["idle"], s["progress"]) == (0, [128, 3, 79]), "after a whiteout the story is behind but a new level is progress"
+assert (s["idle"], s["progress"]) == (180, [128, 3, 79]), "nor is the walk back after a whiteout"
 # A new run starts far below the finished one's best and is counted from its own start.
 s = watchdog.stalled({"progress": [303, 8, 400], "idle": 2_900_000, "checked": 0}, 60, beat("rl", [231, 5, 250]))
 assert (s["idle"], s["progress"], s["stall"]) == (60, [231, 5, 250], None), "a new run counts afresh"
