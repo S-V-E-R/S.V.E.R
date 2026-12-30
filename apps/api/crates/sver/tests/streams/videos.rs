@@ -1069,34 +1069,88 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
         .0,
         StatusCode::OK
     );
-    // Staff reviewing it as staff is also in the channel's own log; the streamer's review isn't.
-    let approval = format!("/api/videos/{queued}/approval");
+    // Staff can watch a waiting clip but not decide on it; the streamer's editor can do both, and
+    // sees it in Studio until removed.
+    let one = format!("/api/videos/{queued}");
+    let approval = format!("{one}/approval");
     let approve = json!({"approve":true,"reason":"Suitable clip"});
-    let (status, body) = call(e, "POST", &approval, Some(&staff), approve.clone()).await;
+    let page = call(e, "GET", &one, Some(&staff), Value::Null).await;
+    assert_eq!(
+        (page.0, &page.1["can_manage"]),
+        (StatusCode::OK, &json!(false))
+    );
+    for body in [approve.clone(), json!({"approve":false,"reason":"No"})] {
+        let refused = call(e, "POST", &approval, Some(&staff), body).await;
+        assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    }
+    let editor = person(e, "video-editor", "VideoEditor", true).await;
+    assert_eq!(
+        call(e, "GET", &one, Some(&editor), Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let refused = call(e, "POST", &approval, Some(&editor), approve.clone()).await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    let appoint = |enabled: bool| json!({"username":"VideoEditor","enabled":enabled});
+    e.call("PUT", "/api/me/videos/editors", appoint(true)).await;
+    let page = call(e, "GET", &one, Some(&editor), Value::Null).await;
+    assert_eq!(
+        (page.0, &page.1["can_manage"]),
+        (StatusCode::OK, &json!(true))
+    );
+    let shared = call(e, "GET", "/api/me/videos", Some(&editor), Value::Null).await;
+    assert!(
+        shared.1["editing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["id"] == queued)
+    );
+    // A long clip queue leaves the recordings in the list.
+    e.sql("INSERT INTO videos(id,owner_id,kind,status,approval,visibility,title,started_at) SELECT 'queue-'||n,'stream-owner','CLIP','READY','PENDING','PUBLIC','Synthetic',now() FROM generate_series(1,101) n").await;
+    let shared = call(e, "GET", "/api/me/videos", Some(&editor), Value::Null).await;
+    let shared = shared.1["editing"].as_array().unwrap();
+    assert!(shared.iter().any(|v| v["id"] == highlight));
+    assert_eq!(shared.iter().filter(|v| v["kind"] == "CLIP").count(), 100);
+    e.sql("DELETE FROM videos WHERE id LIKE 'queue-%'").await;
+    // An editor's own clip skips review.
+    let cut = json!({"kind":"CLIP","title":"Editor clip","start_ms":0,"end_ms":6000,"request_id":uuid::Uuid::new_v4().to_string()});
+    let cuts = format!("/api/videos/{highlight}/cuts");
+    let made = call(e, "POST", &cuts, Some(&editor), cut).await;
+    assert_eq!(made.0, StatusCode::OK, "{}", made.1);
+    let state: String = sqlx::query_scalar("SELECT approval FROM videos WHERE id=$1")
+        .bind(made.1["id"].as_str().unwrap())
+        .fetch_one(&e.app.db)
+        .await
+        .unwrap();
+    assert_eq!(state, "APPROVED");
+    while sver::videos::worker::run_one(&e.app, false).await.unwrap() {}
+    // A suspended editor can neither watch nor review.
+    e.sql("INSERT INTO profiles(user_id,display_name,restricted_until) VALUES('video-editor','VideoEditor',now()+interval '1 day') ON CONFLICT(user_id) DO UPDATE SET restricted_until=EXCLUDED.restricted_until").await;
+    assert_eq!(
+        call(e, "GET", &one, Some(&editor), Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let refused = call(e, "POST", &approval, Some(&editor), approve.clone()).await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
+    e.sql("UPDATE profiles SET restricted_until=NULL WHERE user_id='video-editor'")
+        .await;
+    let (status, body) = call(e, "POST", &approval, Some(&editor), approve.clone()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    e.call("PUT", "/api/me/videos/editors", appoint(false))
+        .await;
     sqlx::query("UPDATE videos SET approval='PENDING' WHERE id=$1")
         .bind(queued)
         .execute(&e.app.db)
         .await
         .unwrap();
+    let refused = call(e, "POST", &approval, Some(&editor), approve.clone()).await;
+    assert_eq!(refused.0, StatusCode::FORBIDDEN);
     e.call("POST", &approval, approve).await;
-    let logged: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT action,actor_id FROM channel_moderation_log WHERE detail->>'clip'=$1",
-    )
-    .bind(queued)
-    .fetch_all(&e.app.db)
-    .await
-    .unwrap();
-    assert_eq!(
-        logged,
-        [("approve_clip".into(), Some("video-staff".into()))]
-    );
     // Moderators review clips but never delete one: not directly, and not by rejecting a clip
     // that was already approved.
     let moderator = person(e, "video-mod", "VideoMod", true).await;
     e.sql("INSERT INTO channel_moderators(channel_id,user_id) VALUES('stream-owner','video-mod')")
         .await;
-    let one = format!("/api/videos/{queued}");
     let page = call(e, "GET", &one, Some(&moderator), Value::Null).await.1;
     assert_eq!(
         (&page["can_manage"], &page["can_delete"]),
@@ -1147,6 +1201,9 @@ async fn permissions_and_holds(e: &Env, highlight: &str, clip: &str) {
         .0,
         StatusCode::OK
     );
+    let share = format!("/api/videos/{queued}/share");
+    let share = call(e, "GET", &share, None, Value::Null).await.1;
+    assert!(share["uploaded_at"].is_string() && share["duration_ms"].is_i64());
     let embed = format!("/api/oembed?url={}/clips/{queued}", e.app.config.origin);
     assert_eq!(
         call(e, "GET", &embed, None, Value::Null).await.1["type"],
@@ -1445,7 +1502,7 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
     )
     .await;
     let mut tx = e.app.db.begin().await.unwrap();
-    sver::videos::spotlight(&mut tx, "stream-owner", "synthetic-spotlight")
+    sver::videos::spotlight(&mut tx, "stream-owner", "synthetic-spotlight", true)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1486,7 +1543,7 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
     assert_eq!(suggestion.1, "PENDING");
     // A second lane featuring the same moment doesn't suggest it again.
     let mut tx = e.app.db.begin().await.unwrap();
-    sver::videos::spotlight(&mut tx, "stream-owner", "second-lane-spotlight")
+    sver::videos::spotlight(&mut tx, "stream-owner", "second-lane-spotlight", true)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -1525,17 +1582,20 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
                 .unwrap()
         }
     };
-    sver::videos::auto::moment(&e.app, &broadcast, "room", "Chat is going off")
-        .await
-        .unwrap();
+    let offer = async |kind: &str, title: &str| {
+        e.sql("DELETE FROM auto_moments").await;
+        sver::videos::auto::moment(&e.app, &broadcast, kind, title, None, None)
+            .await
+            .unwrap();
+        sver::videos::auto::decide(&e.app).await.unwrap();
+    };
+    offer("room", "Chat is going off").await;
     assert_eq!(auto(e).await, vec![], "the spotlight already covers it");
     // The recording is under a minute, so anything is within the 2-minute gap: set the spotlight
     // aside as if it were a viewer's clip.
     e.sql("UPDATE videos SET request_key='synthetic-set-aside' WHERE request_key='magnet:synthetic-spotlight'")
         .await;
-    sver::videos::auto::moment(&e.app, &broadcast, "room", "Chat is going off")
-        .await
-        .unwrap();
+    offer("room", "Chat is going off").await;
     assert_eq!(
         auto(e).await,
         vec![("Chat is going off".to_string(), "PENDING".to_string())]
@@ -1547,9 +1607,7 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
     .await;
     e.sql("UPDATE video_settings SET auto_clips=false WHERE owner_id='stream-owner'")
         .await;
-    sver::videos::auto::moment(&e.app, &broadcast, "loud", "Loud moment")
-        .await
-        .unwrap();
+    offer("loud", "Loud moment").await;
     assert_eq!(auto(e).await, vec![], "off means no new suggestions");
     e.sql("UPDATE video_settings SET auto_clips=true WHERE owner_id='stream-owner'")
         .await;
@@ -1647,7 +1705,7 @@ async fn chapters_caps_and_retention(e: &Env, video: &str, highlight: &str) {
     let stale=e.request("POST",&format!("/api/videos/{video}/cuts"),json!({"kind":"CLIP","title":"Stale moment","start_ms":122000,"end_ms":128000,"request_id":uuid::Uuid::new_v4().to_string()}),true,true,false).await;
     assert_eq!(stale.0, StatusCode::SERVICE_UNAVAILABLE);
     let mut tx = e.app.db.begin().await.unwrap();
-    sver::videos::spotlight(&mut tx, "stream-owner", "stalled-spotlight")
+    sver::videos::spotlight(&mut tx, "stream-owner", "stalled-spotlight", true)
         .await
         .unwrap();
     tx.commit().await.unwrap();

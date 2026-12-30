@@ -1,14 +1,10 @@
-import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import SitePage from "../../components/SitePage";
 import { FACTIONS, WORLD } from "../../lib/factions";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Factions | S.V.E.R",
-  description: "Meet Myria, Aetheron and Glint. Discover their creeds, home turf and the seasonal war on S.V.E.R.",
-  alternates: { canonical: "https://sver.tv/factions" },
-};
+export const metadata = publicMeta("Factions | S.V.E.R", "Meet Myria, Aetheron and Glint. Discover their creeds, home turf and the seasonal war on S.V.E.R.", "/factions");
 
 const factions = FACTIONS;
 

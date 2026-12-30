@@ -1,4 +1,3 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { Crest } from "../../components/Crest";
 import { SupporterBadge, WolfMark } from "../../components/Supporter";
@@ -6,13 +5,10 @@ import { SupporterTiers } from "../../components/SupporterTiers";
 import { factionOf } from "../../lib/factions";
 import { apiGet } from "../../lib/server-api";
 import { founderNumber, type SupportersData } from "../../lib/supporters";
+import { publicMeta } from "../../lib/seo";
 import "../../styles/supporters.css";
 
-export const metadata: Metadata = {
-  title: "Support S.V.E.R | S.V.E.R",
-  description: "A monthly subscription to S.V.E.R itself. All of the money goes to the platform, and the perks are only how you look.",
-  alternates: { canonical: "https://sver.tv/supporters" },
-};
+export const metadata = publicMeta("Support S.V.E.R | S.V.E.R", "A monthly subscription to S.V.E.R itself. All of the money goes to the platform, and the perks are only how you look.", "/supporters");
 
 const NEVER = [
   "A better place on MAGNet, home, the sidebar, Browse or search.",

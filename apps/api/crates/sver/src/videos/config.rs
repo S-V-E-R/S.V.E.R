@@ -24,6 +24,9 @@ pub struct Tuning {
     pub auto_loud_floor_db: f32,
     pub auto_clips_per_hour: i64,
     pub auto_gap_seconds: i64,
+    /// A reaction with nothing else going on (game sound, chat, an alert) needs a voice this many
+    /// standard deviations above the streamer's usual.
+    pub auto_reaction_alone_sd: f32,
 }
 impl Default for Tuning {
     fn default() -> Self {
@@ -42,6 +45,7 @@ impl Default for Tuning {
             auto_loud_floor_db: -30.0,
             auto_clips_per_hour: 6,
             auto_gap_seconds: 120,
+            auto_reaction_alone_sd: 3.5,
         }
     }
 }
@@ -151,6 +155,7 @@ impl Config {
             || !(-60.0..=0.0).contains(&tuning.auto_loud_floor_db)
             || !(0..=60).contains(&tuning.auto_clips_per_hour)
             || !(30..=3600).contains(&tuning.auto_gap_seconds)
+            || !(0.0..=20.0).contains(&tuning.auto_reaction_alone_sd)
         {
             return Err("Invalid recording queue or clipping limits".into());
         }

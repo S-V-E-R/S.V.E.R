@@ -57,6 +57,10 @@ pub struct Stream {
     /// Started within 30 minutes of the owner's previous broadcast ending: a restart, not a new
     /// stream, so it doesn't count as "just went live".
     pub restarted: bool,
+    /// Who it is co-streaming with, host first: display names this viewer can see. Only
+    /// `rotation_for` fills it; it changes the card, never the order.
+    #[sqlx(default)]
+    pub costream: Vec<String>,
 }
 
 /// Every public live stream: LIVE, or RECONNECTING inside its grace window, on an eligible channel.
@@ -77,6 +81,33 @@ pub async fn live_streams(db: &mut PgConnection) -> Res<Vec<Stream>> {
     )
     .fetch_all(db)
     .await?)
+}
+
+/// What every discovery request works out alike, so a burst of them asks Postgres once.
+#[derive(Default)]
+pub struct Shared {
+    /// The last live list, and when its read began.
+    live: tokio::sync::Mutex<Option<(std::time::Instant, Vec<Stream>)>>,
+    /// The last rotation turn, and the slot and streams it was for.
+    turn: std::sync::Mutex<Option<Turn>>,
+}
+type Turn = ((i64, Vec<Place>), Option<Place>);
+
+/// `live_streams` for a page. Requests that wait while one reads share the next read, which began
+/// after they asked: the list is never older than the request. Call it before taking a connection,
+/// so those waiting hold none.
+async fn live_now(app: &App) -> Res<Vec<Stream>> {
+    let asked = std::time::Instant::now();
+    let mut last = app.live.live.lock().await;
+    if let Some((began, streams)) = &*last
+        && *began >= asked
+    {
+        return Ok(streams.clone());
+    }
+    let began = std::time::Instant::now();
+    let streams = live_streams(&mut *app.db.acquire().await?).await?;
+    *last = Some((began, streams.clone()));
+    Ok(streams)
 }
 
 /// The rotation slot for a moment in time.
@@ -138,10 +169,26 @@ pub async fn hidden(db: &mut PgConnection, viewer: Option<&str>) -> Res<Vec<Stri
 /// and returns it. It covers every live stream, not one viewer's view of them.
 /// It runs on the caller's connection, so a request never holds one connection while waiting for
 /// a second.
-/// ponytail: one locked row per discovery request; cache per slot if this ever gets hot.
-async fn leader(db: &mut PgConnection, streams: &[Stream], slot: i64) -> Res<Option<Place>> {
+/// Within a slot the answer changes only with the streams, so it is kept until either does.
+async fn leader(
+    app: &App,
+    db: &mut PgConnection,
+    streams: &[Stream],
+    slot: i64,
+) -> Res<Option<Place>> {
     let mut places: Vec<Place> = streams.iter().map(place).collect();
     places.sort();
+    let turn = (slot, places);
+    if let Some((last, current)) = &*app.live.turn.lock().unwrap()
+        && *last == turn
+    {
+        return Ok(current.clone());
+    }
+    let current = advance(db, &turn.1, slot).await?;
+    *app.live.turn.lock().unwrap() = Some((turn, current.clone()));
+    Ok(current)
+}
+async fn advance(db: &mut PgConnection, places: &[Place], slot: i64) -> Res<Option<Place>> {
     let mut tx = sqlx::Connection::begin(&mut *db).await?;
     let row: Option<(i64, Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
         "SELECT slot,leader_started_at,leader_id FROM discovery_rotation FOR UPDATE",
@@ -155,12 +202,12 @@ async fn leader(db: &mut PgConnection, streams: &[Stream], slot: i64) -> Res<Opt
     };
     let steps = (slot - at).clamp(0, places.len() as i64);
     if current.is_none() {
-        current = next_place(&places, None);
+        current = next_place(places, None);
     }
     // Every broadcast the pointer passes through had first place (Open data's fairness figure).
     let mut reached: Vec<String> = current.iter().map(|c| c.1.clone()).collect();
     for _ in 0..steps {
-        current = next_place(&places, current.as_ref());
+        current = next_place(places, current.as_ref());
         reached.extend(current.iter().map(|c| c.1.clone()));
     }
     sqlx::query("INSERT INTO rotation_firsts(broadcast_id) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING")
@@ -237,7 +284,7 @@ pub fn card(app: &App, s: &Stream, now: DateTime<Utc>) -> Value {
         "avatar":profiles::avatar_json(app,s.avatar_key.as_deref()),"faction":s.faction,"title":s.title,
         "category":s.category,"category_id":s.category_id,"genre":s.genre,"started_at":s.started_at,"viewers":s.viewers,
         "thumbnail":format!("/api/discovery/thumbnails/{}",s.broadcast_id),"label":label,"charity":s.charity,
-        "fresh":!s.restarted && now-s.started_at<Duration::minutes(FRESH_MINUTES),"mature":s.mature,"paid_promotion":s.paid_promotion,"language":s.language,"tags":s.tags})
+        "fresh":!s.restarted && now-s.started_at<Duration::minutes(FRESH_MINUTES),"mature":s.mature,"paid_promotion":s.paid_promotion,"language":s.language,"tags":s.tags,"costream":s.costream})
 }
 
 /// Resolve at image-load time: a lazy card must not point at a still already replaced by capture.
@@ -283,8 +330,8 @@ async fn rotation_for(
     faction: Option<&str>,
     at: DateTime<Utc>,
 ) -> Res<Vec<Stream>> {
+    let mut streams = live_now(app).await?;
     let mut db = app.db.acquire().await?;
-    let mut streams = live_streams(&mut db).await?;
     // Creators take priority over the 24/7 channel: the shared pointer moves through creators
     // only while one is live, so S.V.E.R Plays never takes a turn at the top from them.
     let plays = crate::plays::owner(&mut db).await?;
@@ -298,7 +345,14 @@ async fn rotation_for(
     } else {
         &creators
     };
-    let lead = leader(&mut db, turns, slot(at)).await?;
+    let lead = leader(app, &mut db, turns, slot(at)).await?;
+    // A co-stream is over once its host's stream is, even before the worker records it.
+    let mut squads = crate::squads::active(&mut db).await?;
+    squads.retain(|q| {
+        q.members
+            .first()
+            .is_some_and(|host| streams.iter().any(|s| s.broadcast_id == host.1))
+    });
     let blocked = hidden(&mut db, viewer).await?;
     streams.retain(|s| !blocked.contains(&s.owner_id));
     let home = home_genres(&mut db, faction).await?;
@@ -307,7 +361,29 @@ async fn rotation_for(
     let mature = crate::streams::mature_hidden(&mut db, viewer).await?;
     ordered.retain(|s| !mature.contains(&s.owner_id));
     plays_last(&mut ordered, plays.as_deref());
+    name_costreams(&mut ordered, &squads);
     Ok(ordered)
+}
+/// Puts each co-streaming stream's partners on it, from the streams left in this viewer's list, so
+/// a blocked or hidden partner is never named.
+fn name_costreams(streams: &mut [Stream], squads: &[crate::squads::Active]) {
+    for squad in squads {
+        let shown: Vec<(String, String)> = squad
+            .members
+            .iter()
+            .filter_map(|m| streams.iter().find(|s| s.broadcast_id == m.1))
+            .map(|s| (s.broadcast_id.clone(), s.display_name.clone()))
+            .collect();
+        for s in streams.iter_mut() {
+            if shown.iter().any(|(id, _)| *id == s.broadcast_id) {
+                s.costream = shown
+                    .iter()
+                    .filter(|(id, _)| *id != s.broadcast_id)
+                    .map(|(_, name)| name.clone())
+                    .collect();
+            }
+        }
+    }
 }
 
 /// S.V.E.R Plays stays in every list, so viewers can find it and play along, but after every
@@ -526,8 +602,8 @@ async fn live(
 
 /// GET /api/discovery/browse: genres with their categories and how many are live in each.
 async fn browse(State(app): State<App>) -> Res<Json<Value>> {
+    let live = live_now(&app).await?;
     let mut db = app.db.acquire().await?;
-    let live = live_streams(&mut db).await?;
     let genres: Vec<(String, String, Option<String>)> =
         sqlx::query_as("SELECT id,name,home FROM faction_genres ORDER BY position,name")
             .fetch_all(&mut *db)
@@ -619,8 +695,8 @@ async fn search_starts(
     let channels = search_channels(&app, &mut db, id, q, true).await?;
     Ok(Json(json!({"query":q,"channels":channels})))
 }
-/// GET /api/search?q=: channels (live first) and categories by name, and the tags on live streams
-/// that contain the query (each with how many streams carry it, for the Browse tag filter).
+/// GET /api/search?q=: channels (live first), categories and guilds (someone live first) by name,
+/// guilds by tag too, and the tags on live streams that contain the query (each with how many streams carry it, for the Browse tag filter).
 async fn search(
     State(app): State<App>,
     jar: CookieJar,
@@ -628,6 +704,7 @@ async fn search(
 ) -> Res<Json<Value>> {
     let q = search_text(&input.q, 2).ok_or_else(|| Fail::bad("Search for 2–50 characters."))?;
     let viewer = profiles::viewer(&app, &jar).await?;
+    let live = live_now(&app).await?;
     let mut db = app.db.acquire().await?;
     let viewer_id = viewer.as_ref().map(|v| v.id.as_str());
     let channels = search_channels(&app, &mut db, viewer_id, q, false).await?;
@@ -637,12 +714,13 @@ async fn search(
         .bind(q)
         .fetch_all(&mut *db)
         .await?;
+    let guilds = crate::guilds::search(&app, &mut db, q, 0, 10).await?;
     let beacons = crate::beacons::search(&app, &mut db, viewer.as_ref(), &pattern).await?;
     let mut unseen = crate::streams::mature_hidden(&mut db, viewer_id).await?;
     unseen.extend(hidden(&mut db, viewer_id).await?);
-    let tags = live_tags(&live_streams(&mut db).await?, &unseen, q);
+    let tags = live_tags(&live, &unseen, q);
     Ok(Json(
-        json!({"query":q,"channels":channels,"categories":categories,"tags":tags,"beacons":beacons}),
+        json!({"query":q,"channels":channels,"categories":categories,"guilds":guilds,"tags":tags,"beacons":beacons}),
     ))
 }
 
@@ -732,6 +810,7 @@ async fn suggestions(
         language: None,
         tags: Vec::new(),
         restarted: false,
+        costream: Vec::new(),
     };
     // Plays is offered only after every live creator, whatever its genre.
     let plays = crate::plays::owner(&mut *app.db.acquire().await?).await?;
@@ -838,7 +917,8 @@ async fn admin_end(
     admin_list(State(app), jar).await
 }
 
-/// Usernames, public videos and guilds for the sitemap. Empty profiles stay out.
+/// Usernames, public videos, Beacons, guilds and categories for the sitemap. Empty profiles stay out,
+/// and so do categories nobody has streamed in the last 90 days: those pages have nothing of their own.
 /// ponytail: 10,000 of each; a sitemap index if the directory outgrows that.
 async fn sitemap(State(app): State<App>) -> Res<Json<Value>> {
     let channels: Vec<String> = sqlx::query_scalar("SELECT c.username FROM channel_users c WHERE c.eligible AND (c.bio<>'' OR c.avatar_key IS NOT NULL OR c.banner_key IS NOT NULL OR EXISTS(SELECT 1 FROM broadcasts b WHERE b.owner_id=c.id) OR EXISTS(SELECT 1 FROM videos v WHERE v.owner_id=c.id AND v.visibility='PUBLIC' AND v.status='READY' AND v.approval='APPROVED' AND NOT v.mature AND (v.expires_at IS NULL OR v.expires_at>now()))) ORDER BY lower(c.username) LIMIT 10000")
@@ -850,8 +930,13 @@ async fn sitemap(State(app): State<App>) -> Res<Json<Value>> {
     )
     .fetch_all(&app.db)
     .await?;
+    let categories: Vec<(String, String)> = sqlx::query_as("SELECT c.id, c.genre FROM stream_categories c WHERE c.active AND EXISTS(SELECT 1 FROM broadcast_categories b WHERE b.category_id=c.id AND coalesce(b.ended_at,now())>now()-interval '90 days') ORDER BY c.id LIMIT 5000")
+        .fetch_all(&app.db).await?;
+    let beacons = crate::beacons::listed(&mut *app.db.acquire().await?).await?;
     Ok(Json(json!({
         "channels": channels,
+        "beacons": beacons,
+        "categories": categories.into_iter().map(|(id, genre)| json!({"id": id, "genre": genre})).collect::<Vec<_>>(),
         "videos": videos.into_iter().map(|(id, kind)| json!({"id": id, "kind": kind})).collect::<Vec<_>>(),
         "guilds": guilds,
     })))
@@ -897,6 +982,7 @@ mod tests {
             language: None,
             tags: Vec::new(),
             restarted: false,
+            costream: Vec::new(),
         }
     }
     fn ids(v: &[Stream]) -> Vec<String> {

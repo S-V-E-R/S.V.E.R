@@ -10,6 +10,9 @@ export type PushSettings = {
   push: boolean;
   email: boolean;
   expo_devices?: number;
+  /** Missing from an API older than December 2026, as is digest. */
+  quiet?: { on: boolean; start: string; end: string };
+  digest?: { on: boolean; hour: number };
   community: { kind: string; site: boolean; push: boolean }[];
 };
 

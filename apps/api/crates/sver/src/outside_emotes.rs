@@ -476,13 +476,13 @@ type Row = (
 );
 /// Every stored emote a channel's settings show, with any hide reason ('shown' is the streamer's
 /// review, which keeps it visible); channel sets first.
-async fn rows(app: &App, channel: &str) -> Res<Vec<Row>> {
+async fn rows(db: &mut sqlx::PgConnection, channel: &str) -> Res<Vec<Row>> {
     Ok(sqlx::query_as("SELECT e.provider,e.emote_id,e.code,e.animated,e.channel_id IS NULL,f.ext,f.still,h.reason
         FROM chat_settings s JOIN outside_emotes e ON e.provider=ANY(s.outside_emotes) AND e.provider=ANY($2) AND (e.channel_id=s.channel_id OR (e.channel_id IS NULL AND s.outside_global))
         JOIN outside_emote_files f ON f.provider=e.provider AND f.emote_id=e.emote_id
         LEFT JOIN outside_emote_hides h ON h.channel_id=s.channel_id AND h.provider=e.provider AND h.emote_id=e.emote_id
         WHERE s.channel_id=$1 ORDER BY e.channel_id NULLS LAST,e.code,e.provider")
-        .bind(channel).bind(enabled()).fetch_all(&app.db).await?)
+        .bind(channel).bind(enabled()).fetch_all(db).await?)
 }
 /// What chat shows: not hidden, allowed by the banned-word list, not held for removal, and not
 /// clashing with the channel's own emotes or an earlier outside one.
@@ -502,7 +502,7 @@ async fn shown(app: &App, channel: &str) -> Res<Vec<Value>> {
     .await?
     .into_iter()
     .collect();
-    let all = rows(app, channel).await?;
+    let all = rows(&mut db, channel).await?;
     let roots: Vec<String> = all.iter().map(|r| root(&r.0, &r.1)).collect();
     let held = crate::media::removal::held_roots(&mut db, &roots).await?;
     let mut out = Vec::new();
@@ -565,7 +565,7 @@ async fn report(
     profiles::rate(&app, format!("outside-report:{}", user.id), 10, 3600).await?;
     let channel = profiles::channel_id(&app, &name).await?;
     may_report(&app, &channel, &user).await?;
-    if !rows(&app, &channel)
+    if !rows(&mut *app.db.acquire().await?, &channel)
         .await?
         .iter()
         .any(|r| r.0 == provider && r.1 == id)
@@ -591,7 +591,7 @@ async fn studio(app: &App, user: &auth::User) -> Res<Json<Value>> {
     .unwrap_or_default();
     let twitch: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM identities WHERE user_id=$1 AND provider='twitch') OR EXISTS(SELECT 1 FROM linked_chat_accounts WHERE owner_id=$1 AND platform='twitch')")
         .bind(&user.id).fetch_one(&app.db).await?;
-    let emotes: Vec<Value> = rows(app, &user.id)
+    let emotes: Vec<Value> = rows(&mut *app.db.acquire().await?, &user.id)
         .await?
         .into_iter()
         .map(|(provider, id, code, animated, global, ext, still, hidden)| {

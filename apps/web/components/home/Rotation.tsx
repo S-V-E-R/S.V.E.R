@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Crest } from "../Crest";
 import { factionOf } from "../../lib/factions";
-import type { LiveCard } from "./types";
+import { costreamLine, type LiveCard } from "./types";
 import { LiveThumbnail } from "../LiveThumbnail";
 import { LivePreview } from "./LivePreview";
 
@@ -43,6 +43,7 @@ export function Rotation({ streams, viewerFaction, reasons = {} }: { streams: Li
         </div>
         {reasons[cur.username] && <p className="rotation-reason">{reasons[cur.username]}</p>}
         <p className="rotation-title">{cur.title}</p>
+        {!!cur.costream?.length && <p className="stream-costream">{costreamLine(cur.costream)}</p>}
         <div className="chips">{cur.category && <span className="chip">{cur.category}</span>}<span className="chip">{cur.viewers.toLocaleString()} watching</span></div>
         <div className="rotation-actions"><Link href={`/${cur.username}/live`} className="button">Watch</Link></div>
         {n > 1 && <p className="rotation-next">Up next in rotation: <strong>{next.display_name}</strong>{next.category ? ` · ${next.category}` : ""}</p>}

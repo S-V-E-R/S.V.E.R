@@ -45,7 +45,7 @@ Early viewers help new streams get going. A **Scout** watches (Counted or Truste
 
 ## 5. Channel loyalty
 
-A per-channel rank from the viewer's lifetime **Engagement Valor earned** there (`engagement.earned`, so spending never demotes): Newcomer, Regular, Devoted, Veteran, Legend (ported names; thresholds rescaled to Engagement Valor rates, Proposed 0 / 200 / 1,000 / 5,000 / 20,000). It shows on the chat hover card, and powers the **chat rank gate**: a streamer can require a minimum loyalty rank to chat, alongside followers-only (DEVELOPER_PLATFORM.md §6).
+A per-channel rank from the viewer's lifetime **Engagement Valor earned** there (`engagement.earned`, so spending never demotes): Newcomer, Regular, Devoted, Veteran, Legend (ported names; thresholds rescaled to Engagement Valor rates, Proposed 0 / 200 / 1,000 / 5,000 / 20,000). From Regular up it shows beside the name in the channel's chat (one chevron per rank on the website, the rank's name in the app) and by name on the player card opened from that chat (Joe, December 27, 2026; before, only as a tooltip on the name). The owner has no rank in their own channel. It also powers the **chat rank gate**: a streamer can require a minimum loyalty rank to chat, alongside followers-only (DEVELOPER_PLATFORM.md §6).
 
 ## Not in this part
 

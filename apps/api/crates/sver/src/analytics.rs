@@ -56,7 +56,7 @@ const SURFACES: [&str; 7] = [
 const VISIT_GAP_SECONDS: i64 = 30;
 /// Raw visits, impressions and follows lost are kept this long; the Studio's longer ranges use the
 /// daily totals (`rollup`).
-const KEEP_DAYS: i64 = 90;
+pub(crate) const KEEP_DAYS: i64 = 90;
 
 /// The source a heartbeat's claim maps to: anything unknown is `other`, a missing claim `direct`.
 pub fn source(claimed: Option<&str>) -> &'static str {
@@ -253,7 +253,7 @@ fn creator_days(range: &Range) -> Res<i64> {
     Ok(days)
 }
 /// A value rounded to `places` decimals.
-fn round(x: f64, places: i32) -> f64 {
+pub(crate) fn round(x: f64, places: i32) -> f64 {
     let p = 10f64.powi(places);
     (x * p).round() / p
 }

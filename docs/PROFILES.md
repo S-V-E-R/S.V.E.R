@@ -221,6 +221,7 @@ All profile text is NFC-normalized and trimmed. Control characters, bidi overrid
   - `@username`
   - mood emoji and status
   - faction badge slot (empty until Module 4)
+  - the guild they chose to show, as in chat, linking to its page (December 26, 2026; [GUILDS.md](GUILDS.md))
 - **Bio** and **social links**.
 - **Counts:** follower and following counts, each linking to its public list. Counts are exact integers and exclude internal, deleted and held accounts. "Joined {Month YYYY}" is shown too.
 - **Buttons:**
@@ -781,6 +782,7 @@ The import ran once, on October 3, 2026, and was verified (see the status note u
   - Dropped and counted: URLs that fail the new rules (not https, wrong host, `javascript:`).
   - `http://` on an allowed host is upgraded to `https://`.
   - If more than 5 remain, the 5 oldest are kept and the rest are counted.
+  - Migration 0239 (December 27, 2026) repaired imported links that held a full address inside the platform's own, such as `https://discord.gg/https://discord.gg/abc`: the inner address is kept.
 
 **Wall**
 - **Posts and replies:** imported with the same IDs, status, timestamps and soft-deletion time.

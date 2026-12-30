@@ -1,11 +1,7 @@
-import type { Metadata } from "next";
 import Link from "next/link";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "About | S.V.E.R",
-  description: "A live streaming community for people who play, build and make. Why S.V.E.R exists and how it works.",
-  alternates: { canonical: "https://sver.tv/about" },
-};
+export const metadata = publicMeta("About | S.V.E.R", "A live streaming community for people who play, build and make. Why S.V.E.R exists and how it works.", "/about");
 
 const how = [
   ["Fair discovery", "MAGNet gives every live stream a turn at the top of the homepage, whether it has 3 viewers or 3,000. Viewer count never decides who gets seen."],
@@ -35,7 +31,7 @@ export default function AboutPage() {
       <div className="about-why">
         <div className="about-prose">
           <p>S.V.E.R began as the platform Joe wanted as a streamer: somewhere people who care about their craft and their community can grow without having to be constant self-promoters. The people watching should matter as much as the people broadcasting.</p>
-          <p>Open a stream. Find someone doing something interesting. Stay to talk, learn, follow and come back. Gaming, art, crafting and making, music and education all belong here, and our <Link href="/guidelines">Community Guidelines</Link> explain what you can share.</p>
+          <p>Open a stream. Find someone doing something interesting. Stay to talk, learn, follow and come back. Gaming, art, crafting and making, music, education and coding all belong here, and our <Link href="/guidelines">Community Guidelines</Link> explain what you can share.</p>
           <p>No audience required to get started. Show up, pick a side, and go.</p>
         </div>
         <aside className="about-founder frame">

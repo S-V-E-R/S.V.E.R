@@ -671,7 +671,6 @@ async fn update(
 /// members (host first): the first that has the counter owns it, and the sender must moderate that
 /// one. Returns the channel whose counter changed.
 pub(crate) async fn chat_command(
-    app: &App,
     tx: &mut PgConnection,
     channels: &[String],
     user: &auth::User,
@@ -689,7 +688,9 @@ pub(crate) async fn chat_command(
     let Some(channel) = channels.iter().find(|c| owners.contains(c)) else {
         return Ok(None);
     };
-    if moderation::role_of(app, channel, user).await?.is_none()
+    if moderation::role_in(&mut *tx, channel, user)
+        .await?
+        .is_none()
         || !bump(tx, channel, &id, extra, set, amount).await?
     {
         return Ok(None);

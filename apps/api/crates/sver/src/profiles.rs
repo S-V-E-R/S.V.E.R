@@ -119,20 +119,15 @@ pub fn new_id() -> String {
 
 /// The signed-in viewer, or None for visitors (including expired or pending-deletion sessions).
 pub async fn viewer(app: &App, jar: &CookieJar) -> Res<Option<User>> {
-    match auth::session(app, jar, false).await {
-        Ok((tx, user, _)) => {
-            tx.commit().await?;
-            Ok(Some(user))
-        }
+    match auth::current(app, jar).await {
+        Ok(user) => Ok(Some(user)),
         Err(e) if e.0 == StatusCode::UNAUTHORIZED || e.0 == StatusCode::FORBIDDEN => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
-/// A signed-in user for a mutation; commits the session transaction immediately.
+/// The signed-in user, or a 401. It holds no lock on the account.
 pub async fn signed_in(app: &App, jar: &CookieJar) -> Res<User> {
-    let (tx, user, _) = auth::session(app, jar, false).await?;
-    tx.commit().await?;
-    Ok(user)
+    Ok(auth::current(app, jar).await?)
 }
 
 /// Creates the user's profile row with defaults if it doesn't exist yet.
@@ -227,6 +222,11 @@ pub async fn blocked_among(
 }
 pub async fn rate(app: &App, key: String, limit: i32, seconds: i64) -> Res<()> {
     sec::reserve(app, vec![key], limit, seconds).await?;
+    Ok(())
+}
+/// `rate` inside the caller's transaction (see `security::reserve_in`).
+pub async fn rate_in(db: &mut PgConnection, key: String, limit: i32, seconds: i64) -> Res<()> {
+    sec::reserve_in(db, vec![key], limit, seconds).await?;
     Ok(())
 }
 
@@ -526,7 +526,7 @@ pub async fn channel(
         (Value::Null, Value::Null)
     };
     let schedule_next = crate::studio::next_occurrences(&mut db, &user.id, 3).await?;
-    let about_has_content: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sponsors WHERE user_id=$1 AND active) OR EXISTS(SELECT 1 FROM setup_items WHERE user_id=$1) OR EXISTS(SELECT 1 FROM setup_photos WHERE user_id=$1 AND status='VISIBLE') OR EXISTS(SELECT 1 FROM profiles WHERE user_id=$1 AND (setup_title<>'' OR setup_description<>''))")
+    let about_has_content: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM sponsors WHERE user_id=$1 AND active) OR EXISTS(SELECT 1 FROM setup_items WHERE user_id=$1) OR EXISTS(SELECT 1 FROM setup_photos WHERE user_id=$1 AND status='VISIBLE') OR EXISTS(SELECT 1 FROM profiles WHERE user_id=$1 AND (setup_title<>'' OR setup_description<>'')) OR EXISTS(SELECT 1 FROM tournaments t JOIN guilds g ON g.id=t.guild_id AND g.status<>'REMOVED' WHERE t.status='COMPLETED' AND t.removed_at IS NULL AND (EXISTS(SELECT 1 FROM tournament_players p WHERE p.tournament_id=t.id AND p.user_id=$1) OR EXISTS(SELECT 1 FROM tournament_casters c WHERE c.tournament_id=t.id AND c.user_id=$1 AND c.accepted_at IS NOT NULL)))")
         .bind(&user.id)
         .fetch_one(&mut *db)
         .await?;
@@ -579,6 +579,7 @@ pub async fn channel(
             "plays": crate::plays::is_channel(&mut db, &user.id).await?,
             "board": crate::boards::published(&mut db, &user.id).await?,
             "faction": user.faction,
+            "guild": crate::guilds::shown(&app, &mut db, &user.id).await?,
             "season_rewards":crate::factions::rewards(&mut db,&user.id).await?,
             "creator_tier": crate::tiers::tier_of(&mut db, &user.id).await?,
             "shine": crate::shine::channel(&mut db, &user.id).await?,

@@ -19,7 +19,8 @@ export function subBadge(months: number) {
   return `${step} ${step === 1 ? "month" : "months"}`;
 }
 
-export const CREATOR_TIERS = ["Scout", "Trailblazer", "Pioneer", "Pathfinder"];
+/** Channel loyalty ranks (docs/PROGRESSION.md section 5); Newcomers show nothing. */
+export const LOYALTY = ["Newcomer", "Regular", "Devoted", "Veteran", "Legend"];
 export const SUPPORTER_TIERS: Record<string, string> = { wolfsworn: "Wolfsworn", greycloak: "Greycloak" };
 export const PLATFORM_NAMES: Record<string, string> = { twitch: "Twitch", youtube: "YouTube", kick: "Kick" };
 
@@ -29,6 +30,39 @@ export function outsideRole(outside: OutsideSender): string | null {
   const platform = PLATFORM_NAMES[outside.platform] ?? outside.platform;
   const role = outside.role === "moderator" ? "mod" : outside.role === "subscriber" ? (outside.platform === "youtube" ? "member" : "sub") : "broadcaster";
   return `${platform} ${role}`;
+}
+
+export type Badge = { text: string; label?: string };
+
+/** The badges before the name, as on the website (docs/LIVE_STREAMS.md "Badges"): platform or guild, one role, sub, supporter, loyalty rank and MAGNet. */
+export function badges(message: ChatMessage, host: string | null): Badge[] {
+  const outside = message.outside;
+  if (outside) {
+    if (outside.platform === "bot") return [{ text: "Bot", label: "This channel's bot" }];
+    const platform = PLATFORM_NAMES[outside.platform] ?? outside.platform;
+    const role = outsideRole(outside);
+    return [
+      { text: `${platform}${outside.channel ? ` · @${outside.channel}` : ""}`, label: `From ${platform}${outside.channel ? ` on @${outside.channel}'s stream` : ""}` },
+      ...(role ? [{ text: role }] : []),
+    ];
+  }
+  const { guild } = message.author;
+  const { supporter, sub } = message;
+  // A co-stream's other members are owners of their own channels: "Co-streamer" in the shared chat, as on the website.
+  const role = message.role === "owner" ? (host && message.author.username?.toLowerCase() !== host.toLowerCase() ? "Co-streamer" : "Broadcaster")
+    : message.role === "moderator" ? "Moderator" : message.role === "staff" ? "Staff" : null;
+  const founder = supporter?.founder ? `#${String(supporter.founder).padStart(3, "0")}` : null;
+  const tier = supporter ? `${SUPPORTER_TIERS[supporter.tier] ?? supporter.tier} supporter` : "";
+  const rank = message.role !== "owner" && message.loyalty ? LOYALTY[message.loyalty] : undefined;
+  const list: (Badge | null)[] = [
+    guild ? { text: `[${guild.tag}]`, label: `Guild ${guild.name}` } : null,
+    role ? { text: role } : message.editor ? { text: "Editor" } : message.vip ? { text: "VIP", label: "VIP of this channel" } : null,
+    sub ? { text: `Sub ${subBadge(sub.months)}`, label: `Tier ${sub.tier} subscriber${sub.channel ? ` to ${sub.channel}` : ""}, ${subBadge(sub.months)}` } : null,
+    supporter ? { text: founder ? `${tier} ${founder}` : tier, label: founder ? `${tier}, Founder ${founder}` : undefined } : null,
+    rank ? { text: rank, label: `${rank}: loyalty rank in this channel` } : null,
+    message.origin ? { text: "MAGNet" } : null,
+  ];
+  return list.filter((badge): badge is Badge => badge !== null);
 }
 
 /** Jittered exponential reconnect delay, capped at 30 s, so a deploy's reconnects spread out. */

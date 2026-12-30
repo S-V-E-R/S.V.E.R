@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import SitePage from "../../../components/SitePage";
+import { publicMeta } from "../../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Safety and fair discovery | S.V.E.R",
-  description: "The chat moderation tools every S.V.E.R channel has, how shield mode and hate-raid defenses work, how viewbots are kept out of counts, and how MAGNet keeps discovery fair.",
-  alternates: { canonical: "https://sver.tv/help/safety" },
-};
+export const metadata = publicMeta("Safety and fair discovery | S.V.E.R", "The chat moderation tools every S.V.E.R channel has, how shield mode and hate-raid defenses work, how viewbots are kept out of counts, and how MAGNet keeps discovery fair.", "/help/safety");
 
 /** Public summary of channel moderation, viewer integrity and MAGNet fairness (docs/LIVE_STREAMS.md, docs/MAGNET.md). */
 export default function SafetyPage() {
@@ -18,6 +14,8 @@ export default function SafetyPage() {
         <li><strong>Moderators.</strong> Appoint people you trust. They can delete messages, time out and ban chatters, and change chat settings. They can&apos;t act on you, each other or staff.</li>
         <li><strong>Timeouts and bans</strong> with a reason. A channel ban stops chat and signed-in watching.</li>
         <li><strong>Slow mode, link blocking and banned words</strong> (up to 200 words or phrases of up to 64 characters). Banned words match whole words, regardless of case; add * to match more, so ass* also blocks assassin. Spaced-out letters, stretched letters and swaps like a$$ are caught.</li>
+        <li><strong>AutoMod</strong> holds messages with too many capitals, repeats or other spam, as strictly as you choose for each. The first strike in an hour is a warning; later ones are timeouts. Set it in <Link href="/studio/commands">Creator Studio → Commands &amp; bot</Link>.</li>
+        <li><strong>VIPs</strong> skip slow mode, the link block, followers-only and subscribers-only chat, and the account-age and rank limits. Banned words and AutoMod still apply to them.</li>
         <li><strong>Minimum account age</strong> for chatters: 1, 7, 30 or 90 days.</li>
         <li><strong>Raids only from channels you follow</strong>, if you turn it on.</li>
         <li><strong>Blocks.</strong> Someone you block can&apos;t chat in your channel.</li>

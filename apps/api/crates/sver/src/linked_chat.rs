@@ -239,7 +239,7 @@ pub async fn receive(
     }
     // In a merged co-stream the line shows in the shared chat too, where every member's rules
     // apply, as they do to S.V.E.R lines and the bot's.
-    if let Some(squad) = app.chat.merged(app, &channel).await? {
+    if let Some(squad) = app.chat.merged(app, &channel, None).await? {
         let members = app.chat.squad(app, &squad).await?.unwrap_or_default();
         let rules: Vec<(Vec<String>, bool)> = sqlx::query_as(
             "SELECT banned_words,block_links FROM chat_settings WHERE channel_id=ANY($1)",
@@ -938,6 +938,13 @@ async fn user_token(app: &App, p: &Provider, owner: &str, force: bool) -> Res<(S
         return Err(down());
     }
     if !response.status().is_success() {
+        // Google says `invalid_grant` when the access is gone. Its other refusals (too many
+        // requests, a problem with S.V.E.R's own keys) say nothing about the streamer's link.
+        if platform == "youtube"
+            && response.json::<Value>().await.unwrap_or(Value::Null)["error"] != "invalid_grant"
+        {
+            return Err(down());
+        }
         let why = format!("{name} access ended. Link {name} again.");
         set_status(app, owner, platform, "revoked", Some(&why)).await?;
         return Err(Fail::bad(format!(

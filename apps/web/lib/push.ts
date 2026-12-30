@@ -14,6 +14,6 @@ async function currentEndpoint() {
 export async function linkPush() {
   const endpoint = await currentEndpoint().catch(() => null);
   if (!endpoint) return null;
-  const linked = await send<{ saved: boolean }>("PATCH", "/api/me/push", { endpoint });
+  const linked = await send<{ saved: boolean }>("PATCH", "/api/me/push", { endpoint, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
   return linked.ok && !linked.data.saved ? null : endpoint;
 }

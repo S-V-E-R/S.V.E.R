@@ -1,22 +1,18 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import SitePage from "../../components/SitePage";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Developers | S.V.E.R",
-  description: "Build apps, bots, overlays and tools on S.V.E.R: sign-in, scopes, the API, live events and webhooks.",
-  alternates: { canonical: "https://sver.tv/developers" },
-};
+export const metadata = publicMeta("Developers | S.V.E.R", "Build apps, bots, overlays and tools on S.V.E.R: sign-in, scopes, the API, live events and webhooks.", "/developers");
 
 // Mirrors devapps.rs SCOPES and events.rs PUBLIC/PRIVATE (docs/DEVELOPER_PLATFORM.md); update both together.
 const scopes = [
   ["user:read", "See the person's username, display name and faction"],
-  ["channel:read", "See their channel's stream settings"],
+  ["channel:read", "See who chatted during their live stream, and how many people are watching"],
   ["chat:read", "Read chat as them"],
   ["chat:write", "Send chat messages as them"],
-  ["channel:moderate", "Moderate their channel's chat"],
+  ["channel:moderate", "Delete messages, time out and ban in chats they own or moderate"],
   ["channel:edit", "Change their stream's title, category, language, tags and labels"],
-  ["channel:run", "Run raids, polls, predictions, highlight markers and the board's pause"],
+  ["channel:run", "Run raids, polls, predictions, highlight markers, reaction clips and the board's pause"],
   ["events:private", "Receive their channel's private events, such as subscriptions and tributes"],
   ["board:control", "Control their CrowdSync board like a connected game (setting the whole board also needs their “May set my board”)"],
   ["whispers:read", "Read their direct messages as they arrive"],
@@ -46,19 +42,25 @@ const privateTopics = [
 ] as const;
 
 const calls = [
-  ["GET /api/v1/me", "The signed-in person: username, display name and faction (user:read)"],
-  ["GET /api/v1/channels/{name}", "A channel: live, title, category, faction and followers (client ID only)"],
-  ["PATCH /api/me/stream", "Change the title, category, language, tags and labels (channel:edit)"],
+  ["GET /api/v1/me", "The signed-in person: their permanent ID for your app, username, display name and faction (user:read)"],
+  ["GET /api/v1/channels/{name}", "A channel: live, title, category, faction and followers, plus the category_id and revision a title change needs (client ID only)"],
+  ["PATCH /api/me/stream", "Change the title, category, language, tags and labels. Send title, category_id and the current revision; an old revision is refused (channel:edit)"],
   ["POST /api/me/raids", "Start a raid (channel:run)"],
+  ["DELETE /api/me/raids", "Cancel a raid that is counting down (channel:run)"],
   ["POST /api/channels/{name}/polls", "Start a poll or prediction (channel:run)"],
   ["POST /api/channels/{name}/polls/{id}/close", "Close one (channel:run)"],
   ["POST /api/channels/{name}/marker", "Add a highlight marker (channel:run)"],
+  ["POST /api/channels/{name}/reaction", "Suggest a clip when the streamer reacts (channel:run)"],
   ["PUT /api/channels/{name}/board/disabled", "Pause or resume the CrowdSync board (channel:run)"],
+  ["GET /api/channels/{name}/chatters", "Who has chatted during the live stream, and how many are watching (channel:read)"],
+  ["DELETE /api/channels/{name}/chat/messages/{id}", "Delete a chat message. Send a JSON body; its reason can be empty (channel:moderate)"],
+  ["POST /api/channels/{name}/chat/restrictions", "Time someone out for 60 seconds to 14 days, or ban them: username, kind (timeout or ban), seconds for a timeout, and an optional reason (channel:moderate)"],
+  ["GET /api/me/overlays/activity", "The channel's last 50 alerts: follows, subscriptions, tributes, Skills and raids (events:private)"],
 ] as const;
 
 const sections = [
   ["start", "Get started"], ["sign-in", "Sign-in"], ["scopes", "Scopes"], ["api", "API"],
-  ["events", "Live events"], ["webhooks", "Webhooks"], ["catalog", "CrowdSync catalog"], ["rules", "Rules"],
+  ["events", "Live events"], ["chat-games", "Chat games"], ["webhooks", "Webhooks"], ["catalog", "CrowdSync catalog"], ["rules", "Rules"],
 ] as const;
 
 function Table({ head, rows }: { head: [string, string]; rows: readonly (readonly [string, string])[] }) {
@@ -140,6 +142,31 @@ export default function DevelopersPage() {
           <p>With a person&apos;s own token, you can also subscribe to <code>{"user:{name}:notifications"}</code> (<code>user:read</code>) and <code>{"user:{name}:whispers"}</code> (<code>whispers:read</code>).</p>
         </section>
 
+        <section id="chat-games">
+          <h2>Chat games</h2>
+          <p>For a game people join by typing in chat, such as <code>!play</code>:</p>
+          <ol>
+            <li>Sign the streamer in with device sign-in and the scopes <code>user:read chat:write</code>. <code>GET /api/v1/me</code> gives you their username.</li>
+            <li>Subscribe to <code>{"chat:{name}"}</code> on the live events socket. Each message looks like this, with more fields for badges and replies:</li>
+          </ol>
+          <pre><code>{`{"type":"event","topic":"chat:joe","data":{"type":"message","message":{
+  "id":"…","body":"!play","created_at":"…",
+  "author":{"id":"PERMANENT_ID","username":"ann","display_name":"Ann",…},
+  "role":null,"moderator":false,"vip":false,"sub":{"tier":1,"months":3},…}}}`}</code></pre>
+          <ul>
+            <li><strong>Who typed it:</strong> S.V.E.R signs people in before they can chat, and only accounts with a verified email can. You don&apos;t need to check the player again.</li>
+            <li><strong>Save progress by <code>author.id</code>, not by name.</strong> It stays the same when someone changes their username, and an old username can go to someone else. The ID belongs to your app: the same person has a different one in every other app. If a player signs in to your game or site, <code>GET /api/v1/me</code> returns the same <code>id</code>.</li>
+            <li><strong>Players on Twitch, YouTube and Kick:</strong> if the streamer has linked those chats, their messages arrive here too, with an <code>outside</code> object and no <code>author.id</code>. To let those people play, save them by <code>outside.platform</code> and <code>outside.sender_id</code> together, and show <code>outside.name</code>. They have no S.V.E.R account, so S.V.E.R hasn&apos;t checked who they are or filtered their names: check <code>outside.name</code> before you post it. If your game already reads one of those chats itself, skip its lines here, or its players join twice.</li>
+            <li><strong>Saved YouTube players:</strong> YouTube lets apps keep its data for at most 30 days without refreshing it. Delete a YouTube player&apos;s ID and name once they haven&apos;t played for 30 days.</li>
+            <li><strong>Skip lines where <code>outside.platform</code> is <code>bot</code>.</strong> They come from the channel&apos;s bot.</li>
+            <li><strong>Subscribers, moderators and VIPs:</strong> <code>sub</code> is null without an active subscription, and <code>moderator</code> and <code>vip</code> are true or false. The streamer is the author whose <code>id</code> matches their own <code>GET /api/v1/me</code>.</li>
+            <li><strong>Co-streams:</strong> when streamers merge their chats, the topic delivers the shared chat, and <code>send</code> posts there. If you follow several of them, the same message arrives on each topic with the same <code>id</code>. In shared chat, <code>sub</code>, <code>moderator</code> and <code>vip</code> count for any of the streamers&apos; channels.</li>
+            <li><strong>Posting:</strong> <code>send</code> posts as the streamer, under the chat&apos;s limits of 2 messages a second and 20 in 10 seconds. Announce results together, not one line per player. Your messages show in S.V.E.R chat only, not on Twitch, YouTube or Kick.</li>
+            <li><strong>Slow mode, followers-only and subscribers-only chat</strong> also apply to <code>!play</code>.</li>
+          </ul>
+          <p>A complete example is on <a href="https://github.com/S-V-E-R/S.V.E.R/tree/main/integrations/chat-game">GitHub</a>. For buttons beside the stream instead of chat commands, use a <a href="#crowdsync-games">CrowdSync board</a>.</p>
+        </section>
+
         <section id="webhooks">
           <h2>Webhooks</h2>
           <p>Get the same events posted to your server. <code>POST /api/hooks</code> with <code>{`{"topics":[…],"url":"https://…"}`}</code> returns a signing secret once. <code>GET /api/hooks</code> lists your hooks and <code>{"DELETE /api/hooks/{id}"}</code> removes one. You can also manage them in Settings → Developer. Each hook takes up to 50 topics, and each person can have 20 hooks. Apps register hooks with the person&apos;s bearer token.</p>
@@ -165,9 +192,9 @@ export default function DevelopersPage() {
           <h2>Rules</h2>
           <ul>
             <li>Third-party apps can never move money: no Valor spending, tributes, Skills, payouts or purchases. The one exception: a game with &ldquo;Game confirms&rdquo; on decides whether a viewer&apos;s board press is charged or refunded. S.V.E.R Desktop, our own app, can press CrowdSync buttons for a viewer, spending their Engagement Valor, but only when that viewer clicks.</li>
-            <li>Events and responses never include email, IP address or internal IDs. Under-18 accounts never appear by name in public events.</li>
+            <li>Events and responses never include email, IP address or internal IDs. The permanent ID your app sees for a person works only in your app. Under-18 accounts never appear by name in public events.</li>
             <li>Follow the <Link href="/terms">Terms</Link> and <Link href="/guidelines">Community Guidelines</Link>. Staff can suspend an app that breaks them.</li>
-            <li>SDKs for JavaScript, Unity and Unreal, the OBS bridge and the Stream Deck plugin are open source on <a href="https://github.com/S-V-E-R/S.V.E.R/tree/main/integrations">GitHub</a>. Questions? <Link href="/contact">Get in touch</Link>.</li>
+            <li>SDKs for JavaScript, Unity and Unreal, the OBS bridge, the Stream Deck plugin and the bridge for Streamer.bot and SAMMI are open source on <a href="https://github.com/S-V-E-R/S.V.E.R/tree/main/integrations">GitHub</a>. Questions? <Link href="/contact">Get in touch</Link>.</li>
           </ul>
         </section>
       </div>

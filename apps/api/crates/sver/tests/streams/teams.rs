@@ -654,6 +654,82 @@ async fn end(e: &Env, id: &str) {
         .await
         .unwrap();
 }
+/// The guild directory and site search: guilds with someone live first, then A to Z; by name or tag.
+/// test_team_3 has only its leader, team-3, whose stream stops for a moment here.
+async fn listing(e: &Env, viewer: &str) {
+    let order = |v: &Value, key: &str| -> Vec<(String, bool)> {
+        v[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| {
+                (
+                    g["slug"].as_str().unwrap().to_owned(),
+                    g["live"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let team = |n: i32, live: bool| (format!("test_team_{n}"), live);
+    // The alphabetically first guild is the one with nobody live.
+    end(e, "team-3").await;
+    e.sql("UPDATE guilds SET name='A Quiet T\u{e9}am' WHERE slug='test_team_3'")
+        .await;
+    let page = ok(e, viewer, "GET", "/api/guilds", Value::Null).await;
+    assert_eq!(
+        order(&page, "items"),
+        [team(0, true), team(1, true), team(2, true), team(3, false)]
+    );
+    let page = ok(e, viewer, "GET", "/api/guilds?offset=3", Value::Null).await;
+    assert_eq!(order(&page, "items"), [team(3, false)]);
+    let found = ok(e, viewer, "GET", "/api/search?q=quiet%20team", Value::Null).await;
+    assert_eq!(order(&found, "guilds"), [team(3, false)], "accents fold");
+    let found = ok(e, viewer, "GET", "/api/search?q=tm2", Value::Null).await;
+    assert_eq!(order(&found, "guilds"), [team(2, true)], "by tag");
+    let found = ok(e, viewer, "GET", "/api/search?q=nothing%25", Value::Null).await;
+    assert!(order(&found, "guilds").is_empty());
+    e.sql("UPDATE guilds SET name='Test Team 3' WHERE slug='test_team_3'")
+        .await;
+    e.sql("UPDATE broadcasts SET state='LIVE',ended_at=NULL,end_reason=NULL WHERE id='team-3'")
+        .await;
+}
+/// Live cards name who a stream is co-streaming with: host first, never someone the viewer can't
+/// see, and nobody once the host's stream is over. team-0 hosts 1 to 3; 4 and 5 stream alone.
+async fn costream_cards(e: &Env, viewer: &str) {
+    let partners = |v: &Value, name: &str| -> Vec<String> {
+        let card = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["username"] == name)
+            .unwrap();
+        serde_json::from_value(card["costream"].clone()).unwrap()
+    };
+    let live = ok(e, viewer, "GET", "/api/discovery/live", Value::Null).await;
+    let others = |leave: usize| -> Vec<String> {
+        (0..4)
+            .filter(|n| *n != leave)
+            .map(|n| format!("TeamPerson{n}"))
+            .collect()
+    };
+    assert_eq!(partners(&live, "TeamPerson2").first(), others(2).first());
+    let mut named = partners(&live, "TeamPerson2");
+    named.sort();
+    assert_eq!(named, others(2));
+    assert!(partners(&live, "TeamPerson4").is_empty());
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('team-fan','team-1')")
+        .await;
+    let live = ok(e, viewer, "GET", "/api/discovery/live", Value::Null).await;
+    assert!(!partners(&live, "TeamPerson2").contains(&"TeamPerson1".to_owned()));
+    assert_eq!(partners(&live, "TeamPerson2").len(), 2);
+    e.sql("DELETE FROM user_blocks WHERE blocker_id='team-fan'")
+        .await;
+    end(e, "team-0").await;
+    let live = ok(e, viewer, "GET", "/api/discovery/live", Value::Null).await;
+    assert!(partners(&live, "TeamPerson2").is_empty());
+    e.sql("UPDATE broadcasts SET state='LIVE',ended_at=NULL,end_reason=NULL WHERE id='team-0'")
+        .await;
+}
 pub async fn exercise(e: &Env) {
     let mut tokens = Vec::new();
     for n in 0..6 {
@@ -819,6 +895,14 @@ pub async fn exercise(e: &Env) {
     )
     .await;
     assert_eq!(message["message"]["author"]["guild"]["tag"], "TM1");
+    // The same choice shows on the channel; someone who picked none shows none.
+    let channel = ok(e, &fan, "GET", "/api/channels/TeamPerson0", Value::Null).await;
+    assert_eq!(channel["channel"]["guild"]["slug"], "test_team_1");
+    assert_eq!(channel["channel"]["guild"]["tag"], "TM1");
+    assert!(channel["channel"]["guild"]["image"].is_null());
+    let channel = ok(e, &fan, "GET", "/api/channels/TeamPerson5", Value::Null).await;
+    assert!(channel["channel"]["guild"].is_null());
+    listing(e, &fan).await;
     action(e, &fan, "test_team_0", json!({"action":"follow"})).await;
     let following = ok(e, &fan, "GET", "/api/me/following?live=true", Value::Null).await;
     assert_eq!(following["items"].as_array().unwrap().len(), 2);
@@ -867,6 +951,13 @@ pub async fn exercise(e: &Env) {
     .await;
     assert!(
         badge["message"]["author"]["guild"]["image"]
+            .as_str()
+            .unwrap()
+            .ends_with("/28.webp")
+    );
+    let channel = ok(e, &fan, "GET", "/api/channels/TeamPerson0", Value::Null).await;
+    assert!(
+        channel["channel"]["guild"]["image"]
             .as_str()
             .unwrap()
             .ends_with("/28.webp")
@@ -1136,6 +1227,7 @@ pub async fn exercise(e: &Env) {
             .len(),
         4
     );
+    costream_cards(e, &fan).await;
     // Pages and shared chat never wait on the membership lock.
     let mut held = e.app.db.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('squad-membership',0))")

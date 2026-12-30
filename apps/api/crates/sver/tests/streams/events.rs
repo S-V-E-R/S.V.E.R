@@ -151,6 +151,29 @@ pub async fn exercise(e: &Env) {
         ),
         (Some("chat:streamer"), Some("Hello from an app"))
     );
+    // Each author has a permanent ID for this app: the one `/api/v1/me` gives them, the same live
+    // and in history, another in another app, and never the internal one.
+    let author = heard["data"]["message"]["author"]["id"].clone();
+    assert_eq!(
+        author,
+        sver::devapps::person_id(&e.app, &client, "stream-owner")
+    );
+    assert_ne!(
+        author,
+        sver::devapps::person_id(&e.app, "sv_other", "stream-owner")
+    );
+    assert!(!heard.to_string().contains("stream-owner"));
+    let me: Value = reqwest::Client::new()
+        .get(format!("http://{address}/api/v1/me"))
+        .bearer_auth("ev-owner-token")
+        .header("sver-client-id", &client)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me["id"], author);
     late.send(say(7, json!({}))).await.unwrap();
     assert_eq!(
         next_json(&mut late).await["error"],
@@ -162,14 +185,248 @@ pub async fn exercise(e: &Env) {
     .await
     .unwrap();
     let history = next_json(&mut late).await;
+    let last = history["result"]["messages"].as_array().unwrap().last();
+    assert_eq!(last.unwrap()["body"], "Hello from an app");
+    assert_eq!(last.unwrap()["author"]["id"], author);
+
+    // A merged co-stream moves the channel's chat into a shared room: the topic follows it there
+    // for reading, history, sending and deletes, and comes back when it ends.
+    let partner = person(e, "ev-partner", "EvPartner", true).await;
+    let kept = json!({"id":uuid::Uuid::new_v4().to_string(),"body":"Joining is open"});
+    owner.send(say(20, kept.clone())).await.unwrap();
+    let first = next_json(&mut owner).await["result"]["message"].clone();
+    assert_eq!(first["body"], "Joining is open");
+    assert_eq!(next_json(&mut late).await["data"]["message"], first);
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('ev-sq-host','ev-partner','ev-sq-host',1,'LIVE','s','v','ev-c',now(),now(),now()),('ev-sq-guest','stream-owner','ev-sq-guest',1,'LIVE','s','v','ev-c2',now(),now(),now())").await;
+    e.sql("INSERT INTO squads(id,host_id,mode) VALUES('ev-sq','ev-partner','MERGED')")
+        .await;
+    e.sql("INSERT INTO squad_members(squad_id,user_id,broadcast_id) VALUES('ev-sq','ev-partner','ev-sq-host'),('ev-sq','stream-owner','ev-sq-guest')").await;
+    let line = uuid::Uuid::new_v4().to_string();
+    let (status, body) = call(
+        e,
+        "POST",
+        "/api/squads/ev-sq/chat",
+        Some(&partner),
+        json!({"id":line,"body":"!play"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // That was sent before the socket heard of the merge: it is caught up on, once.
+    let mut db = e.app.db.acquire().await.unwrap();
+    let roster = json!({"members":["EvPartner","Streamer"]});
+    sver::events::emit(&mut db, "stream-owner", "costream", roster)
+        .await
+        .unwrap();
+    sver::events::drain(&e.app).await.unwrap();
+    let heard = next_json(&mut late).await;
     assert_eq!(
-        history["result"]["messages"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()["body"],
-        "Hello from an app"
+        (heard["topic"].as_str(), &heard["data"]["message"]["body"]),
+        (Some("chat:streamer"), &json!("!play"))
     );
+    assert_eq!(
+        heard["data"]["message"]["author"]["id"],
+        sver::devapps::person_id(&e.app, &client, "ev-partner")
+    );
+    // An app that resends what it sent before the merge gets that message back.
+    owner.send(say(21, kept)).await.unwrap();
+    let again = next_json(&mut owner).await;
+    assert_eq!(again["result"]["message"]["id"], first["id"], "{again}");
+    e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%'")
+        .await;
+    owner
+        .send(say(11, json!({"body":"The race is on"})))
+        .await
+        .unwrap();
+    let sent = next_json(&mut owner).await;
+    assert_eq!(
+        sent["result"]["message"]["author"]["id"], author,
+        "an app can post in the shared chat: {sent}"
+    );
+    assert_eq!(
+        next_json(&mut late).await["data"]["message"]["body"],
+        "The race is on"
+    );
+    let past =
+        json!({"type":"method","id":12,"method":"history","params":{"topic":"chat:streamer"}});
+    late.send(send(past)).await.unwrap();
+    let history = next_json(&mut late).await;
+    let bodies: Vec<&str> = history["result"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["body"].as_str())
+        .collect();
+    assert_eq!(bodies, ["!play", "The race is on"]);
+    let (status, _) = call(
+        e,
+        "DELETE",
+        &format!("/api/squads/ev-sq/chat/messages/{line}"),
+        Some(&partner),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next_json(&mut late).await["data"],
+        json!({"type":"delete","id":line})
+    );
+    // Brought back by a moderator, it arrives again though it was first heard by catching up.
+    sqlx::query("UPDATE chat_messages SET deleted_at=NULL WHERE id=$1")
+        .bind(&line)
+        .execute(&e.app.db)
+        .await
+        .unwrap();
+    assert!(sver::chat::notify_changed(&e.app, &line).await.is_ok());
+    assert_eq!(next_json(&mut late).await["data"]["message"]["id"], line);
+    // Another member's linked-platform lines join it, named by their channel, and leave it when
+    // that member hides them.
+    sver::linked_chat::post_system(
+        &e.app,
+        "ev-partner",
+        None,
+        "twitch",
+        "tw-ann",
+        "Ann",
+        "hi from Twitch",
+    )
+    .await
+    .unwrap();
+    let linked = next_json(&mut late).await["data"]["message"].clone();
+    assert_eq!(
+        (&linked["body"], &linked["outside"]["channel"]),
+        (&json!("hi from Twitch"), &json!("EvPartner"))
+    );
+    // Games keep linked players by this ID (/developers#chat-games).
+    assert_eq!(linked["outside"]["sender_id"], "tw-ann");
+    let hide = format!(
+        "/api/channels/EvPartner/chat/outside/{}/hide",
+        linked["id"].as_str().unwrap()
+    );
+    let (status, _) = call(e, "POST", &hide, Some(&partner), Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        next_json(&mut late).await["data"],
+        json!({"type":"delete","id":linked["id"]})
+    );
+    // A member who joins later: their linked lines sent before the socket heard are caught up on,
+    // once, and nothing else is repeated.
+    person(e, "ev-third", "EvThird", true).await;
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('ev-sq-third','ev-third','ev-sq-third',1,'LIVE','s','v','ev-c3',now(),now(),now())").await;
+    e.sql("INSERT INTO squad_members(squad_id,user_id,broadcast_id) VALUES('ev-sq','ev-third','ev-sq-third')").await;
+    sver::linked_chat::post_system(
+        &e.app,
+        "ev-third",
+        None,
+        "twitch",
+        "tw-bo",
+        "Bo",
+        "!play from Twitch",
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        let roster = json!({"members":["EvPartner","Streamer","EvThird"]});
+        sver::events::emit(&mut db, "stream-owner", "costream", roster)
+            .await
+            .unwrap();
+    }
+    sver::events::drain(&e.app).await.unwrap();
+    let caught = next_json(&mut late).await["data"]["message"].clone();
+    assert_eq!(
+        (&caught["body"], &caught["outside"]["channel"]),
+        (&json!("!play from Twitch"), &json!("EvThird"))
+    );
+    // Someone banned or blocked in any member's channel, or under 18 while one is mature, gets
+    // none of the shared chat through an app: not live, in history or by sending.
+    person(e, "ev-reader", "EvReader", true).await;
+    e.sql("INSERT INTO oauth_grants(id,app_id,user_id,scopes) SELECT 'ev-reader-grant',id,'ev-reader',ARRAY['chat:write'] FROM dev_apps WHERE name='Alerts Overlay'").await;
+    sqlx::query("INSERT INTO oauth_tokens(token_hash,grant_id,kind,expires_at) VALUES($1,'ev-reader-grant','access',now()+interval '1 hour')")
+        .bind(sver::security::digest("ev-reader-token")).execute(&e.app.db).await.unwrap();
+    e.sql("INSERT INTO stream_settings(owner_id,title) VALUES('ev-partner','Partner') ON CONFLICT DO NOTHING")
+        .await;
+    for (why, close, open) in [
+        ("nothing", "SELECT 1", "SELECT 1"),
+        (
+            "a ban",
+            "INSERT INTO channel_restrictions(channel_id,user_id,kind) VALUES('ev-partner','ev-reader','ban')",
+            "DELETE FROM channel_restrictions WHERE user_id='ev-reader'",
+        ),
+        (
+            "a block",
+            "INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('ev-partner','ev-reader')",
+            "DELETE FROM user_blocks WHERE blocker_id='ev-partner'",
+        ),
+        (
+            "their age",
+            "WITH u AS (UPDATE users SET date_of_birth=current_date-interval '15 years' WHERE id='ev-reader') UPDATE stream_settings SET mature=true WHERE owner_id='ev-partner'",
+            "UPDATE stream_settings SET mature=false WHERE owner_id='ev-partner'",
+        ),
+    ] {
+        let closed = why != "nothing";
+        e.sql(close).await;
+        let (mut reader, _) = connect(format!("client_id={client}&access_token=ev-reader-token"))
+            .await
+            .unwrap();
+        for (method, params) in [
+            ("subscribe", json!({"topics":["chat:streamer"]})),
+            ("history", json!({"topic":"chat:streamer"})),
+        ] {
+            let ask = json!({"type":"method","id":method,"method":method,"params":params});
+            reader.send(send(ask)).await.unwrap();
+            let got = next_json(&mut reader).await;
+            assert!(got["error"].is_null(), "{why}: {got}");
+            if method == "history" {
+                let shown = got.to_string().contains("The race is on");
+                assert_eq!(shown, !closed, "history despite {why}: {got}");
+            }
+        }
+        e.sql("DELETE FROM rate_limits WHERE key LIKE 'chat-%'")
+            .await;
+        let secret = format!("shared, whatever {why}");
+        let (status, _) = call(
+            e,
+            "POST",
+            "/api/squads/ev-sq/chat",
+            Some(&partner),
+            json!({"id":uuid::Uuid::new_v4().to_string(),"body":secret}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            next_json(&mut late).await["data"]["message"]["body"],
+            json!(secret)
+        );
+        if closed {
+            // The next thing they hear is the refusal of what they send, not that line.
+            reader.send(say(22, json!({}))).await.unwrap();
+            let refused = next_json(&mut reader).await;
+            assert!(refused["error"].is_string(), "{why}: {refused}");
+        } else {
+            assert_eq!(
+                next_json(&mut reader).await["data"]["message"]["body"],
+                json!(secret)
+            );
+        }
+        drop(reader);
+        e.sql(open).await;
+    }
+    for statement in [
+        "DELETE FROM squad_members WHERE squad_id='ev-sq'",
+        "DELETE FROM chat_messages WHERE squad_id='ev-sq'",
+        "DELETE FROM squads WHERE id='ev-sq'",
+        "DELETE FROM outside_chat_messages WHERE channel_id IN ('ev-partner','ev-third')",
+        "DELETE FROM oauth_grants WHERE id='ev-reader-grant'",
+        "DELETE FROM stream_settings WHERE owner_id='ev-partner'",
+        "DELETE FROM channel_moderation_log WHERE actor_id='ev-partner'",
+        "DELETE FROM broadcasts WHERE id IN ('ev-sq-host','ev-sq-guest','ev-sq-third')",
+    ] {
+        e.sql(statement).await;
+    }
+    sver::events::emit(&mut db, "stream-owner", "costream", json!({"members":[]}))
+        .await
+        .unwrap();
+    drop(db);
+    sver::events::drain(&e.app).await.unwrap();
     // Linked chat reaches the topic live too, marked with its platform.
     sver::linked_chat::post_system(
         &e.app,

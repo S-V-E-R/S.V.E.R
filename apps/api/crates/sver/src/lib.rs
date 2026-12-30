@@ -68,6 +68,7 @@ pub mod profiles;
 pub mod progression;
 pub mod raids;
 pub mod ravens_eye;
+pub mod recaps;
 pub mod rename;
 pub mod reserved;
 pub mod restream;
@@ -118,6 +119,7 @@ fn app_callable(path: &str) -> bool {
                 "/polls",
                 "/close",
                 "/marker",
+                "/reaction",
                 "/board/disabled",
                 "/vote",
                 "/board/press",
@@ -140,6 +142,8 @@ pub struct Config {
     pub mail_from: String,
     /// The postal address printed at the foot of opt-in alert emails (CAN-SPAM).
     pub mail_postal_address: String,
+    /// Emails the mail plan allows in a UTC day; 0 means no daily limit.
+    pub mail_daily_limit: i64,
     pub providers: Vec<oauth::Provider>,
     pub turnstile_url: String,
     pub breach_url: String,
@@ -154,6 +158,7 @@ pub struct Config {
     pub integrity: integrity::Tuning,
     pub networks: ipinfo::Networks,
     pub magnet: magnet::Tuning,
+    pub alerts: alerts::Tuning,
     pub engagement: engagement::Tuning,
     pub factions: factions::Tuning,
     pub take_down: take_down::Config,
@@ -196,6 +201,14 @@ impl Config {
         let resend_key = env("RESEND_API_KEY");
         let mail_from = env("MAIL_FROM");
         // The registered DMCA agent's address on /dmca, unless the server sets another.
+        let mail_daily_limit = match env("MAIL_DAILY_LIMIT").as_str() {
+            "" => 100,
+            n => n
+                .parse()
+                .ok()
+                .filter(|n| *n >= 0)
+                .ok_or("MAIL_DAILY_LIMIT must be a whole number, or 0 for no limit")?,
+        };
         let mail_postal_address = match env("MAIL_POSTAL_ADDRESS") {
             address if address.is_empty() => {
                 "SVER LLC, 4030 Wake Forest Road, Suite 349, Raleigh, NC 27609".to_string()
@@ -240,6 +253,7 @@ impl Config {
             resend_key,
             mail_from,
             mail_postal_address,
+            mail_daily_limit,
             providers: oauth::providers_from_env()?,
             trusted_proxy,
             media,
@@ -248,6 +262,7 @@ impl Config {
             integrity: integrity::Tuning::from_env()?,
             networks: ipinfo::Networks::from_env()?,
             magnet: magnet::Tuning::from_env()?,
+            alerts: alerts::Tuning::from_env()?,
             engagement: engagement::Tuning::from_env()?,
             factions: factions::Tuning::from_env(production)?,
             take_down: take_down::Config::from_env(),
@@ -287,6 +302,7 @@ pub struct App {
     pub dms: chat::Hub,
     /// Channels whose S.V.E.R Desktop has game control on, and the gateway sessions that said so.
     pub game_control: gateway::GameControl,
+    pub live: Arc<discovery::Shared>,
 }
 impl App {
     pub async fn new(db: PgPool, config: Config) -> Result<Self> {
@@ -304,6 +320,7 @@ impl App {
             chat: chat::Hub::default(),
             dms: chat::Hub::default(),
             game_control: Default::default(),
+            live: Default::default(),
         })
     }
 }
@@ -330,6 +347,9 @@ pub async fn connect(database_url: &str) -> std::result::Result<PgPool, String> 
         .run(&db)
         .await
         .map_err(|e| format!("Login migration failed: {e}"))?;
+    alerts::forget_unknown_zones(&db)
+        .await
+        .map_err(|e| format!("Time zone check failed: {e}"))?;
     Ok(db)
 }
 #[derive(Debug)]
@@ -583,6 +603,7 @@ pub fn router(app: App) -> Router {
         .merge(raids::routes())
         .merge(discovery::routes())
         .merge(analytics::routes())
+        .merge(recaps::routes())
         .merge(magnet::routes())
         .merge(staff_streams::routes())
         .merge(factions::routes())

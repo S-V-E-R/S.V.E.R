@@ -76,7 +76,7 @@ const { Chat } = compile("apps/web/components/Chat.tsx", {
   "./ChatDock": { ChatDock: ({ emotes, onEmote }) => emotes.map(e => React.createElement("button", { key: e.id, type: "button", "aria-label": `Insert ${e.code}`, onClick: () => onEmote(e.code) })) },
   "./Rewards": { Rewards: () => null },
   "../styles/teams.css": {},
-  "../lib/types": { CREATOR_TIERS: ["Scout", "Trailblazer", "Pioneer", "Pathfinder"] },
+  "../lib/types": { subBadge: months => `${months} months` },
 });
 const root = createRoot(document.getElementById("root"));
 const click = async node => { assert.ok(node); await act(async () => node.click()); };
@@ -108,6 +108,19 @@ async function draft(value) {
     assert.equal(document.querySelector("mark").textContent, "@Viewer");
     assert.deepEqual([...document.querySelectorAll(".badge")].map(n => n.textContent), ["Broadcaster", "Moderator", "Staff"]);
     assert.match(document.querySelector('[aria-label="Pinned message"]').textContent, /reply/);
+    // One role a line, the Founder number inside the supporter badge, and a loyalty rank from Regular up.
+    await act(async () => socket.emit({ type: "snapshot", messages: [
+      message("1", "all", { role: "moderator", editor: true, vip: true, loyalty: 3, creator_tier: 2, sub: { tier: 1, months: 6 }, supporter: { tier: "greycloak", months: 2, founder: 12 } }),
+      message("2", "new", { editor: true, vip: true, loyalty: 0 }),
+      message("3", "own", { role: "owner", loyalty: 4 }),
+    ], pinned: null }));
+    const shownBadges = [...document.querySelectorAll(".chat-messages > li")].map(li => [...li.querySelectorAll(".badge")].map(n => n.title || n.textContent));
+    assert.deepEqual(shownBadges, [
+      ["Moderator", "Tier 1 subscriber", "Greycloak supporter, 2 months, Founder #012", "Veteran: loyalty rank in this channel"],
+      ["Can change this stream's title and category"],
+      ["Broadcaster"],
+    ]);
+    await act(async () => socket.emit({ type: "snapshot", ...snapshot }));
     await click(button("Reply"));
     assert.equal(document.activeElement, document.querySelector("textarea"), "Reply focuses the labelled input");
     await draft("answer");

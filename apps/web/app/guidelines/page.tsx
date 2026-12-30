@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { PolicyPage } from "../../components/SitePage";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Community Guidelines | S.V.E.R",
-  description: "What you can stream and share on S.V.E.R, community conduct, reports and appeals.",
-  alternates: { canonical: "https://sver.tv/guidelines" },
-};
+export const metadata = publicMeta("Community Guidelines | S.V.E.R", "What you can stream and share on S.V.E.R, community conduct, reports and appeals.", "/guidelines");
 
 export default function GuidelinesPage() {
   return <PolicyPage path="/guidelines" title="Community Guidelines" intro="Make something. Share the moment. Respect the people around you." summary={[
@@ -16,7 +12,7 @@ export default function GuidelinesPage() {
     "Report problems using the site controls or our safety email; appeals are available.",
   ]} sections={[
     { title: "Play, build or make", content: <>
-      <p>S.V.E.R welcomes gaming, art, crafting and making, music, and education. Your stream should center on something you are playing, building or making. Talking with your community while you do that is welcome.</p>
+      <p>S.V.E.R welcomes gaming, art, crafting and making, music, education and coding. Your stream should center on something you are playing, building or making. Talking with your community while you do that is welcome.</p>
       <p><strong>No reaction streams, gambling or just chatting streams.</strong> Choose a category and title that accurately describe what you are doing. Creators are welcome to multistream.</p>
     </> },
     { title: "Keep people safe", content: <>

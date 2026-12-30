@@ -72,6 +72,7 @@ const TARGETS: &[&str] = &[
     "outside_message",
     "light",
     "store_product",
+    "tournament",
 ];
 pub const STANDING_MAIL: &str =
     "There's an update to your account standing. See sver.tv/settings/standing.";
@@ -213,6 +214,7 @@ async fn target(
         "store_product" => crate::store::report_target(db, id, reporter).await?,
         "beacon_comment" => crate::beacons::comment_target(db, id, reporter).await?,
         "guild" | "guild_emblem" => crate::guilds::target(db,id,reporter,kind=="guild_emblem").await?,
+        "tournament" => crate::guilds::tournaments::target(db, id, reporter).await?,
         "faction_post" => crate::factions::target(db,id,reporter).await?,
         "emote" => crate::emotes::target(db, id).await?,
         "outside_message" => crate::linked_chat::report_target(db, id).await?,
@@ -274,11 +276,11 @@ pub async fn report(
     }
     if crate::videos::review::is_video(&input.target_type) {
         let video = crate::videos::load(&mut tx, &input.target_id).await?;
-        crate::videos::accessible(&app, &video, Some(&user), true).await?;
+        crate::videos::accessible_in(&mut tx, &video, Some(&user), true).await?;
     }
     if input.target_type == "beacon" {
         let beacon = crate::beacons::load(&mut tx, &input.target_id).await?;
-        crate::beacons::accessible(&app, &beacon, Some(&user), true).await?;
+        crate::beacons::accessible_in(&mut tx, &beacon, Some(&user), true).await?;
     }
     // A direct message's evidence is sealed (docs/COMMUNITY.md "Direct messages").
     let target = if input.target_type == "dm_message" {
@@ -309,7 +311,7 @@ pub async fn report(
     if target.owner_id == user.id {
         return Err(Fail::bad("You can't report your own content."));
     }
-    profiles::rate(&app, format!("report:{}", user.id), 10, 3600).await?;
+    profiles::rate_in(&mut tx, format!("report:{}", user.id), 10, 3600).await?;
     let field = if input.target_type == "profile" {
         input.field.clone()
     } else {
@@ -468,6 +470,7 @@ pub async fn alerts(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> 
     } else {
         None
     };
+    drop(db);
     let notifications = crate::alerts::unread(&app, &user.id).await?;
     Ok(Json(
         json!({"signed_in": true, "unread_reports": reports, "new_strikes": strikes, "restriction": restriction_json(until),"urgent_take_down":urgent,"notifications":notifications}),
@@ -610,7 +613,7 @@ pub async fn appeal(
     if body.is_empty() || text::count(&body) > 1000 {
         return Err(Fail::field("body", "Appeals can be 1-1000 characters."));
     }
-    profiles::rate(&app, format!("appeal:{}", user.id), 5, 86_400).await?;
+    profiles::rate_in(&mut tx, format!("appeal:{}", user.id), 5, 86_400).await?;
     sqlx::query("INSERT INTO appeals(id,strike_id,user_id,body) VALUES($1,$2,$3,$4)")
         .bind(new_id())
         .bind(&id)
@@ -1007,6 +1010,9 @@ async fn remove_content(db: &mut PgConnection, kind: &str, id: &str) -> Res<Valu
     if matches!(kind, "guild" | "guild_emblem") {
         return crate::guilds::remove(db, id, kind == "guild_emblem").await;
     }
+    if kind == "tournament" {
+        return crate::guilds::tournaments::remove(db, id).await;
+    }
     if kind == "faction_post" {
         return crate::factions::remove(db, id).await;
     }
@@ -1110,6 +1116,7 @@ async fn owner_of(db: &mut PgConnection, kind: &str, id: &str) -> Res<String> {
                 .await?
         }
         "guild" | "guild_emblem" => crate::guilds::owner(db, id).await?,
+        "tournament" => crate::guilds::tournaments::owner(db, id).await?,
         "faction_post" => crate::factions::owner(db, id).await?,
         "emote" => crate::emotes::owner(db, id).await?,
         "outside_message" => {
@@ -1195,6 +1202,7 @@ async fn current_content(
         "wall_tile" => crate::seats::current(db, id).await?,
         "beacon_comment" => sqlx::query_scalar("SELECT jsonb_build_object('body',body,'status',status,'deleted',deleted_at IS NOT NULL) FROM beacon_comments WHERE id=$1").bind(id).fetch_optional(&mut *db).await?.unwrap_or(Value::Null),
         "guild" | "guild_emblem" => crate::guilds::snapshot(db, id).await?,
+        "tournament" => crate::guilds::tournaments::snapshot(db, id).await?,
         "emote" => crate::emotes::current(db, id).await?,
         "light" => crate::lights::current(db, id).await?,
         "store_product" => crate::store::current(db, id).await?,
@@ -1843,6 +1851,10 @@ pub async fn decide(
                 "guild" | "guild_emblem" => {
                     crate::guilds::restore(&mut tx, item_id, previous, kind == "guild_emblem")
                         .await?;
+                    continue;
+                }
+                "tournament" => {
+                    crate::guilds::tournaments::restore(&mut tx, item_id, previous).await?;
                     continue;
                 }
                 "faction_post" => {

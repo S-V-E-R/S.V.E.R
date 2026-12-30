@@ -16,13 +16,17 @@ use axum::{
 };
 use axum_extra::extract::cookie::CookieJar;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 pub const SCOPES: [(&str, &str); 10] = [
     ("user:read", "See your username, display name and faction"),
-    ("channel:read", "See your channel's stream settings"),
+    (
+        "channel:read",
+        "See who chatted during your live stream, and how many people are watching",
+    ),
     ("chat:read", "Read chat as you"),
     ("chat:write", "Send chat messages as you"),
     ("channel:moderate", "Moderate your channel's chat"),
@@ -41,7 +45,7 @@ pub const SCOPES: [(&str, &str); 10] = [
     ("whispers:read", "Read your direct messages as they arrive"),
     (
         "channel:run",
-        "Run raids, polls, predictions, highlight markers and the board's pause on your channel",
+        "Run raids, polls, predictions, highlight markers, reaction clips and the board's pause on your channel",
     ),
 ];
 /// S.V.E.R Desktop's client ID: a built-in app with no owner (migration 0150).
@@ -841,6 +845,14 @@ pub async fn identify(
     }
     Ok(Some((user, scopes)))
 }
+/// A person's permanent ID as one app sees them: the same after a rename, different in every app,
+/// and never the internal ID. In chat events and `GET /api/v1/me`.
+pub fn person_id(app: &App, client: &str, user: &str) -> String {
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(&app.config.key).expect("HMAC accepts any key length");
+    mac.update(format!("app-person:{client}:{user}").as_bytes());
+    URL_SAFE_NO_PAD.encode(&mac.finalize().into_bytes()[..18])
+}
 /// Ends every app's access to a person's account; the tokens stop working at once.
 pub async fn revoke_all(db: &mut sqlx::PgConnection, user: &str) -> Res<()> {
     sqlx::query("UPDATE oauth_grants SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL")
@@ -971,12 +983,13 @@ pub async fn actor(
 pub async fn viewer(app: &App, headers: &HeaderMap, jar: &CookieJar) -> Res<auth::User> {
     actor(app, headers, jar, VIEWER_ACT.0).await
 }
-/// GET /api/v1/me (user:read)
+/// GET /api/v1/me (user:read). `id` is the author ID the app sees on their chat messages.
 async fn v1_me(State(app): State<App>, headers: HeaderMap) -> Res<Json<Value>> {
-    let (_, user) = caller(&app, &headers, Some("user:read"), None).await?;
+    let (client, user) = caller(&app, &headers, Some("user:read"), None).await?;
     let user = user.ok_or_else(Fail::missing)?;
-    let me: Value = sqlx::query_scalar("SELECT jsonb_build_object('username',c.username,'display_name',c.display_name,'faction',(SELECT faction FROM faction_members WHERE user_id=c.id)) FROM channel_users c WHERE c.id=$1")
+    let mut me: Value = sqlx::query_scalar("SELECT jsonb_build_object('username',c.username,'display_name',c.display_name,'faction',(SELECT faction FROM faction_members WHERE user_id=c.id)) FROM channel_users c WHERE c.id=$1")
         .bind(&user).fetch_one(&app.db).await?;
+    me["id"] = json!(person_id(&app, &client, &user));
     Ok(Json(me))
 }
 /// GET /api/v1/channels/{name}: a channel's public information (client ID only).

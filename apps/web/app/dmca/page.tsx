@@ -1,13 +1,9 @@
-import type { Metadata } from "next";
 import { PolicyPage } from "../../components/SitePage";
 import { CopyrightForm } from "../../components/CopyrightForm";
 import { apiGet } from "../../lib/server-api";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Copyright & DMCA | S.V.E.R",
-  description: "How to send S.V.E.R a copyright infringement notice or counter-notification.",
-  alternates: { canonical: "https://sver.tv/dmca" },
-};
+export const metadata = publicMeta("Copyright & DMCA | S.V.E.R", "How to send S.V.E.R a copyright infringement notice or counter-notification.", "/dmca");
 
 export default async function DmcaPage() {
   const config = await apiGet<{ turnstile_site_key: string }>("/api/auth/config");

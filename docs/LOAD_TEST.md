@@ -1,6 +1,6 @@
 # Load test plan
 
-Specified October 4, 2026. This plan sets the capacity numbers the specs left open. It runs in Live streams phase 5, "Staged deployment and live acceptance" ([LIVE_STREAMS.md](LIVE_STREAMS.md)). The WebRTC runs on October 8 and 16, 2026 set the direct viewer budgets, so automatic switching between delivery paths is live ([receipt](webrtc-capacity.json)). Multistream shipped with the `RESTREAM_MAX` guardrail ([LINKED_CHAT.md](LINKED_CHAT.md)). Scenario 1 ran without latency under load, and scenario 8 ran. Scenarios 2 to 7 have not run yet, so the restream budget is calculated rather than measured.
+Specified October 4, 2026. This plan sets the capacity numbers the specs left open. It runs in Live streams phase 5, "Staged deployment and live acceptance" ([LIVE_STREAMS.md](LIVE_STREAMS.md)). The WebRTC runs on October 8 and 16, 2026 set the direct viewer budgets, so automatic switching between delivery paths is live ([receipt](webrtc-capacity.json)). Multistream shipped with the `RESTREAM_MAX` guardrail ([LINKED_CHAT.md](LINKED_CHAT.md)). Scenario 1 ran without latency under load, and scenario 8 ran. On December 27, 2026 the API, website, database and chat parts of scenarios 5 and 7 ran on an isolated local copy ("API, website and chat on one machine" below). The video side of scenario 5 and scenarios 2, 3, 4 and 6 have not run yet, so the restream budget is calculated rather than measured.
 
 The repo is public, so this doc describes the method only. Measured numbers, server details and the resulting limits go into the private tuning config and the private operations notes. Only sanitized aggregate receipts (no hostnames or addresses) are committed, like the existing media proof receipt.
 
@@ -71,6 +71,23 @@ The repo is public, so this doc describes the method only. Measured numbers, ser
 6. **Restreaming.** Push to a local stand-in for each platform on a generator machine, never to a real platform at volume. Measure outgoing bandwidth and CPU per restream, then run one real end-to-end test per platform (YouTube, Twitch, Kick) with a test channel.
 7. **Chat.** One channel with thousands of connected chatters at a busy message rate, plus many quieter channels at once. This sets the chat fan-out limits and confirms the rate limits hold.
 8. **WHIP and SRT ingest** (October 8, 2026, before they were offered). On an isolated SRS (same image as production, its own ports, never the live media server), 20 WHIP publishers (H.264 + Opus, pion) and 20 SRT publishers (MPEG-TS from FFmpeg), each 720p30 at about 6.5 Mbps, ran together: all 40 connected, every one reported H.264/AAC (SRS turns WHIP's Opus into AAC) and wrote HLS, and SRS used about 55% of one core (about 1.4% per publisher, linear from 20 to 40). Budget with 30% headroom: 28 simultaneous WHIP/SRT publishers on one SRS process, far above current use. FFmpeg 8's own WHIP muxer fails SRS's DTLS handshake; OBS uses a different WebRTC stack that SRS supports.
+
+## API, website and chat on one machine
+
+`apps/api/crates/sver/examples/load.rs` runs the parts of scenarios 5 and 7 that need no video. It refuses any address that isn't this machine, and won't seed a database that holds real accounts. Build it and the API with `--release`, point both at an empty local database, start the API once so it migrates, then run `load seed` (20,000 accounts, 40 live channels) and:
+
+- `load watch viewers=500 over=10`: people arrive, load the watch page, join chat and keep watching. `page=web` goes through the website server, `page=none poll=0` is chat alone, `rate` is messages a second and `rooms` spreads people over channels.
+- `load login count=500 over=10`: password sign-ins.
+- `load alerts` (with the API stopped): a go-live to 5,000 followers through stand-in mail and push providers.
+
+The generator shares the machine with what it tests, so compare runs with each other. The results are not production's capacity.
+
+What the December 27, 2026 run showed:
+
+- **A request may hold only one database connection.** Many requests took a second one while holding the first. In a burst they waited on each other until they timed out, with the CPU idle. Fixed the same day; `tests/streams/pool.rs` runs requests on a pool of one to keep it so. Code that already holds a connection passes it on (`moderation::banned_in`, `subs::tier_in`, `profiles::rate_in`).
+- **Chat fan-out in one process held up to the 10,000-connection cap,** in one busy room and across 40 rooms. The next connection past the cap was refused.
+- **The database wait came next, not the CPU.** The session check locked the account's row on every signed-in request, each discovery read worked out the live list again, and all of them took turns on one rotation row. Changed the same day: `auth::current` reads without a lock, and requests that arrive together share the live list and the rotation turn.
+- **Go-live email and push were sent a few at a time,** so a large channel's alerts could expire unsent, and a sign-up's verification email waited behind them. Changed the same day ([NOTIFICATIONS.md](NOTIFICATIONS.md), "Sending order and speed").
 
 ## Turning results into budgets
 

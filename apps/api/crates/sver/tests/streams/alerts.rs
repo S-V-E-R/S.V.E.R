@@ -24,11 +24,11 @@ async fn count(e: &Env, query: &'static str) -> i64 {
 async fn go_live(e: &Env, id: &'static str, state: &'static str, started: &'static str) {
     start(e, "al-owner", id, state, started).await;
 }
-async fn start(e: &Env, owner: &str, id: &str, state: &str, started: &str) {
+pub async fn start(e: &Env, owner: &str, id: &str, state: &str, started: &str) {
     sqlx::query("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES($1,$4,$1,1,$2,'s','v','c',now()-$3::interval,now(),now())")
         .bind(id).bind(state).bind(started).bind(owner).execute(&e.app.db).await.unwrap();
 }
-async fn end(e: &Env, id: &str) {
+pub async fn end(e: &Env, id: &str) {
     sqlx::query("UPDATE broadcasts SET state='ENDED',ended_at=now(),end_reason='test' WHERE id=$1")
         .bind(id)
         .execute(&e.app.db)
@@ -45,7 +45,7 @@ async fn fan_out(e: &Env) {
 
 /// A stand-in for Expo's push service, with an app that sends to it: the messages it was sent, the
 /// app, and the server to stop.
-async fn fake_expo(
+pub async fn fake_expo(
     e: &Env,
 ) -> (
     Arc<Mutex<Vec<Value>>>,
@@ -66,13 +66,14 @@ async fn fake_expo(
                 if !authorized {
                     return (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"})));
                 }
-                capture.lock().unwrap().push(body.clone());
-                let dead = body["to"].as_str().unwrap_or("").contains("DEADTOKEN");
-                let data = if dead {
-                    json!({"status":"error","message":"not registered","details":{"error":"DeviceNotRegistered"}})
-                } else {
-                    json!({"status":"ok","id":"synthetic-ticket"})
-                };
+                let data: Vec<Value> = body.as_array().unwrap().iter().map(|message| {
+                    capture.lock().unwrap().push(message.clone());
+                    if message["to"].as_str().unwrap_or("").contains("DEADTOKEN") {
+                        json!({"status":"error","message":"not registered","details":{"error":"DeviceNotRegistered"}})
+                    } else {
+                        json!({"status":"ok","id":"synthetic-ticket"})
+                    }
+                }).collect();
                 (StatusCode::OK, Json(json!({"data": data})))
             }
         }),
@@ -1373,4 +1374,171 @@ pub async fn guild_live(e: &Env) {
         .map(|m| m["to"].clone())
         .collect();
     assert_eq!(sent, [json!(phone(0))], "only the channel follower's");
+    signing_out(e).await;
+    signing_out_mid_send(e, &tokens).await;
+}
+
+/// Someone signing out while a group of phone alerts is with the push service neither waits for it
+/// nor makes the group go out twice.
+async fn signing_out(e: &Env) {
+    e.sql("DELETE FROM expo_push_jobs").await;
+    e.sql("DELETE FROM alert_sends").await;
+    e.sql("DELETE FROM guild_mutes").await;
+    e.sql("INSERT INTO expo_push_jobs(id,device_id,broadcast_id) SELECT 'gl-out-'||user_id,id,'gl-1' FROM expo_devices WHERE user_id IN ('gl-a','gl-b')").await;
+    let (db, sends) = (e.app.db.clone(), Arc::new(Mutex::new(Vec::new())));
+    let seen = sends.clone();
+    let router = axum::Router::new().route(
+        "/push",
+        axum::routing::post(async move |Json(body): Json<Value>| {
+            let n = body.as_array().unwrap().len();
+            let first = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(n);
+                seen.len() == 1
+            };
+            if first {
+                // What signing out does: the account, then its phones and the jobs under them.
+                let mut tx = db.begin().await.unwrap();
+                sqlx::query("SELECT id FROM users WHERE id='gl-a' FOR UPDATE")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                let out = tokio::spawn(async move {
+                    sqlx::query("DELETE FROM expo_devices WHERE user_id='gl-a'")
+                        .execute(&mut *tx)
+                        .await?;
+                    tx.commit().await
+                });
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                assert!(out.is_finished(), "signing out waited for the push service");
+            }
+            Json(json!({"data": vec![json!({"status":"ok","id":"t"}); n]}))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut config = (*e.app.config).clone();
+    config.expo_access_token = "synthetic-expo-access-token".into();
+    config.expo_push_url = format!("http://{}/push", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let sender = sver::App::new(e.app.db.clone(), config).await.unwrap();
+    for _ in 0..2 {
+        sver::alerts::deliver_expo(&sender).await.unwrap();
+    }
+    server.abort();
+    assert_eq!(*sends.lock().unwrap(), [2]);
+    assert_eq!(count(e, "SELECT count(*) FROM expo_push_jobs").await, 0);
+    assert_eq!(count(e, "SELECT count(*) FROM alert_sends").await, 2);
+}
+
+/// The same for alerts sent to browsers, members' and staff's, and for one about to be held for
+/// quiet hours.
+async fn signing_out_mid_send(e: &Env, tokens: &std::collections::HashMap<&str, String>) {
+    use web_push_native::p256::{SecretKey, elliptic_curve::sec1::ToSec1Point};
+    let wait = std::time::Duration::from_secs(3);
+    let public = SecretKey::from_slice(&[7; 32]).unwrap().public_key();
+    let browser = json!({"endpoint":"https://fcm.googleapis.com/synthetic","keys":{"p256dh":URL_SAFE_NO_PAD.encode(public.to_sec1_point(false)),"auth":URL_SAFE_NO_PAD.encode([9;16])}}).to_string();
+    for clear in [
+        "DELETE FROM push_jobs",
+        "DELETE FROM expo_push_jobs",
+        "DELETE FROM staff_push_jobs",
+    ] {
+        e.sql(clear).await;
+    }
+    e.sql("INSERT INTO staff_roles(user_id,role) VALUES('gl-q','admin')")
+        .await;
+    for (table, user, purpose) in [
+        ("push_subscriptions", "gl-a", "push"),
+        ("push_subscriptions", "gl-p", "push"),
+        ("staff_push_subscriptions", "gl-q", "staff-push"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO {table}(id,user_id,subscription,session_id) SELECT 'so-'||user_id,user_id,$2,id FROM sessions WHERE user_id=$1")))
+            .bind(user)
+            .bind(sec::seal(&e.app, purpose, &browser).unwrap())
+            .execute(&e.app.db)
+            .await
+            .unwrap();
+    }
+    e.sql("INSERT INTO notifications(id,user_id,kind,channel_id,event_key,payload,site_visible) VALUES('so-n','gl-p','summary','gl-p','summary:so-n','{\"title\":\"T\",\"body\":\"B\",\"url\":\"/notifications\"}',false)").await;
+
+    // Stands in for the push services: whoever's alert is on its way signs out before it answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let mut config = (*e.app.config).clone();
+    config.staff_push.private_key = URL_SAFE_NO_PAD.encode([8; 32]);
+    let mut sender = sver::App::new(e.app.db.clone(), config).await.unwrap();
+    sender.http = reqwest::Client::builder()
+        .proxy(reqwest::Proxy::all(proxy).unwrap())
+        .build()
+        .unwrap();
+    for (user, job) in [
+        (
+            "gl-p",
+            "INSERT INTO push_jobs(id,subscription_id,notification_id) VALUES('so-1','so-gl-p','so-n')",
+        ),
+        (
+            "gl-a",
+            "INSERT INTO push_jobs(id,subscription_id,broadcast_id) VALUES('so-2','so-gl-a','gl-1')",
+        ),
+        (
+            "gl-q",
+            "INSERT INTO staff_push_jobs(id,subscription_id) VALUES('so-3','so-gl-q')",
+        ),
+    ] {
+        e.sql("DELETE FROM alert_sends").await;
+        e.sql(job).await;
+        let send = async {
+            if user == "gl-q" {
+                sver::staff_push::tick(&sender).await.is_ok()
+            } else {
+                sver::alerts::deliver(&sender).await.is_ok()
+            }
+        };
+        let leave = async {
+            let (_held, _) = tokio::time::timeout(wait, listener.accept())
+                .await
+                .expect("nothing was sent")
+                .unwrap();
+            let out = call(
+                e,
+                "POST",
+                "/api/auth/logout",
+                Some(&tokens[user]),
+                Value::Null,
+            );
+            tokio::time::timeout(wait, out).await.map(|r| r.0)
+        };
+        let (sent, left) = tokio::join!(send, leave);
+        assert_eq!(left.ok(), Some(StatusCode::OK), "{user} couldn't sign out");
+        assert!(sent, "{user}: the send failed");
+    }
+    assert_eq!(
+        count(
+            e,
+            "SELECT (SELECT count(*) FROM push_jobs)+(SELECT count(*) FROM staff_push_jobs)"
+        )
+        .await,
+        0
+    );
+
+    // An alert for quiet hours steps around someone signing out instead of waiting for them.
+    e.sql("INSERT INTO notification_settings(user_id) VALUES('gl-b') ON CONFLICT DO NOTHING")
+        .await;
+    e.sql("UPDATE notification_settings SET quiet=true,timezone='UTC',quiet_start=((now() AT TIME ZONE 'UTC')-interval '2 hours')::time,quiet_end=((now() AT TIME ZONE 'UTC')+interval '2 hours')::time WHERE user_id='gl-b'").await;
+    e.sql("INSERT INTO expo_push_jobs(id,device_id,broadcast_id) SELECT 'so-4',id,'gl-1' FROM expo_devices WHERE user_id='gl-b'").await;
+    let (_, sender, server) = fake_expo(e).await;
+    let mut out = e.app.db.begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id='gl-b' FOR UPDATE")
+        .execute(&mut *out)
+        .await
+        .unwrap();
+    let held = tokio::time::timeout(wait, sver::alerts::deliver_expo(&sender)).await;
+    assert!(held.is_ok_and(|r| r.is_ok()), "it waited for the sign-out");
+    out.rollback().await.unwrap();
+    sver::alerts::deliver_expo(&sender).await.unwrap();
+    server.abort();
+    assert_eq!(
+        count(e, "SELECT count(*) FROM held_alerts WHERE user_id='gl-b'").await,
+        1
+    );
+    assert_eq!(count(e, "SELECT count(*) FROM expo_push_jobs").await, 0);
 }

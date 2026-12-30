@@ -4,8 +4,8 @@
 The picture is moving when the Plays stream's HLS media sequence advances at the origin. Two
 checks in a row without movement restart the game service (at most once every five minutes).
 The verdict goes to health.json, which the bridge forwards to Core; Core emails staff admins when
-a problem lasts more than two minutes. A restart stays reported for ten minutes, so staff hear
-about it even when the restart fixed the picture.
+a problem lasts more than two minutes. A restart that fixed the picture is only logged, with its
+reason; staff hear when it didn't, or when restarts keep repeating (once a day while they do).
 """
 import json
 import os
@@ -22,7 +22,11 @@ ORIGIN_HLS = os.environ.get("PLAYS_ORIGIN_HLS", "http://127.0.0.1:8090/rebuild")
 SERVICE = os.environ.get("PLAYS_SERVICE", "sver-plays")
 RUN_DIR = Path(os.environ.get("PLAYS_RUN_DIR", "/var/run/sver-plays"))
 RESTART_GAP = 300
-REPORT_FOR = 600
+# Core emails at most once an hour, after two minutes of a problem: an hour and a minute gets a report
+# past an earlier alert without a second email.
+REPORT_FOR = 3660
+REPEATS = 3  # This many restarts within a day is a problem of its own.
+DAY = 86400
 UNKNOWN = "unknown"  # Core couldn't be asked; restarting the game wouldn't help.
 
 
@@ -59,67 +63,91 @@ def runner_report():
 
 
 # The game's own audio keeps the stream's segments coming even when its main loop hangs, so the
-# runner's heartbeat must be fresh too. In AI mode the picture must change within three checks
+# runner's heartbeat must be fresh too. In AI mode the picture must change within three minutes
 # (the AI presses A after 20 seconds without one); in chat mode a still screen is people deciding.
+# The runner looks every second and says when it last changed (`changed`). Comparing one picture a
+# minute here mistook an AI walking in circles for a frozen game (178 restarts in December 2026).
 RUNNER_STALE = 90
-STILL_CHECKS = 3
+PICTURE_STILL = 180
 # The picture can keep changing while the AI gets nowhere (it paced two tiles for 12 days in
-# November 2026). The runner's heartbeat carries the adapter's story marker; AI-mode time without
-# any of its numbers passing its best is counted, and past STALL staff hear once, then once a day. No restart: the same
-# save would walk into the same spot.
-STALL = int(os.environ.get("PLAYS_STALL_SECONDS", "7200"))
-STALL_AGAIN = 86400
+# November 2026). The runner's heartbeat carries the adapter's story marker, the story objective
+# first; AI-mode time without a new furthest objective is counted, and past STALL staff hear once,
+# then once a day. Level-ups don't count: random battles kept raising levels for an hour while the
+# AI walked in circles (December 29, 2026). The longest objective seen to finish by itself took 2.1
+# hours, of level training.
+# No restart: the same save would walk into the same spot.
+STALL = int(os.environ.get("PLAYS_STALL_SECONDS", "14400"))
+STALL_AGAIN = DAY
 
 
 def stalled(state, now, runner):
     """The story-stall part of the state: the marker, the AI-mode seconds since it changed, when
     this was last checked, and the problem to report (None most of the time)."""
     marker = (runner or {}).get("progress")
-    if not isinstance(marker, list):
+    if not isinstance(marker, list) or not marker:
         return {"progress": None, "idle": 0, "checked": now, "stall": None}
-    # Progress is a number in the marker passing its best so far. The AI's own rewinds replay
-    # old ground (the same gym trainer, the same level-up), and that must not count.
+    # Progress is the objective passing its best so far. The AI's own rewinds and the walk back
+    # after a whiteout replay old ground, and that must not count.
     best = state.get("progress")
     idle = state.get("idle", 0)
-    if not isinstance(best, list) or len(best) != len(marker):
+    # A new run of the game starts far below the last one's best in every number. A rewind or a
+    # whiteout never does: it costs at most a badge, and a whiteout costs no badges or levels.
+    if (not isinstance(best, list) or len(best) != len(marker)
+            or all(new <= old - 2 for new, old in zip(marker, best))):
         best, idle = marker, 0
     marker = [max(pair) for pair in zip(best, marker)]
-    if marker != best:
+    if marker[:1] != best[:1]:
         idle = 0
     elif runner.get("mode") == "rl":
         idle += min(now - state.get("checked", now), 120)  # A watchdog that was off counts once.
     stall = None
     if idle >= STALL and (idle - STALL) % STALL_AGAIN < REPORT_FOR:
-        stall = f"Plays autonomous play has made no story progress for {int(idle // 3600)} hours of AI mode."
+        stall = f"Plays autonomous play has made no story progress for {int(idle // 3600)} hours of AI mode (furthest step {marker[0]})."
     return {"progress": marker, "idle": idle, "checked": now, "stall": stall}
+
+
+def stopped(state, sequence, now, runner):
+    """Why the picture counts as stopped, for the log; None while it moves."""
+    if sequence is None:
+        return "no video at the origin"
+    if sequence == state.get("sequence"):
+        return "the video stopped advancing"
+    if runner is not None:
+        silent = now - float(runner.get("at", 0))
+        if silent > RUNNER_STALE:
+            return f"the game loop has been silent for {int(silent)} seconds"
+        still = now - float(runner.get("changed", now))
+        if runner.get("mode") == "rl" and still > PICTURE_STILL:
+            return f"the picture has not changed for {int(still)} seconds"
+    return None
 
 
 def check(state, sequence, now, restart, runner=None):
     """One pass. Returns the new state; calls restart(state) when the picture has stopped."""
     if sequence == UNKNOWN:
         return state
-    still = state.get("still", 0)
-    frame = state.get("frame")
-    runner_ok = True
-    if runner is not None:
-        runner_ok = now - float(runner.get("at", 0)) <= RUNNER_STALE
-        same = runner.get("frame") is not None and runner.get("frame") == frame
-        still = still + 1 if runner.get("mode") == "rl" and same else 0
-        frame = runner.get("frame")
-        runner_ok = runner_ok and still < STILL_CHECKS
-    moving = sequence is not None and sequence != state.get("sequence") and runner_ok
-    failures = 0 if moving else state.get("failures", 0) + 1
-    problem = state.get("problem")
-    restarted_at = state.get("restarted_at", 0)
-    if failures >= 2 and now - restarted_at >= RESTART_GAP:
-        restarted_at, failures, still = now, 0, 0
-        problem = f"The Plays picture stopped advancing at {time.strftime('%H:%M', time.gmtime(now))} UTC; the game was restarted."
-        restart({"sequence": sequence, "failures": failures, "problem": problem, "restarted_at": restarted_at, "frame": frame, "still": still})
+    reason = stopped(state, sequence, now, runner)
+    failures = state.get("failures", 0) + 1 if reason else 0
+    broken = state.get("broken", False) and bool(reason)  # A restart didn't help, so far.
+    restarts = [at for at in state.get("restarts", []) if now - at < DAY]
+    repeats_at = state.get("repeats_at", -DAY)
+    restarting = failures >= 2 and now - max(restarts, default=0) >= RESTART_GAP
+    if restarting:
+        restarts, failures = [*restarts, now], 0
+        if len(restarts) >= REPEATS and now - repeats_at >= DAY:
+            repeats_at = now
     elif failures >= 2:
-        problem = "The Plays picture is still not advancing after an automatic restart."
-    elif moving and now - restarted_at >= REPORT_FOR:
-        problem = None
-    return {"sequence": sequence, "failures": failures, "problem": problem, "restarted_at": restarted_at, "frame": frame, "still": still}
+        broken = True
+    problem = None
+    if broken:
+        problem = f"The Plays picture is still not advancing after an automatic restart: {reason}."
+    elif now - repeats_at < REPORT_FOR:
+        problem = f"The Plays game was restarted {len(restarts)} times in 24 hours. Last reason: {reason or state.get('reason')}."
+    after = {"sequence": sequence, "failures": failures, "broken": broken, "restarts": restarts,
+             "repeats_at": repeats_at, "reason": reason or state.get("reason"), "problem": problem}
+    if restarting:
+        restart(after)
+    return after
 
 
 def main():
@@ -133,10 +161,10 @@ def main():
         state = {}
 
     def restart(next_state):
-        # Saved first, so a restart that outlasts the timeout can't lose restarted_at and let
+        # Saved first, so a restart that outlasts the timeout can't lose its time and let
         # the next run restart again straight away.
         path.write_text(json.dumps(next_state))
-        print(f"plays_watchdog restart service={SERVICE}", flush=True)
+        print(f"plays_watchdog restart service={SERVICE} reason={next_state['reason']}", flush=True)
         try:
             subprocess.run(["systemctl", "restart", SERVICE], check=False, timeout=90)
         except (subprocess.TimeoutExpired, OSError) as error:

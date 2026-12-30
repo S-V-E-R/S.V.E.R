@@ -4,8 +4,8 @@ use crate::{
     profiles::{
         ChannelUser, CursorQuery, Fail, Res, avatar_json, blocked_between, bump_section,
         channel_user_by_id, chip_sql, eligible_by_name, ensure_profile, ensure_unrestricted,
-        follower_counts, hydrate, make_cursor, parse_cursor, rate, section_revision, signed_in,
-        viewer,
+        follower_counts, hydrate, make_cursor, parse_cursor, rate, rate_in, section_revision,
+        signed_in, viewer,
     },
 };
 use axum::{
@@ -144,8 +144,8 @@ pub async fn follow(
     .fetch_one(&mut *tx)
     .await?;
     if !exists {
-        rate(&app, format!("follow:hour:{}", user.id), 30, 3600).await?;
-        rate(&app, format!("follow:day:{}", user.id), 100, 86400).await?;
+        rate_in(&mut tx, format!("follow:hour:{}", user.id), 30, 3600).await?;
+        rate_in(&mut tx, format!("follow:day:{}", user.id), 100, 86400).await?;
         // Lock both profiles in a fixed order so concurrent follows keep exact counters.
         ensure_profile(&mut tx, &user.id).await?;
         ensure_profile(&mut tx, &target.id).await?;
@@ -210,7 +210,7 @@ pub async fn unfollow(
     .fetch_one(&mut *tx)
     .await?;
     if exists {
-        rate(&app, format!("follow:hour:{}", user.id), 30, 3600).await?;
+        rate_in(&mut tx, format!("follow:hour:{}", user.id), 30, 3600).await?;
         ensure_profile(&mut tx, &user.id).await?;
         ensure_profile(&mut tx, &target.id).await?;
         sqlx::query("SELECT 1 FROM profiles WHERE user_id IN ($1,$2) ORDER BY user_id FOR UPDATE")
@@ -697,7 +697,7 @@ pub async fn block(
     if target.id == user.id {
         return Err(Fail::bad("You can't block yourself."));
     }
-    block_with_limits(&app, &mut tx, &user.id, &target.id).await?;
+    block_with_limits(&mut tx, &user.id, &target.id).await?;
     tx.commit().await?;
     app.chat.blocks_changed();
     crate::dms::blocked(&app, &user.id, &target.id).await;
@@ -705,12 +705,7 @@ pub async fn block(
 }
 /// A new block spends the 30-per-hour block/unblock budget and respects the 1,000 cap; an
 /// existing one is free. Used by PUT /api/blocks and the wall queue.
-pub async fn block_with_limits(
-    app: &App,
-    tx: &mut PgConnection,
-    blocker: &str,
-    blocked: &str,
-) -> Res<()> {
+pub async fn block_with_limits(tx: &mut PgConnection, blocker: &str, blocked: &str) -> Res<()> {
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM user_blocks WHERE blocker_id=$1 AND blocked_id=$2)",
     )
@@ -719,7 +714,7 @@ pub async fn block_with_limits(
     .fetch_one(&mut *tx)
     .await?;
     if !exists {
-        rate(app, format!("block:{blocker}"), 30, 3600).await?;
+        rate_in(&mut *tx, format!("block:{blocker}"), 30, 3600).await?;
         let count: i64 = sqlx::query_scalar("SELECT count(*) FROM user_blocks WHERE blocker_id=$1")
             .bind(blocker)
             .fetch_one(&mut *tx)
@@ -744,7 +739,7 @@ pub async fn unblock(
     let removed = sqlx::query("DELETE FROM user_blocks WHERE blocker_id=$1 AND blocked_id=(SELECT id FROM users WHERE lower(username)=lower($2))").bind(&user.id).bind(&name).execute(&mut *tx).await?;
     if removed.rows_affected() > 0 {
         // Over the limit, the transaction is dropped and the block stays.
-        rate(&app, format!("block:{}", user.id), 30, 3600).await?;
+        rate_in(&mut tx, format!("block:{}", user.id), 30, 3600).await?;
         tx.commit().await?;
         app.chat.blocks_changed();
     }
@@ -778,7 +773,7 @@ pub async fn also_known_as(db: &mut PgConnection, user_id: &str) -> Res<Vec<Valu
 #[derive(Deserialize)]
 pub struct CardQuery {
     /// The channel whose chat the card was opened from: the card then shows the person's role
-    /// there (Broadcaster, Moderator, Editor, VIP, subscriber).
+    /// there (Broadcaster, Moderator, Editor, VIP, subscriber) and loyalty rank.
     channel: Option<String>,
 }
 /// The person's marks in one channel, the same ones its chat shows beside their name. The
@@ -787,11 +782,12 @@ async fn in_channel(db: &mut PgConnection, channel: &str, user: &str) -> Res<Opt
     let Some(owner) = eligible_by_name(db, channel).await? else {
         return Ok(None);
     };
-    let (moderator, editor, vip, sub): (bool, bool, bool, Option<Value>) = sqlx::query_as(
+    let (moderator, editor, vip, sub, earned): (bool, bool, bool, Option<Value>, i64) = sqlx::query_as(
         "SELECT EXISTS(SELECT 1 FROM channel_moderators WHERE channel_id=$1 AND user_id=$2),
             EXISTS(SELECT 1 FROM channel_editors WHERE channel_id=$1 AND user_id=$2),
             EXISTS(SELECT 1 FROM channel_vips WHERE channel_id=$1 AND user_id=$2),
-            (SELECT jsonb_build_object('tier',tier,'months',months) FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND paid_through>now())",
+            (SELECT jsonb_build_object('tier',tier,'months',months) FROM channel_subs WHERE channel_id=$1 AND user_id=$2 AND paid_through>now()),
+            coalesce((SELECT earned FROM engagement WHERE channel_id=$1 AND user_id=$2),0)",
     )
     .bind(&owner.id)
     .bind(user)
@@ -805,7 +801,7 @@ async fn in_channel(db: &mut PgConnection, channel: &str, user: &str) -> Res<Opt
         None
     };
     Ok(Some(
-        json!({"channel": owner.username, "role": role, "editor": editor, "vip": vip, "sub": sub}),
+        json!({"channel": owner.username, "role": role, "editor": editor, "vip": vip, "sub": sub, "loyalty": crate::progression::loyalty(earned)}),
     ))
 }
 /// GET /api/users/{username}/card

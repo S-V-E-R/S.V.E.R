@@ -155,7 +155,7 @@ While pages are being restored, navigation includes only working destinations. T
 
 The discovery modules have shipped, so the earlier interim rules are retired. Where this file and [design/README.md](design/README.md) disagreed, the README's rules apply: no "Soon" rows or disabled links, and a section is left out until its module supplies real data (Beacons today). Leave a section out rather than show an empty one; the one exception is Live now, which shows recently live channels and the war map when nothing is live.
 
-- **Home:** front-line banner (the real season standing: leading faction, contested count and the three-part bar, which is left out until any territory is held, and last season's champion, with a top rule in its color), MAGNet rotation (spotlights first, with their reason), Live now, From your faction (signed in), Just went live, Territories (8 tiles, linking to Browse), Latest clips.
+- **Home:** for guests, one plain line saying what S.V.E.R is ([COPY.md](COPY.md)), then the front-line banner (the real season standing: leading faction, contested count and the three-part bar, which is left out until any territory is held, and last season's champion, with a top rule in its color), MAGNet rotation (spotlights first, with their reason), Live now, From your faction (signed in), Just went live, Territories (8 tiles, linking to Browse), Latest clips.
 - **Sidebar:** player card, then Home, Browse, MAGNet (the MAGNet mark as its icon), War map, and the faction hub (or Factions without a side). Then Following · live (signed in) or Picked for you (signed out, MAGNet's rotation), each row with crest, name, category and viewer count. Daily orders and Beacons join when their modules ship.
 - **Player menu:** the top-bar player chip opens My channel, Following, Creator Studio, Valor, Settings and Account security.
 - **Watch page:** grid areas player, streamer, interact (Plays and CrowdSync panels, plain panels), Up next, with chat in its own column. The channel's board sits at the top of that column or, if the viewer moves it, under the streamer bar (December 24, 2026; [CROWDSYNC.md](CROWDSYNC.md), "Viewer panel, as built"). The title and category chip sit under the player with the LIVE tag; the streamer bar carries the faction tag.
@@ -210,6 +210,10 @@ The dedicated game channel adds a framed Play together panel below its streamer 
 These routes have no dedicated mockup. They reuse the channel header, plain content panels, Creator Studio navigation, existing live player and chat patterns. Only the guild header uses corner brackets. The viewer's theme stays in place across a cross-faction guild; each member keeps their own crest. Guild emblems appear at 18 px after the faction crest in chat, with an accessible tag label and a text fallback.
 
 The squad page uses a two-column stream grid and a 340 px chat column on wide screens. Chat follows the players on smaller screens, and players stack on phones. Each stream has a labeled audio button; selecting it mutes every other stream. Guild management uses native forms and disclosure controls. Screenshots from `scripts/check-teams.cjs` cover desktop and phone layouts, plus overflow checks at 320 px.
+
+### Tournaments
+
+No mockup (December 26, 2026). A tournament page follows the guild pages: plain panels, no corner brackets. Bracket matches are bordered tiles joined by 1 px `--accent` lines, rounds left to right, scrolling sideways inside their own box on phones. The winner's row is tinted and bold, the match on the cast has an `--accent` border, and a standings row that is through has a 3 px `--accent` left bar. State is always in words too, never color alone. OBS overlays use the same parts on a solid panel.
 
 ### Recordings and clips
 

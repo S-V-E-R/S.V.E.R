@@ -25,6 +25,8 @@ pub async fn queue_email(app: &App, db: &mut PgConnection, user: &User, kind: &s
         .bind(uuid::Uuid::new_v4().to_string()).bind(&user.id).bind(sec::seal(app,"mail",&payload.to_string())?).bind(hours as i32).execute(db).await?;
     Ok(())
 }
+/// The share of a day's emails, in percent, that go-live and digest emails may use.
+const BULK_SHARE: i64 = 60;
 #[derive(FromRow)]
 struct Mail {
     id: String,
@@ -60,6 +62,9 @@ pub async fn tick(app: &App) -> Result<()> {
     if crate::factions::pay_rewards(app).await.is_err() {
         eprintln!("faction_event=season_valor outcome=retry");
     }
+    if crate::staff_push::signups(app).await.is_err() {
+        eprintln!("staff_push_event=signups outcome=retry");
+    }
     // Deliver urgent notices before historical media indexing or other maintenance work.
     if crate::staff_push::tick(app).await.is_err() {
         eprintln!("staff_push_event=delivery outcome=retry");
@@ -69,9 +74,7 @@ pub async fn tick(app: &App) -> Result<()> {
     }
     // Like every step above: a mail problem is retried next pass and never stops the maintenance
     // that follows (hold releases, removals, erasure, cleanup).
-    if deliver_mail(app).await.is_err() {
-        eprintln!("mail_event=delivery outcome=retry");
-    }
+    send_mail(app).await;
     if crate::videos::copyright::tick(app).await.is_err() {
         eprintln!("copyright_event=maintenance outcome=retry");
     }
@@ -89,6 +92,10 @@ pub async fn tick(app: &App) -> Result<()> {
     }
     if crate::analytics::rollup::tick(app).await.is_err() {
         eprintln!("analytics_event=rollup outcome=retry");
+    }
+    // After the rollup: a month's last day is read from its daily totals.
+    if crate::recaps::tick(app).await.is_err() {
+        eprintln!("recaps_event=close outcome=retry");
     }
     if crate::commands::tick(app).await.is_err() {
         eprintln!("commands_event=timers outcome=retry");
@@ -209,13 +216,128 @@ pub async fn renewals(app: &App) -> bool {
     stopped
 }
 
+/// Sends what is due: account mail, then go-live and digest emails.
+pub async fn send_mail(app: &App) {
+    if deliver_mail(app).await.is_err() {
+        eprintln!("mail_event=delivery outcome=retry");
+    }
+    if deliver_bulk(app).await.is_err() {
+        eprintln!("mail_event=bulk outcome=retry");
+    }
+}
+/// Go-live and digest emails, after everyone's account mail: up to 100 in one request (Resend's
+/// batch limit) and ten requests a pass, so they never use up its requests per second. They stop
+/// at `BULK_SHARE` of the day's emails; what is left is for account mail.
+async fn deliver_bulk(app: &App) -> Result<()> {
+    if app.config.resend_key.is_empty() {
+        return Ok(());
+    }
+    for _ in 0..10 {
+        // Emails in a group that is named but not yet sent already have their share of the day.
+        let (sent, waiting): (i64, i64) = sqlx::query_as("SELECT coalesce((SELECT sent::bigint FROM mail_days WHERE day=current_date),0),(SELECT count(*) FROM mail_jobs WHERE bulk AND batch IS NOT NULL AND attempts<10 AND expires_at>now())")
+            .fetch_one(&app.db)
+            .await?;
+        let (left, share) = match app.config.mail_daily_limit {
+            0 => (i64::MAX, 100),
+            limit => (limit - sent, limit * BULK_SHARE / 100 - sent - waiting),
+        };
+        // Groups are named and saved before anything is sent; see migration 0240. People no push
+        // can reach come first, in case the day's emails run out.
+        sqlx::query("UPDATE mail_jobs SET batch=$1 WHERE id IN (SELECT id FROM mail_jobs WHERE bulk AND batch IS NULL AND available_at<=now() AND expires_at>now() ORDER BY EXISTS(SELECT 1 FROM push_subscriptions p WHERE p.user_id=mail_jobs.user_id) OR EXISTS(SELECT 1 FROM expo_devices d WHERE d.user_id=mail_jobs.user_id),available_at,id LIMIT $2)")
+            .bind(uuid::Uuid::new_v4().to_string())
+            .bind(share.clamp(0, 100))
+            .execute(&app.db)
+            .await?;
+        let mut tx = app.db.begin().await?;
+        let mails: Vec<(String, String, String, i32)> = sqlx::query_as("SELECT id,batch,payload,attempts FROM mail_jobs WHERE batch=(SELECT batch FROM mail_jobs WHERE bulk AND batch IS NOT NULL AND available_at<=now() AND attempts<10 AND expires_at>now() ORDER BY attempts,available_at LIMIT 1) ORDER BY id FOR UPDATE")
+            .fetch_all(&mut *tx)
+            .await?;
+        let Some((_, batch, _, attempts)) = mails.first() else {
+            return Ok(());
+        };
+        // Account mail sent since the group was named doesn't hold it back, unless the day is full.
+        if mails.len() as i64 > left {
+            return Ok(());
+        }
+        let (batch, attempts) = (batch.clone(), *attempts);
+        let (mut messages, mut unreadable) = (Vec::new(), Vec::new());
+        for (id, _, payload, _) in &mails {
+            let opened = sec::unseal(app, "mail", payload)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+            match opened {
+                Some(mut message) => {
+                    message["from"] = json!(app.config.mail_from);
+                    messages.push(message);
+                }
+                None => unreadable.push(id),
+            }
+        }
+        if !unreadable.is_empty() {
+            sqlx::query("DELETE FROM mail_jobs WHERE id=ANY($1)")
+                .bind(&unreadable)
+                .execute(&mut *tx)
+                .await?;
+            eprintln!("mail_event=unreadable outcome=dropped");
+        }
+        let status = if messages.is_empty() {
+            None
+        } else {
+            app.http
+                .post(format!("{}/batch", app.config.resend_url))
+                .bearer_auth(&app.config.resend_key)
+                .header("Idempotency-Key", &batch)
+                .json(&messages)
+                .send()
+                .await
+                .ok()
+                .map(|r| r.status())
+        };
+        if messages.is_empty() || status.is_some_and(|s| s.is_success()) {
+            sqlx::query("DELETE FROM mail_jobs WHERE batch=$1")
+                .bind(&batch)
+                .execute(&mut *tx)
+                .await?;
+            count_sent(&mut tx, messages.len()).await?;
+        } else {
+            // A refused group may hold one bad address: each email then goes alone, so the rest
+            // still arrive. Anything else retries as the same group, a 409 included: the provider
+            // already has that key, so sending those emails alone could repeat them.
+            let split =
+                mails.len() > 1 && status.is_some_and(|s| matches!(s.as_u16(), 400 | 413 | 422));
+            let delay = (30_i32 * 2_i32.pow(attempts.min(6) as u32)).min(1800);
+            sqlx::query("UPDATE mail_jobs SET attempts=attempts+1,batch=CASE WHEN $2 THEN id ELSE batch END,available_at=now()+make_interval(secs=>CASE WHEN $2 THEN 0 ELSE $3 END) WHERE batch=$1")
+                .bind(&batch)
+                .bind(split)
+                .bind(f64::from(delay))
+                .execute(&mut *tx)
+                .await?;
+            eprintln!("mail_event=bulk outcome=retry");
+        }
+        tx.commit().await?;
+        // Refused for going too fast, or unreachable: the next pass is soon enough.
+        if status.is_none_or(|s| s.as_u16() == 429 || s.is_server_error()) && !messages.is_empty() {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+async fn count_sent(db: &mut PgConnection, emails: usize) -> Result<()> {
+    sqlx::query("INSERT INTO mail_days(sent) VALUES($1) ON CONFLICT(day) DO UPDATE SET sent=mail_days.sent+EXCLUDED.sent")
+        .bind(emails as i32)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 async fn deliver_mail(app: &App) -> Result<()> {
     if app.config.resend_key.is_empty() {
         return Ok(());
     }
     for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let mail:Option<Mail>=sqlx::query_as("SELECT * FROM mail_jobs WHERE available_at<=now() AND (attempts<10 OR retry_until_expiry) AND expires_at>now() ORDER BY attempts,retry_until_expiry DESC,available_at FOR UPDATE SKIP LOCKED LIMIT 1").fetch_optional(&mut *tx).await?;
+        let mail:Option<Mail>=sqlx::query_as("SELECT * FROM mail_jobs WHERE NOT bulk AND available_at<=now() AND (attempts<10 OR retry_until_expiry) AND expires_at>now() ORDER BY attempts,retry_until_expiry DESC,available_at FOR UPDATE SKIP LOCKED LIMIT 1").fetch_optional(&mut *tx).await?;
         let Some(mail) = mail else {
             return Ok(());
         };
@@ -255,6 +377,7 @@ async fn deliver_mail(app: &App) -> Result<()> {
         crate::take_down::notice_result(&mut tx, &mail.id, state, true).await?;
         crate::videos::copyright::mail_result(&mut tx, &mail.id, state).await?;
         if delivered {
+            count_sent(&mut tx, 1).await?;
             sqlx::query("DELETE FROM mail_jobs WHERE id=$1")
                 .bind(mail.id)
                 .execute(&mut *tx)

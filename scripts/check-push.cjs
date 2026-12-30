@@ -40,7 +40,7 @@ global.fetch = async (url, { method }) => {
   const respond = (data, status = 200) => ({ ok: status === 200, status, headers: new Headers(), json: async () => data });
   if (url === "/api/me/push" && method === "PATCH") return respond({ saved: viewer });
   if (url === "/api/me/push") { viewer = method === "POST"; return respond(method === "POST" ? { saved: true } : { saved: false, staff_push: staff > 0 }); }
-  if (url === "/api/me/notifications/settings") return respond({ site: true, push: true, email: false, push_devices: viewer ? 1 : 0, push_key: "AAAA", community: [] });
+  if (url === "/api/me/notifications/settings") return respond({ site: true, push: true, email: false, push_devices: viewer ? 1 : 0, push_key: "AAAA", quiet: { on: false, start: "22:00", end: "08:00" }, digest: { on: false, hour: 18 }, timezone: "UTC", community: [] });
   assert.equal(url, "/api/admin/push");
   if (staffError) return respond({ error: "Synthetic failure" }, 503);
   if (method === "POST") { staff += 1; return respond({ saved: true }); }

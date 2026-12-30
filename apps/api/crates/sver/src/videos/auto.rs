@@ -4,11 +4,19 @@
 //!   for every live stream rather than only when a lane features it;
 //! - loud moments: a recorded segment's audio well above the stream's last 3 minutes;
 //! - MW4 wins: Call of Duty: Modern Warfare 4's own VICTORY and ROUND WIN screens, recognized with
-//!   the game detection model (CLIP) against labeled examples, so the clip is the fight that won it.
+//!   the game detection model (CLIP) against labeled examples, so the clip is the fight that won it;
+//! - reactions: the streamer's own voice well above how they usually talk, sent by S.V.E.R Desktop
+//!   or the OBS dock, which hear the microphone apart from the game. The recording is one mix, so
+//!   while either listens, loud moments in it make no clips;
+//! - endgames: the last players (or squads) left in Fortnite, Warzone and Apex, one clip of how it
+//!   ended.
 //!
-//! Each becomes a clip of the last 35 seconds that waits for the streamer's approval, through the
-//! same path as MAGNet spotlights. Streamers switch it off in Studio → Videos & clips.
-use super::spotlight::{live_source, suggest};
+//! Each is noted in `auto_moments`, then becomes a 35-second clip that waits for the streamer's
+//! approval, through the same path as MAGNet spotlights. A loud moment or a win waits for the 10
+//! seconds after it, so the clip shows what happened and not only what led up to it; chat reacts
+//! late, so a room moment is clipped as it stands. Streamers switch it off in Studio → Videos &
+//! clips.
+use super::spotlight::suggest;
 use super::*;
 use std::{
     collections::{HashMap, VecDeque},
@@ -17,12 +25,19 @@ use std::{
 };
 
 const LENGTH_MS: i64 = 35_000;
+/// How much of a loud moment's or a win's clip comes after it.
+pub(super) const AFTER_MS: i64 = 10_000;
+/// How much longer an endgame waits after its last count: a map or menu can hide the counter.
+const HIDDEN_MS: i64 = 20_000;
+/// How long a moment waits for its clip's segments before it is decided with what there is.
+const WAIT: &str = "90 seconds";
 /// Segments in a loudness baseline: about 3 minutes of 2-second segments.
 const BASELINE: usize = 90;
 /// Per recording: when its last segment was measured, and its recent levels (dBFS).
 type Levels = HashMap<String, (Instant, VecDeque<f32>)>;
 
-/// Every 10 seconds with the media pass: room moments for every live stream.
+/// Every 10 seconds with the media pass: room moments for every live stream, then clips for the
+/// moments whose recording has caught up.
 pub async fn tick(app: &App) -> Res<()> {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     {
@@ -46,10 +61,10 @@ pub async fn tick(app: &App) -> Res<()> {
             continue;
         };
         for broadcast in &candidate.members {
-            moment(app, broadcast, "room", &reason).await?;
+            moment(app, broadcast, "room", &reason, None, None).await?;
         }
     }
-    Ok(())
+    decide(app).await
 }
 
 #[derive(sqlx::FromRow)]
@@ -59,18 +74,21 @@ struct Recording {
     auto_clips: bool,
     category: Option<String>,
     detect_area: Option<Vec<f32>>,
+    /// Where this segment ends in the recording.
+    end_ms: Option<i64>,
 }
 /// Called with each recorded segment (worker SEGMENT job). Never holds up the recording: a decode
 /// problem only skips the check.
-pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
-    let row: Option<Recording> = sqlx::query_as("SELECT v.broadcast_id,v.owner_id,coalesce(s.auto_clips,true) AS auto_clips,c.name AS category,ss.detect_area FROM videos v LEFT JOIN video_settings s ON s.owner_id=v.owner_id LEFT JOIN stream_settings ss ON ss.owner_id=v.owner_id LEFT JOIN stream_categories c ON c.id=ss.category_id WHERE v.id=$1 AND v.kind='VOD' AND v.status='RECORDING'")
-        .bind(video).fetch_optional(&app.db).await?;
+pub async fn segment(app: &App, video: &str, key: &str, bytes: &[u8]) -> Res<()> {
+    let row: Option<Recording> = sqlx::query_as("SELECT v.broadcast_id,v.owner_id,coalesce(s.auto_clips,true) AS auto_clips,c.name AS category,ss.detect_area,(SELECT g.start_ms+g.duration_ms FROM video_segments g WHERE g.video_id=v.id AND g.object_key=$2) AS end_ms FROM videos v LEFT JOIN video_settings s ON s.owner_id=v.owner_id LEFT JOIN stream_settings ss ON ss.owner_id=v.owner_id LEFT JOIN stream_categories c ON c.id=ss.category_id WHERE v.id=$1 AND v.kind='VOD' AND v.status='RECORDING'")
+        .bind(video).bind(key).fetch_optional(&app.db).await?;
     let Some(Recording {
         broadcast_id: broadcast,
         owner_id: Some(owner),
         auto_clips,
         category,
         detect_area: area,
+        end_ms,
     }) = row
     else {
         return Ok(());
@@ -82,7 +100,7 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
             if let Some(title) = win_screen(bytes, area.clone()).await {
                 game(app, &broadcast, title, bytes, area.as_deref()).await?;
                 if auto_clips {
-                    moment(app, &broadcast, "win", title).await?;
+                    moment(app, &broadcast, "win", title, end_ms, None).await?;
                 }
             }
         }
@@ -91,7 +109,10 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
                 let (left, checked) = endgame(counter, video, bytes, area.as_deref()).await;
                 if let Some(left) = left {
                     let title = format!("Endgame: {left} {} left", counter.unit);
-                    game(app, &broadcast, &title, bytes, area.as_deref()).await?;
+                    let moving = game(app, &broadcast, &title, bytes, area.as_deref()).await?;
+                    if moving && auto_clips {
+                        moment(app, &broadcast, "endgame", &title, end_ms, None).await?;
+                    }
                 }
                 if let Some((seconds, read)) = checked
                     && counter_checked(app, counter, &owner, seconds, read)
@@ -127,7 +148,7 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
         return Ok(());
     };
     let t = &app.config.videos.tuning;
-    let spike = {
+    let (spike, usual) = {
         static HISTORY: LazyLock<Mutex<Levels>> = LazyLock::new(Default::default);
         let mut history = HISTORY.lock().unwrap();
         // ponytail: baselines live in this process; after a restart a stream relearns for 3 minutes.
@@ -136,29 +157,32 @@ pub async fn segment(app: &App, video: &str, bytes: &[u8]) -> Res<()> {
             .entry(video.to_string())
             .or_insert_with(|| (Instant::now(), VecDeque::new()));
         *at = Instant::now();
-        loud(levels, level, t.auto_loud_db, t.auto_loud_floor_db)
+        let spike = loud(levels, level, t.auto_loud_db, t.auto_loud_floor_db);
+        (spike, median(levels))
     };
     if spike {
-        moment(app, &broadcast, "loud", "Loud moment").await?;
+        let levels = Some((level, usual));
+        moment(app, &broadcast, "loud", "Loud moment", end_ms, levels).await?;
     }
     Ok(())
 }
 
 /// Records what a detector read as a MAGNet moment, unless the picture isn't moving: a screenshot
-/// of a win or a final circle isn't one. Public so tests can check the guard is in the way.
+/// of a win or a final circle isn't one. Says whether it was moving. Public so tests can check the guard is in the way.
 pub async fn game(
     app: &App,
     broadcast: &str,
     title: &str,
     bytes: &[u8],
     area: Option<&[f32]>,
-) -> Res<()> {
+) -> Res<bool> {
     let area = within(area, [0.0, 0.0, 1.0, 1.0]);
     let share = crate::probe::moving(bytes.to_vec(), area).await;
-    if share.is_some_and(|s| s >= app.config.magnet.moving_share) {
+    let moving = share.is_some_and(|s| s >= app.config.magnet.moving_share);
+    if moving {
         crate::magnet::game_moment(app, broadcast, title).await?;
     }
-    Ok(())
+    Ok(moving)
 }
 
 const MW4: &str = "Call of Duty: Modern Warfare 4";
@@ -397,41 +421,220 @@ pub fn loudest(pcm: &[u8]) -> Option<f32> {
         .max_by(f32::total_cmp)
 }
 
-/// Suggests a clip of the last 35 seconds for one moment, within the streamer's setting and the
-/// hourly cap. Each moment is its own short transaction.
-pub async fn moment(app: &App, broadcast: &str, kind: &str, title: &str) -> Res<()> {
+/// Notes a moment on a recording whose streamer wants suggestions, for `decide` to clip: `at` is
+/// where it is in the recording, or None for one that shows in the 35 seconds up to now (never
+/// while copying is stalled: the recording's end is old then). One
+/// of a kind every 35 seconds: a win stays on screen and a loud fight goes on for many segments. An
+/// endgame moves along with its last count instead, so it is clipped once, when the count stops.
+/// A stronger reaction takes the place of a weaker one still waiting.
+/// `levels` are a loud moment's own and the stream's usual one, or a reaction's voice and game sound.
+pub async fn moment(
+    app: &App,
+    broadcast: &str,
+    kind: &str,
+    title: &str,
+    at: Option<i64>,
+    levels: Option<(f32, f32)>,
+) -> Res<()> {
+    let (volume, lift) = if kind == "reaction" {
+        (None, levels)
+    } else {
+        (levels, None)
+    };
+    if kind == "endgame" {
+        let moved = sqlx::query("UPDATE auto_moments SET at_ms=$2,end_ms=$2+$3,title=$4,created_at=now() WHERE broadcast_id=$1 AND kind='endgame' AND outcome='PENDING' AND at_ms BETWEEN $2-$5 AND $2")
+            .bind(broadcast).bind(at).bind(AFTER_MS).bind(title).bind(LENGTH_MS)
+            .execute(&app.db).await?.rows_affected();
+        if moved > 0 {
+            return Ok(());
+        }
+    }
+    if let (Some((voice, game)), Some(at)) = (lift, at) {
+        let moved = sqlx::query("UPDATE auto_moments SET at_ms=$2,end_ms=$2+$3,voice_sd=$4,game_sd=$5,created_at=now() WHERE broadcast_id=$1 AND kind='reaction' AND outcome='PENDING' AND voice_sd<$4 AND abs(at_ms-$2)<$6")
+            .bind(broadcast).bind(at).bind(AFTER_MS).bind(voice).bind(game).bind(LENGTH_MS)
+            .execute(&app.db).await?.rows_affected();
+        if moved > 0 {
+            return Ok(());
+        }
+    }
+    sqlx::query(
+        "INSERT INTO auto_moments(broadcast_id,video_id,kind,title,at_ms,end_ms,level_db,usual_db,voice_sd,game_sd)
+         SELECT v.broadcast_id,v.id,$2,$3,m.at,m.at+CASE WHEN $4::bigint IS NULL THEN 0 ELSE $5::bigint END,$6,$7,$9,$10
+         FROM videos v LEFT JOIN video_settings s ON s.owner_id=v.owner_id,
+         LATERAL (SELECT coalesce($4,(SELECT max(g.start_ms+g.duration_ms) FROM video_segments g JOIN video_objects o ON o.key=g.object_key WHERE g.video_id=v.id AND o.ready AND g.wall_start+make_interval(secs=>g.duration_ms/1000.0)>now()-interval '60 seconds')) AS at) m
+         WHERE v.broadcast_id=$1 AND v.kind='VOD' AND v.status='RECORDING' AND coalesce(s.auto_clips,true) AND m.at IS NOT NULL
+         AND NOT EXISTS(SELECT 1 FROM auto_moments a WHERE a.video_id=v.id AND a.kind=$2 AND a.outcome<>'UNBACKED' AND (a.voice_sd<$9) IS NOT TRUE AND abs(a.at_ms-m.at)<$8)",
+    )
+    .bind(broadcast)
+    .bind(kind)
+    .bind(title)
+    .bind(at)
+    .bind(AFTER_MS)
+    .bind(volume.map(|l| l.0))
+    .bind(volume.map(|l| l.1))
+    .bind(LENGTH_MS)
+    .bind(lift.map(|l| l.0))
+    .bind(lift.map(|l| l.1))
+    .execute(&app.db)
+    .await?;
+    Ok(())
+}
+
+/// Suggests a clip for each noted moment whose segments are all copied, or that has waited long
+/// enough or whose stream ended, and records what came of it. Each is its own short transaction.
+pub async fn decide(app: &App) -> Res<()> {
+    sqlx::query("DELETE FROM auto_moments WHERE created_at<now()-interval '30 days'")
+        .execute(&app.db)
+        .await?;
+    // Read without the suggestion lock: most passes find nothing to do.
+    let due: Vec<i64> = sqlx::query_scalar(
+        "SELECT m.id FROM auto_moments m LEFT JOIN videos v ON v.id=m.video_id
+         WHERE m.outcome='PENDING' AND (m.created_at<=now()-$1::interval OR v.id IS NULL
+           OR (v.ended_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM video_jobs j WHERE j.video_id=v.id AND j.kind='SEGMENT'))
+           OR EXISTS(SELECT 1 FROM video_segments g JOIN video_objects o ON o.key=g.object_key WHERE g.video_id=m.video_id AND o.ready AND g.start_ms+g.duration_ms>=m.end_ms+CASE WHEN m.kind='endgame' THEN $2::bigint ELSE 0 END))
+         ORDER BY m.at_ms,m.id LIMIT 100",
+    )
+    .bind(WAIT)
+    .bind(HIDDEN_MS)
+    .fetch_all(&app.db)
+    .await?;
+    for id in due {
+        if clip(app, id).await.is_err() {
+            eprintln!("auto_clip_event=decide outcome=retry");
+        }
+    }
+    Ok(())
+}
+
+/// What else was going on around a reaction.
+#[derive(sqlx::FromRow)]
+struct Context {
+    voice: f32,
+    game: f32,
+    /// The last raid, subscription, tribute or Skill from 30 seconds before to 5 after. Not follows:
+    /// they come all the time.
+    alert: Option<String>,
+    /// People chatting from 15 seconds before to 10 after, and their usual number.
+    chat: f64,
+    usual_chat: f64,
+}
+impl Context {
+    /// The clip's title when something besides the voice stood out.
+    fn backing(&self) -> Option<String> {
+        if let Some(alert) = &self.alert {
+            let what = match alert.as_str() {
+                "sub" => "subscription",
+                "skill" => "Skill",
+                other => other,
+            };
+            return Some(format!("Reaction to a {what}"));
+        }
+        if self.chat >= 3.0 && self.chat >= 2.0 * self.usual_chat {
+            return Some("Reaction while chat goes off".into());
+        }
+        (self.game >= 2.5).then(|| "Reaction to a loud moment".into())
+    }
+}
+/// None for anything but a reaction whose app said how strong it was.
+async fn context(db: &mut PgConnection, moment: i64, owner: &str) -> Res<Option<Context>> {
+    // shortcut: usual chat is always over 10 minutes, so it reads low early in a stream; divide by
+    // the time live if early reactions make too many clips.
+    Ok(sqlx::query_as(
+        "SELECT m.voice_sd AS voice,coalesce(m.game_sd,0) AS game,
+           (SELECT a.kind FROM stream_activity a WHERE a.channel_id=$2 AND a.kind<>'follow' AND a.created_at BETWEEN m.created_at-interval '30 seconds' AND m.created_at+interval '5 seconds' ORDER BY a.id DESC LIMIT 1) AS alert,
+           (SELECT count(DISTINCT c.author_id) FROM chat_messages c WHERE c.channel_id=$2 AND c.author_id<>$2 AND c.deleted_at IS NULL AND c.created_at BETWEEN m.created_at-interval '15 seconds' AND m.created_at+interval '10 seconds')::float8 AS chat,
+           (SELECT count(DISTINCT (c.author_id,floor(extract(epoch FROM m.created_at-c.created_at)/25))) FROM chat_messages c WHERE c.channel_id=$2 AND c.author_id<>$2 AND c.deleted_at IS NULL AND c.created_at>=m.created_at-interval '615 seconds' AND c.created_at<m.created_at-interval '15 seconds')::float8/24 AS usual_chat
+         FROM auto_moments m WHERE m.id=$1 AND m.kind='reaction' AND m.voice_sd IS NOT NULL",
+    )
+    .bind(moment)
+    .bind(owner)
+    .fetch_optional(db)
+    .await?)
+}
+
+async fn clip(app: &App, id: i64) -> Res<()> {
     let t = &app.config.videos.tuning;
     let mut tx = app.db.begin().await?;
-    let owner: Option<String> = sqlx::query_scalar("SELECT b.owner_id FROM broadcasts b LEFT JOIN video_settings s ON s.owner_id=b.owner_id WHERE b.id=$1 AND coalesce(s.auto_clips,true)")
-        .bind(broadcast).fetch_optional(&mut *tx).await?;
-    let Some(owner) = owner else {
-        return Ok(());
-    };
-    // Only a recording still in progress: live_source skips ended ones.
-    let Some(source) = live_source(&mut tx, &owner).await? else {
-        return Ok(());
-    };
-    let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM videos WHERE parent_id=$1 AND kind='CLIP' AND request_key LIKE 'auto:%' AND created_at>now()-interval '1 hour'")
-        .bind(&source.id).fetch_one(&mut *tx).await?;
-    if recent >= t.auto_clips_per_hour {
-        return Ok(());
-    }
-    let key = format!("auto:{kind}:{}", source.duration_ms);
-    if suggest(
-        &mut tx,
-        &owner,
-        &source,
-        &key,
-        title,
-        LENGTH_MS,
-        t.auto_gap_seconds * 1000,
+    // Every suggestion is made under this one lock (`spotlight::live_source`).
+    sqlx::query("SELECT pg_advisory_xact_lock(80742)")
+        .execute(&mut *tx)
+        .await?;
+    let row: Option<(String, String, String, i64, i64, bool)> = sqlx::query_as(
+        "SELECT video_id,kind,title,at_ms,end_ms,created_at>now()-$2::interval FROM auto_moments WHERE id=$1 AND outcome='PENDING' FOR UPDATE",
     )
-    .await?
-    .is_some()
+    .bind(id)
+    .bind(WAIT)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((video, kind, mut title, at, end, young)) = row else {
+        return Ok(());
+    };
+    let source: Option<Video> = sqlx::query_as(
+        "SELECT * FROM videos WHERE id=$1 AND status IN ('RECORDING','READY') FOR UPDATE",
+    )
+    .bind(&video)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let made = match source
+        .as_ref()
+        .and_then(|s| Some((s, s.owner_id.as_deref()?)))
     {
-        eprintln!("auto_clip_event=suggested kind={kind}");
+        None => Err("GONE"),
+        Some((source, owner)) => {
+            let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM videos WHERE parent_id=$1 AND kind='CLIP' AND request_key LIKE 'auto:%' AND created_at>now()-interval '1 hour'")
+                .bind(&source.id).fetch_one(&mut *tx).await?;
+            let heard: bool = sqlx::query_scalar("SELECT coalesce(v.voice_at>m.created_at-interval '3 minutes',false) FROM videos v,auto_moments m WHERE v.id=$1 AND m.id=$2")
+                .bind(&source.id).bind(id).fetch_one(&mut *tx).await?;
+            let mut unbacked = false;
+            if let Some(context) = context(&mut tx, id, owner).await? {
+                let backing = context.backing();
+                unbacked = backing.is_none() && context.voice < t.auto_reaction_alone_sd;
+                if let Some(backing) = backing {
+                    title = backing;
+                }
+            }
+            if !settings(&mut tx, owner).await?.auto_clips {
+                Err("OFF")
+            } else if kind == "loud" && heard {
+                Err("REACTIONS_ONLY")
+            } else if unbacked {
+                Err("UNBACKED")
+            } else if recent >= t.auto_clips_per_hour {
+                Err("HOURLY_CAP")
+            } else {
+                suggest(
+                    &mut tx,
+                    owner,
+                    source,
+                    &format!("auto:{kind}:{video}:{at}"),
+                    &title,
+                    end,
+                    LENGTH_MS,
+                    t.auto_gap_seconds * 1000,
+                )
+                .await?
+            }
+        }
+    };
+    // A segment still being copied can fill the gap.
+    if young && made == Err("GAPPED") {
+        return Ok(());
     }
+    let (outcome, clip) = match &made {
+        Ok(clip) => ("SUGGESTED", Some(clip)),
+        Err(why) => (*why, None),
+    };
+    sqlx::query(
+        "UPDATE auto_moments SET outcome=$2,clip_id=$3,title=$4,decided_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .bind(outcome)
+    .bind(clip)
+    .bind(&title)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
+    eprintln!("auto_clip_event=decided kind={kind} outcome={outcome}");
     Ok(())
 }
 

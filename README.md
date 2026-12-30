@@ -2,17 +2,19 @@
 
 Live streaming for people who play, build, and make. Three factions, one seasonal war over every category.
 
+Building an app, bot, overlay or game on S.V.E.R? Start at https://sver.tv/developers and [integrations/](integrations).
+
 Read `AGENTS.md` before working in this repo. What's built and what's left is in [docs/ROADMAP.md](docs/ROADMAP.md), also live at https://sver.tv/roadmap. Every module and system has its specification in [docs/](docs). The platform plan, operations notes and the work log are kept private; docs that mention `PLATFORM_PLAN.md`, `OPERATIONS.md` or `ChangeLog.md` refer to those.
 
 ## Specifications
 
 - **Core modules:** [Login](docs/LOGIN.md), [Profiles](docs/PROFILES.md), [Live streams](docs/LIVE_STREAMS.md), [Factions](docs/FACTIONS.md), [MAGNet](docs/MAGNET.md), [Support](docs/SUPPORT.md), [CrowdSync](docs/CROWDSYNC.md), [VODs and clips](docs/VODS_CLIPS.md), [Beacons](docs/BEACONS.md)
-- **Community:** [Guilds](docs/GUILDS.md), [Linked chat and restreaming](docs/LINKED_CHAT.md), [Community additions](docs/COMMUNITY.md), [Channel additions](docs/CHANNEL_ADDITIONS.md), [Notifications](docs/NOTIFICATIONS.md), [Discord bot](docs/DISCORD_BOT.md), [The Wall](docs/WALL.md)
+- **Community:** [Guilds](docs/GUILDS.md), [Tournaments](docs/TOURNAMENTS.md), [Linked chat and restreaming](docs/LINKED_CHAT.md), [Community additions](docs/COMMUNITY.md), [Channel additions](docs/CHANNEL_ADDITIONS.md), [Notifications](docs/NOTIFICATIONS.md), [Discord bot](docs/DISCORD_BOT.md), [The Wall](docs/WALL.md)
 - **Progression:** [Progression](docs/PROGRESSION.md), [Achievements and cosmetics](docs/ACHIEVEMENTS.md), [Platform supporters and Founders](docs/SUPPORTERS.md)
 - **Creators and developers:** [Native alerts and overlays](docs/OVERLAYS.md), [OBS](docs/OBS.md), [SVER Desktop](docs/DESKTOP.md), [Developer platform](docs/DEVELOPER_PLATFORM.md), [S.V.E.R Plays](docs/PLAYS.md), [Fastmarch](docs/FASTMARCH.md)
 - **Apps:** [Mobile app for iOS and Android](docs/MOBILE.md), [Store setup](docs/STORE_SETUP.md), [Store release](docs/STORE_RELEASE.md)
 - **Revenue:** [S.V.E.R Ads](docs/ADVERTISERS.md), [Ad revenue sharing and Ad Valor](docs/ADS.md), [Merch store](docs/MERCH.md), [Creator storefronts](docs/STOREFRONTS.md)
-- **Staff and safety:** [Admin tools](docs/ADMIN.md), [Viewer analytics](docs/ANALYTICS.md), [Take It Down removals](docs/TAKE_IT_DOWN.md), [Load test](docs/LOAD_TEST.md)
+- **Staff and safety:** [Admin tools](docs/ADMIN.md), [Viewer analytics](docs/ANALYTICS.md), [Recaps](docs/RECAPS.md), [Take It Down removals](docs/TAKE_IT_DOWN.md), [Load test](docs/LOAD_TEST.md)
 - **Look and voice:** [Design](docs/DESIGN.md), [Mockups](docs/design/README.md), [Motion](docs/MOTION.md), [Copy](docs/COPY.md), [Lore](docs/LORE.md)
 
 ## Layout
@@ -24,12 +26,12 @@ apps/mobile   Expo app for iOS and Android (see apps/mobile/README.md)
 migrations    SQLx migrations, applied by the API on startup
 infra         Dockerfiles, Nginx, backup units, media server (SRS) config, the Plays bridge and watchdog, example tuning files
 config        Example tuning files (production tuning stays private; more under infra)
-integrations  Game SDKs (JavaScript, Unity, Unreal), OBS bridge, Stream Deck plugin, automation bridge
+integrations  Game SDKs (JavaScript, Unity, Unreal) with example games, a chat-game example, OBS bridge, Stream Deck plugin, automation bridge
 scripts       Dev and publish scripts, component/navigation/media/Plays checks, /credits generator
 docs          Module specifications and decision notes
 ```
 
-SVER Desktop and the S.V.E.R Plays game runner are built outside this repository. Desktop talks to the platform through the public API, and its builds are published at https://github.com/S-V-E-R/desktop-releases. Plays' platform side (the bridge and watchdog in `infra/plays`) lives here; the game runner is its own project.
+SVER Desktop and the S.V.E.R Plays game runner are built outside this repository. Desktop talks to the platform through its API, and its Windows builds are published at https://github.com/S-V-E-R/desktop-releases. Plays' platform side (the bridge and watchdog in `infra/plays`) lives here; the game runner is its own project.
 
 ## Where to find a feature
 
@@ -44,7 +46,7 @@ Specs are in [docs/](docs). API paths are under `apps/api/crates/sver/src/`, web
 | Linked chat, restreaming and Bluesky posts | [LINKED_CHAT](docs/LINKED_CHAT.md), [COMMUNITY](docs/COMMUNITY.md) | `linked_chat.rs`, `restream.rs`, `bluesky.rs` | `app/studio/linked-chat`, `app/studio/restream`, `app/studio/bluesky` | - |
 | MAGNet and discovery | [MAGNET](docs/MAGNET.md) | `magnet.rs`, `discovery.rs` | `app/page.tsx`, `app/magnet`, `app/browse`, `app/search`, `components/home` | `app/(tabs)/index.tsx`, `app/(tabs)/browse.tsx` |
 | Factions | [FACTIONS](docs/FACTIONS.md) | `factions/` | `app/factions`, `app/war-map`, `app/choose-side`, `lib/factions.ts` | `src/theme.ts` |
-| Guilds and co-streams | [GUILDS](docs/GUILDS.md) | `guilds/`, `squads.rs` | `app/guilds`, `app/g`, `app/squads`, `app/studio/squads` | `src/chat.tsx` (shared chat) |
+| Guilds, tournaments and co-streams | [GUILDS](docs/GUILDS.md), [TOURNAMENTS](docs/TOURNAMENTS.md) | `guilds/`, `squads.rs` | `app/guilds`, `app/g`, `app/squads`, `app/studio/squads` | `src/chat.tsx` (shared chat) |
 | Subscriptions, Valor and payouts | [SUPPORT](docs/SUPPORT.md) | `support.rs`, `subs.rs`, `payouts.rs`, `ledger.rs`, `stripe.rs`, `tiers.rs`, `money.rs`, `app_store.rs`, `engagement.rs` (loyalty points and rewards) | `app/wallet`, `app/studio/payouts`, `app/studio/rewards`, `components/Subscribe.tsx` | `app/wallet.tsx`, `src/valor.tsx`, `src/subscribe.tsx` |
 | Charity streams, Good Works and Lights | [SUPPORT](docs/SUPPORT.md) ("Shine") | `shine.rs`, `lights.rs` | `app/studio/shine`, `app/admin/shine` | - |
 | CrowdSync and Plays | [CROWDSYNC](docs/CROWDSYNC.md), [PLAYS](docs/PLAYS.md) | `boards.rs`, `crowd.rs`, `skills.rs`, `surge.rs`, `gateway.rs`, `catalog.rs`, `plays.rs` | `app/crowdsync`, `app/studio/board`, `components/Board.tsx`, `components/PlaysControls.tsx` | `src/crowd.tsx`, `src/plays.tsx`, `src/skills.tsx` |
@@ -53,7 +55,8 @@ Specs are in [docs/](docs). API paths are under `apps/api/crates/sver/src/`, web
 | Notifications and messages | [NOTIFICATIONS](docs/NOTIFICATIONS.md), [COMMUNITY](docs/COMMUNITY.md) | `alerts.rs`, `dms.rs`, `staff_push.rs`, `jobs.rs` (mail) | `app/notifications`, `app/messages`, `app/settings/notifications` | `app/alerts.tsx`, `src/push.ts` |
 | Progression and achievements | [PROGRESSION](docs/PROGRESSION.md), [ACHIEVEMENTS](docs/ACHIEVEMENTS.md) | `progression.rs`, `achievements.rs` | `components/shell/DailyOrders.tsx`, `components/Achievements.tsx` | - |
 | Staff, safety and Take It Down | [ADMIN](docs/ADMIN.md), [TAKE_IT_DOWN](docs/TAKE_IT_DOWN.md) | `safety.rs`, `safety/`, `take_down.rs`, `bans.rs`, `switches.rs`, `staff_console.rs`, `staff_streams.rs` | `app/admin`, `app/take-it-down` | `src/safety.tsx` (report and block) |
-| Analytics | [ANALYTICS](docs/ANALYTICS.md) | `analytics.rs`, `analytics/`, `ravens_eye.rs` | `app/studio/analytics`, `app/admin/ravens-eye` | - |
+| Analytics and Open data | [ANALYTICS](docs/ANALYTICS.md), [CHANNEL_ADDITIONS](docs/CHANNEL_ADDITIONS.md) | `analytics.rs`, `analytics/`, `ravens_eye.rs`, `open_data.rs` | `app/studio/analytics`, `app/admin/ravens-eye`, `app/open-data` | - |
+| Recaps | [RECAPS](docs/RECAPS.md) | `recaps.rs` | `app/recap` | - |
 | Overlays, OBS and developer apps | [OVERLAYS](docs/OVERLAYS.md), [OBS](docs/OBS.md), [DEVELOPER_PLATFORM](docs/DEVELOPER_PLATFORM.md) | `overlays.rs`, `devapps.rs`, `events.rs`, `probe.rs` | `app/overlay`, `app/dock`, `app/developers`, `app/settings/developer`, `app/go` | - |
 | Ads | [ADS](docs/ADS.md), [ADVERTISERS](docs/ADVERTISERS.md) | `ads.rs`, `adserve.rs`, `adnet.rs` | `app/advertise`, `app/admin/ads`, `components/Ads.tsx` | - |
 | Storefronts, The Wall and supporters | [STOREFRONTS](docs/STOREFRONTS.md), [WALL](docs/WALL.md), [SUPPORTERS](docs/SUPPORTERS.md) | `store.rs`, `seats.rs`, `supporters.rs` | `app/store`, `app/wall`, `app/supporters` | `src/subscriptions.tsx` (cancel a membership) |

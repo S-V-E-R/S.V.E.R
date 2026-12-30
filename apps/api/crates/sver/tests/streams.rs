@@ -26,6 +26,8 @@ mod adnet;
 mod ads;
 #[path = "streams/alerts.rs"]
 mod alerts;
+#[path = "streams/alerts_hold.rs"]
+mod alerts_hold;
 #[path = "streams/analytics.rs"]
 mod analytics;
 #[path = "streams/app_store.rs"]
@@ -38,12 +40,16 @@ mod beacons;
 mod bluesky;
 #[path = "streams/boards.rs"]
 mod boards;
+#[path = "streams/bulk_mail.rs"]
+mod bulk_mail;
 #[path = "streams/catalog.rs"]
 mod catalog;
 #[path = "streams/chat.rs"]
 mod chat;
 #[path = "streams/chat_social.rs"]
 mod chat_social;
+#[path = "streams/clip_moments.rs"]
+mod clip_moments;
 #[path = "streams/clip_uploads.rs"]
 mod clip_uploads;
 #[path = "streams/commands.rs"]
@@ -100,6 +106,8 @@ mod overlays;
 mod playback;
 #[path = "streams/plays.rs"]
 mod plays;
+#[path = "streams/pool.rs"]
+mod pool;
 #[path = "streams/raid_defenses.rs"]
 mod raid_defenses;
 #[path = "streams/raids.rs"]
@@ -108,6 +116,8 @@ mod raids;
 mod ravens_eye;
 #[path = "streams/real_media.rs"]
 mod real_media;
+#[path = "streams/recaps.rs"]
+mod recaps;
 #[path = "streams/renewal_stops.rs"]
 mod renewal_stops;
 #[path = "streams/reports.rs"]
@@ -118,6 +128,8 @@ mod resets;
 mod rest;
 #[path = "streams/restream.rs"]
 mod restream;
+#[path = "streams/signing_out.rs"]
+mod signing_out;
 #[path = "streams/skirmish.rs"]
 mod skirmish;
 #[path = "streams/staff_alerts.rs"]
@@ -138,6 +150,8 @@ mod supporters;
 mod switches;
 #[path = "streams/teams.rs"]
 mod teams;
+#[path = "streams/tournaments.rs"]
+mod tournaments;
 #[path = "streams/username_claims.rs"]
 mod username_claims;
 #[path = "streams/verified_followers.rs"]
@@ -332,8 +346,13 @@ struct Env {
 /// Commits `tx` once another session waits on it, to test two changes that overlap. If nothing
 /// ever waits, it commits after 20 seconds and the caller's own check fails.
 async fn commit_once_waited_on(e: &Env, mut tx: sqlx::Transaction<'_, sqlx::Postgres>) {
+    until_waited_on(e, &mut tx).await;
+    tx.commit().await.unwrap();
+}
+/// True once another session waits on `tx`; false if none has within 20 seconds.
+async fn until_waited_on(e: &Env, tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> bool {
     let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .unwrap();
     for _ in 0..400 {
@@ -345,11 +364,11 @@ async fn commit_once_waited_on(e: &Env, mut tx: sqlx::Transaction<'_, sqlx::Post
         .await
         .unwrap();
         if waited_on {
-            break;
+            return true;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    tx.commit().await.unwrap();
+    false
 }
 impl Env {
     async fn request(
@@ -991,6 +1010,40 @@ async fn guild_live_alerts() {
     admin.close().await;
     result.unwrap();
 }
+/// Signups, brackets, results and casters (tests/streams/tournaments.rs).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn guild_tournaments() {
+    let (admin, db, schema) = isolated_database().await;
+    let app = App::new(db.clone(), Config::from_env().unwrap())
+        .await
+        .unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { tournaments::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+/// Quiet hours, push caps and the email digest (tests/streams/alerts_hold.rs).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn alerts_that_wait() {
+    let (admin, db, schema) = isolated_database().await;
+    let app = App::new(db.clone(), Config::from_env().unwrap())
+        .await
+        .unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { alerts_hold::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
 /// Runs `test` in its own database against the synthetic Stripe.
 async fn with_stripe<T>(test: impl FnOnce(Env) -> T)
 where
@@ -1039,6 +1092,25 @@ async fn staff_hear_about_reports() {
     let app = App::new(db.clone(), config).await.unwrap();
     let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
     let result = tokio::spawn(async move { staff_alerts::exercise(&env).await }).await;
+    db.close().await;
+    sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+        .execute(&admin)
+        .await
+        .unwrap();
+    admin.close().await;
+    result.unwrap();
+}
+/// Signing out while alerts are queued or sent (tests/streams/signing_out.rs), alone in its
+/// database so nothing else is waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn signing_out_during_alerts() {
+    let (admin, db, schema) = isolated_database().await;
+    let mut config = Config::from_env().unwrap();
+    config.resend_key.clear();
+    config.staff_push = Default::default();
+    let app = App::new(db.clone(), config).await.unwrap();
+    let env = synthetic_owner(app, Arc::new(Mutex::new(Media::default()))).await;
+    let result = tokio::spawn(async move { signing_out::exercise(&env).await }).await;
     db.close().await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)
@@ -1241,6 +1313,14 @@ async fn saves_on_a_live_recording(e: &Env) {
         assert_eq!(right, 4, "{category} {mature} {paid}");
     }
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn go_live_mail_waits_behind_account_mail() {
+    with_stripe(|e| async move { bulk_mail::exercise(&e).await }).await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn requests_need_one_connection_each() {
+    with_stripe(|e| async move { pool::exercise(&e).await }).await;
+}
 async fn exercise(e: &Env) {
     health::exercise(e).await;
     playback::exercise(e).await;
@@ -1255,6 +1335,7 @@ async fn exercise(e: &Env) {
     boards::exercise(e).await;
     crowd::exercise(e).await;
     moments::exercise(e).await;
+    clip_moments::exercise(e).await;
     gateway::exercise(e).await;
     rest::exercise(e).await;
     restream::exercise(e).await;
@@ -1282,6 +1363,7 @@ async fn exercise(e: &Env) {
     plays::exercise(e).await;
     magnet::exercise(e).await;
     analytics::exercise(e).await;
+    recaps::exercise(e).await;
     ravens_eye::exercise(e).await;
     achievements::exercise(e).await;
     lights::exercise(e).await;

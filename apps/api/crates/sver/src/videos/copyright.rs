@@ -202,7 +202,7 @@ async fn counter(
             "Counter-notice must identify the removed video or Beacon in this case.",
         ));
     }
-    profiles::rate(&app, format!("copyright-counter:{}", user.id), 5, 3600).await?;
+    profiles::rate_in(&mut tx, format!("copyright-counter:{}", user.id), 5, 3600).await?;
     sqlx::query("UPDATE copyright_cases SET counter_notice=$2,status='COUNTER_PENDING',counter_received_at=now() WHERE id=$1").bind(&id).bind(security::seal(&app,"copyright-counter",&serde_json::to_string(&input).map_err(|_|Fail::internal())?)?).execute(&mut *tx).await?;
     alert(&app, &mut tx).await?;
     tx.commit().await?;

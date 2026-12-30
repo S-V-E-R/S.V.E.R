@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { send, useLoad } from "../lib/client-api";
 import { UsernameInput } from "./UsernameInput";
@@ -20,6 +20,16 @@ export function GuildChatBadge({ guild }: { guild: NonNullable<Chip["guild"]> })
   </Link>;
 }
 
+/** The streamer's chosen guild on their channel and watch page: emblem and name, linked. */
+export function GuildLink({ guild }: { guild: NonNullable<Chip["guild"]> }) {
+  const [failed, setFailed] = useState(false);
+  return <Link className="badge guild-link" href={`/g/${guild.slug}`} title={`Guild: ${guild.name}`}>
+    {/* The media service has already resized this original emblem. */}
+    {/* eslint-disable-next-line @next/next/no-img-element */}
+    {guild.image && !failed && <img src={guild.image} alt="" width={18} height={18} onError={() => setFailed(true)} />}{guild.name}
+  </Link>;
+}
+
 export function GuildEmblem({ guild, size = 56 }: { guild: Pick<Guild, "name" | "tag" | "avatar">; size?: number }) {
   const [failed, setFailed] = useState(false);
   return guild.avatar && !failed
@@ -29,7 +39,7 @@ export function GuildEmblem({ guild, size = 56 }: { guild: Pick<Guild, "name" | 
     : <span className="guild-emblem guild-tag" style={{ width: size, minHeight: size }} role="img" aria-label={`${guild.tag} — ${guild.name}`}>{guild.tag}</span>;
 }
 export function GuildCard({ guild }: { guild: Guild }) {
-  return <article className="panel guild-card"><GuildEmblem guild={guild} /><div><h2><Link href={`/g/${guild.slug}`}>{guild.name}</Link></h2><p>{guild.tagline || "A cross-faction stream team."}</p><span className="muted">{guild.status === "ARCHIVED" ? "Archived" : guild.recruiting ? "Recruiting" : "Not recruiting"}{guild.verified && " · Verified organization"}{guild.role && ` · ${guild.role}`}</span></div></article>;
+  return <article className="panel guild-card"><GuildEmblem guild={guild} /><div><h2><Link href={`/g/${guild.slug}`}>{guild.name}</Link>{guild.live && <span className="badge live">Live now</span>}</h2><p>{guild.tagline || "A cross-faction stream team."}</p><span className="muted">{guild.status === "ARCHIVED" ? "Archived" : guild.recruiting ? "Recruiting" : "Not recruiting"}{guild.verified && " · Verified organization"}{guild.role && ` · ${guild.role}`}</span></div></article>;
 }
 function IdentityFields({ guild }: { guild?: Guild }) {
   return <>
@@ -58,11 +68,11 @@ export function GuildStudio({ initial }: { initial: MyGuilds }) {
     if (result.ok) router.push(`/g/${result.data.slug}/settings`); else setNotice(result.error);
     setBusy(false);
   }
-  return <><h1>Guilds &amp; co-streams</h1><p>Stream teams across all three factions. Join up to three guilds and choose one emblem for chat.</p><p><Link href="/guilds">Find a guild</Link> · <a href="#co-streams">Co-streams</a></p>
+  return <><h1>Guilds &amp; co-streams</h1><p>Stream teams across all three factions. Join up to three guilds and choose one to show in chat and on your channel.</p><p><Link href="/guilds">Find a guild</Link> · <a href="#co-streams">Co-streams</a></p>
     <div className="guild-grid">{initial.items.map(g => <div key={g.id}><GuildCard guild={g} />{g.role && <Link className="button quiet" href={`/g/${g.slug}`}>Members &amp; team shortcuts</Link>}</div>)}</div>
     {initial.items.length === 0 && <p className="muted">Your memberships, applications and invitations will appear here.</p>}
     <section className="section"><h2>Live guildmates</h2>{mates.length === 0 ? <p className="muted">No guildmates are live right now.</p> : <div className="guild-grid">{mates.map(m => <article className="panel guild-member" key={m.username}><Person user={m} /><TeamShortcuts username={m.username!} report={setNotice} /></article>)}</div>}</section>
-    <section className="panel section"><h2>Chat emblem</h2><label className="field">Show a guild beside your name<select defaultValue={initial.badge ?? ""} onChange={async e => { const r = await send("PUT", "/api/me/guilds/badge", { guild_id: e.target.value || null }); setNotice(r.ok ? "Chat emblem saved." : r.error); }}><option value="">Hide guild emblem</option>{initial.items.filter(g => g.role && g.status === "ACTIVE").map(g => <option key={g.id} value={g.id}>{g.name} [{g.tag}]</option>)}</select></label></section>
+    <section className="panel section"><h2>Your guild badge</h2><label className="field">Show a guild beside your name in chat and on your channel<select defaultValue={initial.badge ?? ""} onChange={async e => { const r = await send("PUT", "/api/me/guilds/badge", { guild_id: e.target.value || null }); setNotice(r.ok ? "Guild badge saved." : r.error); }}><option value="">Hide guild emblem</option>{initial.items.filter(g => g.role && g.status === "ACTIVE").map(g => <option key={g.id} value={g.id}>{g.name} [{g.tag}]</option>)}</select></label></section>
     <section className="panel section"><h2>Create a guild</h2>{initial.can_create ? <form onSubmit={create}><IdentityFields /><button disabled={busy}>Create guild</button></form> : <p>Verify your email, enable authenticator 2FA and complete your first stream to create a guild. You can lead one guild.</p>}</section>
     {notice && <p role="status" className="form-message">{notice}</p>}
   </>;
@@ -75,8 +85,17 @@ export function TeamShortcuts({ username, report }: { username: string; report: 
     if (action === "squad") {
       const mine = await send<{ current: string | null }>("GET", "/api/me/squads");
       if (!mine.ok) report(mine.error);
-      else if (!mine.data.current) report("Create a co-stream in Creator Studio, then invite this guildmate.");
-      else { const r = await send("POST", `/api/squads/${mine.data.current}/invites`, { username }); report(r.ok ? `Invitation sent to ${username}.` : r.error); }
+      else {
+        // No co-stream yet: start one, and close it again if the invitation can't be sent.
+        const started = mine.data.current ? null : await send<{ id: string }>("POST", "/api/me/squads", { mode: "MERGED" });
+        const id = mine.data.current ?? (started?.ok ? started.data.id : null);
+        if (!id) report(started && !started.ok ? started.error : "The co-stream could not be started.");
+        else {
+          const r = await send("POST", `/api/squads/${id}/invites`, { username });
+          if (!r.ok && started) await send("POST", `/api/squads/${id}/leave`);
+          report(!r.ok ? r.error : started ? `Co-stream started. Invitation sent to ${username}.` : `Invitation sent to ${username}.`);
+        }
+      }
     } else if (action === "auto") {
       const r = await send<{ accept_raids: boolean; accept_hosts: boolean; auto_host: boolean; auto_list: string[] }>("GET", "/api/me/hosting");
       if (!r.ok) report(r.error);
@@ -90,7 +109,7 @@ export function TeamShortcuts({ username, report }: { username: string; report: 
 }
 function Person({ user }: { user: Chip }) { return <span className="row"><Avatar sizes={user.avatar} name={user.display_name} size={32} />{user.faction && <Crest faction={user.faction} size={24} />}{user.linked && user.username ? <Link href={`/${user.username}`}>{user.display_name}</Link> : <span>{user.display_name}</span>}</span>; }
 
-export function GuildView({ initial, settings = false, account }: { initial: GuildPage; settings?: boolean; account: string | null }) {
+export function GuildView({ initial, settings = false, account, children }: { initial: GuildPage; settings?: boolean; account: string | null; children?: ReactNode }) {
   const [page, setPage] = useState(initial);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -140,9 +159,10 @@ export function GuildView({ initial, settings = false, account }: { initial: Gui
         : <>{v.transfer.mine ? "The leader offered you leadership of this guild." : `You offered leadership to ${v.transfer.to}.`} The offer lapses on <LocalTime iso={v.transfer.expires_at} />. Once accepted, it completes after 7 days.</>}</p>
         <div className="row">{v.transfer.mine && !v.transfer.accepted_at && <button className="small" disabled={busy} onClick={() => { const code = window.prompt("Enter your authenticator or recovery code to accept leadership. Leaders must be 18 or older with authenticator 2FA."); if (code) void act({ action: "accept_transfer", code }); }}>Accept leadership</button>}<button className="small quiet" disabled={busy} onClick={() => { if (window.confirm("Cancel this leadership transfer?")) void act({ action: "cancel_transfer" }); }}>{v.transfer.mine && !v.transfer.accepted_at ? "Decline" : "Cancel transfer"}</button></div></section>}
     {!settings && <>
-      <div className="row">{v.signed_in ? <><button disabled={busy || (g.status !== "ACTIVE" && !v.following)} className="small" onClick={() => act({ action: v.following ? "unfollow" : "follow" })}>{v.following ? "Unfollow guild" : "Follow guild"}</button><button className="small quiet" disabled={busy} onClick={() => act({ action: v.muted ? "unmute" : "mute" })}>{v.muted ? "Unmute guild" : "Mute guild"}</button>{v.role && <><button className="small quiet" disabled={busy} onClick={async () => { const r = await send("PUT", "/api/me/guilds/badge", { guild_id: v.badge ? null : g.id }); setNotice(r.ok ? "Chat emblem saved." : r.error); if (r.ok) await reload(); }}>{v.badge ? "Hide chat emblem" : "Use chat emblem"}</button><button className="small quiet" disabled={busy} onClick={() => { if (window.confirm(v.role === "leader" ? "Leave this guild? A leader with officers must transfer leadership first. With no officers, the guild is archived." : "Leave this guild? Rejoining requires a new application.")) void act({ action: "leave" }); }}>Leave guild</button></>}</> : <Link className="button" href={`/login?next=${encodeURIComponent(`/g/${g.slug}`)}`}>Sign in to follow or apply</Link>}</div>
+      <div className="row">{v.signed_in ? <><button disabled={busy || (g.status !== "ACTIVE" && !v.following)} className="small" onClick={() => act({ action: v.following ? "unfollow" : "follow" })}>{v.following ? "Unfollow guild" : "Follow guild"}</button><button className="small quiet" disabled={busy} onClick={() => act({ action: v.muted ? "unmute" : "mute" })}>{v.muted ? "Unmute guild" : "Mute guild"}</button>{v.role && <><button className="small quiet" disabled={busy} onClick={async () => { const r = await send("PUT", "/api/me/guilds/badge", { guild_id: v.badge ? null : g.id }); setNotice(r.ok ? "Guild badge saved." : r.error); if (r.ok) await reload(); }}>{v.badge ? "Hide on my channel and chat" : "Show on my channel and chat"}</button><button className="small quiet" disabled={busy} onClick={() => { if (window.confirm(v.role === "leader" ? "Leave this guild? A leader with officers must transfer leadership first. With no officers, the guild is archived." : "Leave this guild? Rejoining requires a new application.")) void act({ action: "leave" }); }}>Leave guild</button></>}</> : <Link className="button" href={`/login?next=${encodeURIComponent(`/g/${g.slug}`)}`}>Sign in to follow or apply</Link>}</div>
       {g.about && <section className="panel section"><h2>About the guild</h2><p className="guild-copy">{g.about}</p></section>}
       {v.signed_in && !v.role && g.status === "ACTIVE" && <section className="panel section"><h2>Apply to join</h2>{v.invited && <p>You&apos;ve been invited to apply. Send a message to the team.</p>}{v.application && <p>Application: {v.application.status.toLowerCase()}. {v.application.note}{v.application.status === "DECLINED" && v.application.reapply_at && <> You can reapply from <LocalTime iso={v.application.reapply_at} options={{ dateStyle: "medium" }} />.</>}</p>}{v.application?.status === "OPEN" ? <button disabled={busy} onClick={() => act({ action: "withdraw" })}>Withdraw application</button> : g.recruiting ? <form onSubmit={e => actionForm(e, "apply")}><label className="field">Tell the team about your streams<textarea name="message" required maxLength={500} rows={3} /></label><button disabled={busy}>Send application</button></form> : <p>This guild isn&apos;t accepting applications right now.</p>}</section>}
+      {children}
       <section className="section"><h2>Members</h2>{v.role && <p className="muted">Team shortcuts use your channel. <Link href="/studio/guilds#co-streams">Create or manage a co-stream</Link>.</p>}<div className="guild-grid">{page.members.map((m, i) => <article className="panel guild-member" key={m.user.username ?? i}><Person user={m.user} /><p>{m.role}{m.title && ` · ${m.title}`}{m.live && <span className="badge live">LIVE</span>}</p>{m.live && m.user.username && <Link className="button small" href={`/${m.user.username}/live`}>Watch</Link>}{v.role && m.live && m.user.username && m.user.username !== account && <TeamShortcuts username={m.user.username} report={setNotice} />}</article>)}</div>{page.members.length === 0 && <p className="muted">No public members to display.</p>}</section>
       <section className="panel section"><h2>Team schedule</h2><p className="muted">Upcoming streams{browser && " in your local time"}.</p>{page.schedule.length === 0 ? <p>No streams scheduled in the next two weeks.</p> : <ul className="list">{page.schedule.map(({ user, occurrence: o }, i) => <li key={i}><Person user={user} /><strong>{o.label}</strong><p><LocalTime iso={o.start_at} /> – <LocalTime iso={o.end_at} options={{ timeStyle: "short" }} /></p></li>)}</ul>}</section>
       <div className="row">{v.signed_in && <><ReportButton target={{ target_type: "guild", target_id: g.id }} label="Report guild" />{g.avatar && <ReportButton target={{ target_type: "guild_emblem", target_id: g.id }} label="Report emblem" />}</>}<TakeDownLink target={{ target_type: "guild", target_id: g.id }} /></div>

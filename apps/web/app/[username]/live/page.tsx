@@ -22,6 +22,7 @@ import type { War } from "../../../lib/war";
 import { apiGet } from "../../../lib/server-api";
 import { JsonLd } from "../../../components/JsonLd";
 import { broadcastJsonLd } from "../../../lib/seo";
+import { GuildLink } from "../../../components/Guilds";
 import { CoStreamPlayers, type Squad } from "../../../components/Squads";
 import "../../../styles/profiles.css";
 import "../../../styles/home.css";
@@ -64,7 +65,7 @@ export default async function Live({ params }: { params: ChannelParams }) {
     <WatchView />
     <section className="streamer-bar" aria-label="Streamer">
       <Link href={`/${c.username}?home`} aria-label={`${c.display_name}'s channel`}>{c.faction ? <Crest faction={c.faction} size={48} /> : <Avatar sizes={c.avatar} name={c.display_name} size={48} />}</Link>
-      <div className="streamer-name"><h1><Link href={`/${c.username}?home`}>{c.display_name}</Link></h1><p className="handle">@{c.username}</p><p className="streamer-tags">{c.faction && <Link href={`/factions/${c.faction}`} className="badge faction-tag">{factionInfo(c.faction).name}</Link>}<span className="muted">{c.follower_count.toLocaleString()} followers</span></p></div>
+      <div className="streamer-name"><h1><Link href={`/${c.username}?home`}>{c.display_name}</Link></h1><p className="handle">@{c.username}</p><p className="streamer-tags">{c.faction && <Link href={`/factions/${c.faction}`} className="badge faction-tag">{factionInfo(c.faction).name}</Link>}{c.guild && <GuildLink guild={c.guild} />}<span className="muted">{c.follower_count.toLocaleString()} followers</span></p></div>
       {account && <StandingPill username={c.username} />}
       <ChannelActions username={c.username} displayName={c.display_name} viewer={data.viewer} path={`/${c.username}/live`} credit={account?.username ?? null} />
       {account && <EditStreamInfo username={c.username} />}

@@ -1,7 +1,8 @@
 import SitePage from "../../components/SitePage";
 import credits from "./credits.json";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata = { title: "Credits | S.V.E.R", description: "The open-source software S.V.E.R uses, with its licenses.", alternates: { canonical: "https://sver.tv/credits" } };
+export const metadata = publicMeta("Credits | S.V.E.R", "The open-source software S.V.E.R uses, with its licenses.", "/credits");
 
 type Package = { kind: "rust" | "npm" | "other"; name: string; version: string; license: string; url: string; text: string | null };
 const { packages, texts } = credits as { packages: Package[]; texts: Record<string, string> };

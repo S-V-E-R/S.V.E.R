@@ -4,7 +4,11 @@ use crate::{
     profiles::{Fail, Res, new_id},
     safety, security as sec,
 };
-use axum::{Json, Router, extract::State, routing::get};
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
 use axum_extra::extract::cookie::CookieJar;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, NaiveTime, TimeZone, Utc};
@@ -131,9 +135,31 @@ async fn config(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
             .bind(&staff.id)
             .fetch_one(&app.db)
             .await?;
+    let signups: bool = sqlx::query_scalar(
+        "SELECT signup_alerts_at IS NOT NULL FROM staff_roles WHERE user_id=$1 AND role='admin'",
+    )
+    .bind(&staff.id)
+    .fetch_one(&app.db)
+    .await?;
     Ok(Json(
-        json!({"public_key":app.config.staff_push.public_key,"push_devices":devices}),
+        json!({"public_key":app.config.staff_push.public_key,"push_devices":devices,"signup_alerts":signups}),
     ))
+}
+#[derive(Deserialize)]
+struct SignupAlerts {
+    on: bool,
+}
+/// Turns sign-up alerts on or off for the signed-in admin only.
+async fn signup_alerts(
+    State(app): State<App>,
+    jar: CookieJar,
+    Json(input): Json<SignupAlerts>,
+) -> Res<Json<Value>> {
+    let staff = safety::staff_write(&app, &jar).await?;
+    // Turning it on again while it's on keeps its place, so nobody is skipped.
+    sqlx::query("UPDATE staff_roles SET signup_alerts_at=CASE WHEN $2 THEN coalesce(signup_alerts_at,now()) END WHERE user_id=$1 AND role='admin'")
+        .bind(&staff.id).bind(input.on).execute(&app.db).await?;
+    Ok(Json(json!({"signup_alerts":input.on})))
 }
 async fn subscribe(
     State(app): State<App>,
@@ -176,6 +202,8 @@ pub async fn enqueue(
     user: &str,
     payload: Option<&Value>,
 ) -> Res<Vec<String>> {
+    // The caller's email to them needs the account too.
+    crate::alerts::lock_accounts(&mut *db, &[user.to_string()]).await?;
     Ok(sqlx::query_scalar("INSERT INTO staff_push_jobs(id,subscription_id,payload) SELECT $1||id,id,$3 FROM staff_push_subscriptions WHERE user_id=$2 RETURNING id")
         .bind(new_id()).bind(user).bind(payload).fetch_all(db).await?)
 }
@@ -334,6 +362,44 @@ pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner:
     }
     Ok(())
 }
+/// Each admin who turned sign-up alerts on (Joe, December 29, 2026) gets one push for the accounts
+/// made since their last one, at most every 15 minutes, so a rush of sign-ups is one alert. Push
+/// only: an email each would use up the daily limit that verification mail needs.
+pub async fn signups(app: &App) -> Res<()> {
+    let due: Vec<(String, DateTime<Utc>)> = sqlx::query_as("SELECT s.user_id,s.signup_alerts_at FROM staff_roles s JOIN users u ON u.id=s.user_id WHERE s.role='admin' AND u.deleted_at IS NULL AND s.signup_alerts_at<=now()-interval '15 minutes'")
+        .fetch_all(&app.db).await?;
+    for (user, since) in due {
+        let mut tx = app.db.begin().await?;
+        // Ten seconds back, so a sign-up still being saved is counted next time, not skipped.
+        let (count, names, until): (i64, Vec<String>, DateTime<Utc>) = sqlx::query_as("SELECT count(*),coalesce((array_agg(username ORDER BY created_at DESC,id))[1:3],'{}'),now()-interval '10 seconds' FROM users WHERE created_at>$1 AND created_at<=now()-interval '10 seconds' AND deleted_at IS NULL")
+            .bind(since).fetch_one(&mut *tx).await?;
+        if count == 0 {
+            continue;
+        }
+        let listed = names
+            .iter()
+            .map(|name| format!("@{name}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let payload = if count == 1 {
+            json!({"title": "New sign-up", "body": format!("{listed} made an account."), "url": format!("/admin/users/{}", names[0])})
+        } else {
+            let body = match count - names.len() as i64 {
+                0 => listed,
+                more => format!("{listed} and {more} more"),
+            };
+            json!({"title": format!("{count} new sign-ups"), "body": body, "url": "/admin/ravens-eye"})
+        };
+        enqueue(&mut tx, &user, Some(&payload)).await?;
+        // Turned off or on again meanwhile: send nothing for the old setting.
+        let moved = sqlx::query("UPDATE staff_roles SET signup_alerts_at=$3 WHERE user_id=$1 AND role='admin' AND signup_alerts_at=$2")
+            .bind(&user).bind(since).bind(until).execute(&mut *tx).await?;
+        if moved.rows_affected() == 1 {
+            tx.commit().await?;
+        }
+    }
+    Ok(())
+}
 /// Staff hear, by staff push and by email, that MAGNet can't read a game's counter any more
 /// (`videos::auto::counter_checked`). `owner` is the channel it was just checked on, one of those
 /// with 3 hours.
@@ -359,8 +425,7 @@ pub(crate) async fn counter_lost(
         app.config.origin
     );
     for user in safety::take_down::staff_ids(db).await? {
-        sqlx::query("INSERT INTO staff_push_jobs(id,subscription_id,payload) SELECT $1||id,id,$3 FROM staff_push_subscriptions WHERE user_id=$2")
-            .bind(new_id()).bind(&user).bind(&payload).execute(&mut *db).await?;
+        enqueue(&mut *db, &user, Some(&payload)).await?;
         safety::queue_notice(app, db, &user, &title, &text).await?;
     }
     Ok(())
@@ -378,9 +443,9 @@ pub async fn tick(app: &App) -> Res<()> {
     };
     for _ in 0..20 {
         let mut tx = app.db.begin().await?;
-        let row:Option<(String,String,String,i32,Option<Value>)> = sqlx::query_as("SELECT j.id,s.id,s.subscription,j.attempts,j.payload FROM staff_push_jobs j JOIN staff_push_subscriptions s ON s.id=j.subscription_id JOIN staff_roles r ON r.user_id=s.user_id AND r.role='admin' WHERE j.delivered_at IS NULL AND j.available_at<=now() AND j.created_at>now()-interval '2 days' ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")
+        let row:Option<(String,String,String,i32,Option<Value>,String)> = sqlx::query_as("SELECT j.id,s.id,s.subscription,j.attempts,j.payload,s.user_id FROM staff_push_jobs j JOIN staff_push_subscriptions s ON s.id=j.subscription_id JOIN staff_roles r ON r.user_id=s.user_id AND r.role='admin' WHERE j.delivered_at IS NULL AND j.available_at<=now() AND j.created_at>now()-interval '2 days' ORDER BY j.available_at FOR UPDATE OF j SKIP LOCKED LIMIT 1")
             .fetch_optional(&mut *tx).await?;
-        let Some((id, subscription, encrypted, attempts, stored)) = row else {
+        let Some((id, subscription, encrypted, attempts, stored, user)) = row else {
             break;
         };
         let input: Subscription =
@@ -389,7 +454,13 @@ pub async fn tick(app: &App) -> Res<()> {
         let mut payload = stored.unwrap_or_else(|| json!({"title":"S.V.E.R staff alert","body":"Check urgent removal requests in the staff console.","url":"/admin/take-it-down"}));
         payload["id"] = json!(id);
         payload["tag"] = json!(format!("sver-staff-{id}"));
-        match send(app, &key, &input, &id, &payload).await? {
+        // As for members' alerts, nothing stays locked while it is sent.
+        crate::alerts::claim(tx, "staff_push_jobs", vec![id.clone()]).await?;
+        let sent = send(app, &key, &input, &id, &payload)
+            .await
+            .unwrap_or(Sent::Retry);
+        let mut tx = crate::alerts::settle(app, vec![user]).await?;
+        match sent {
             Sent::Accepted => {
                 crate::take_down::notice_result(&mut tx, &id, "accepted", true).await?;
                 sqlx::query("UPDATE staff_push_jobs SET delivered_at=now() WHERE id=$1")
@@ -410,8 +481,15 @@ pub async fn tick(app: &App) -> Res<()> {
                 eprintln!("staff_push_event=subscription outcome=removed reason=gone");
             }
             Sent::Retry => {
-                crate::take_down::notice_result(&mut tx, &id, "retrying", true).await?;
-                sqlx::query("UPDATE staff_push_jobs SET attempts=attempts+1,available_at=now()+make_interval(secs=>$2) WHERE id=$1").bind(id).bind((30_i32 * 2_i32.pow(attempts.min(6) as u32)).min(1800) as f64).execute(&mut *tx).await?;
+                // Signing out during the send removed the job and logged the alert as failed.
+                let waiting = sqlx::query("UPDATE staff_push_jobs SET attempts=attempts+1,available_at=now()+make_interval(secs=>$2) WHERE id=$1")
+                    .bind(&id)
+                    .bind((30_i32 * 2_i32.pow(attempts.min(6) as u32)).min(1800) as f64)
+                    .execute(&mut *tx)
+                    .await?;
+                if waiting.rows_affected() == 1 {
+                    crate::take_down::notice_result(&mut tx, &id, "retrying", true).await?;
+                }
             }
         }
         tx.commit().await?;
@@ -422,7 +500,9 @@ pub async fn tick(app: &App) -> Res<()> {
     Ok(())
 }
 pub fn routes() -> Router<App> {
-    Router::new().route("/api/admin/push", get(config).post(subscribe))
+    Router::new()
+        .route("/api/admin/push", get(config).post(subscribe))
+        .route("/api/admin/push/signups", post(signup_alerts))
 }
 
 #[cfg(test)]

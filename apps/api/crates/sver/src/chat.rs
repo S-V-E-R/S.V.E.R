@@ -165,7 +165,7 @@ pub struct Event {
     seq: i64,
     pub(crate) payload: Value,
     /// When it was published.
-    at: Instant,
+    pub(crate) at: Instant,
 }
 /// A socket's rooms read as one: a receiver per room, so another room's traffic never wakes it
 /// or makes it fall behind.
@@ -286,9 +286,15 @@ impl Hub {
     pub(crate) fn access_changed(&self) {
         self.access.fetch_add(1, Ordering::Release);
     }
-    pub(crate) async fn merged(&self, app: &App, channel: &str) -> Res<Option<String>> {
+    /// `after` as in `Shared::get`: the co-stream as of a change just heard about.
+    pub(crate) async fn merged(
+        &self,
+        app: &App,
+        channel: &str,
+        after: Option<Instant>,
+    ) -> Res<Option<String>> {
         self.merged
-            .get(channel, Duration::from_secs(5), None, || {
+            .get(channel, Duration::from_secs(5), after, || {
                 merged_squad(app, channel)
             })
             .await
@@ -972,10 +978,13 @@ pub(crate) async fn send_from(
     squad: Option<&str>,
 ) -> Res<Value> {
     // A retry of a stored message is acknowledged with it, even if the room has changed since
-    // (a co-stream merged, say) and a fresh send would be refused.
+    // (a co-stream merged, say) and a fresh send would be refused. Moved between a channel's own
+    // chat and its co-stream's shared one, it is still the same message.
     let existing: Option<Row> =
         // select() contains only fixed SQL and a literal chip alias; message values are bound.
-        sqlx::query_as(sqlx::AssertSqlSafe(format!("{} WHERE m.id=$1 AND m.author_id=$2 AND m.channel_id IS NOT DISTINCT FROM $3 AND m.squad_id IS NOT DISTINCT FROM $4 AND m.origin IS NOT DISTINCT FROM $5 AND {VISIBLE}", select())))
+        sqlx::query_as(sqlx::AssertSqlSafe(format!("{} WHERE m.id=$1 AND m.author_id=$2 AND m.origin IS NOT DISTINCT FROM $5 AND {VISIBLE} AND (m.channel_id IS NOT DISTINCT FROM $3 AND m.squad_id IS NOT DISTINCT FROM $4
+            OR m.squad_id IS NULL AND m.channel_id IN (SELECT user_id FROM squad_members WHERE squad_id=$4)
+            OR m.squad_id IN (SELECT squad_id FROM squad_appearances WHERE user_id=$3))", select())))
             .bind(&input.id)
             .bind(&user.id)
             .bind(channel)
@@ -1287,12 +1296,12 @@ pub(crate) async fn send_from(
             if origin.is_none() && command.next() == Some("!marker") {
                 let note = command.next().unwrap_or("");
                 for member in &members {
-                    if moderation::role_of(app, member, &user).await?.is_some() {
+                    if moderation::role_in(&mut tx, member, &user).await?.is_some() {
                         crate::videos::marker(&mut tx, member, note, Some(&input.id)).await?;
                     }
                 }
             }
-            counters = crate::crowd::chat_command(app, &mut tx, &members, &user, body).await?;
+            counters = crate::crowd::chat_command(&mut tx, &members, &user, body).await?;
             // Surge counts each real viewer once a minute; "!rally" also rallies for their faction.
             crate::surge::participated(&mut tx, credit, &user.id).await?;
             rallied = body.eq_ignore_ascii_case("!rally")
@@ -1406,7 +1415,7 @@ async fn mature_gate(app: &App, channel: &str, viewer: Option<&str>) -> Res<()> 
 
 /// A shared chat's members (host first) for reading: one member labeled mature closes it to
 /// under-18 accounts, as sending already does.
-async fn squad_members(app: &App, id: &str, viewer: Option<&str>) -> Res<Vec<String>> {
+pub(crate) async fn squad_members(app: &App, id: &str, viewer: Option<&str>) -> Res<Vec<String>> {
     let members = crate::squads::chat_context(app, id, viewer).await?;
     for member in &members {
         mature_gate(app, member, viewer).await?;
@@ -1444,7 +1453,7 @@ async fn credit_name(
     Ok(names.iter().find(|n| n.0 == id).map(|n| n.1.clone()))
 }
 /// Members' usernames, in member order.
-async fn member_names(app: &App, members: &[String]) -> Res<Vec<(String, String)>> {
+pub(crate) async fn member_names(app: &App, members: &[String]) -> Res<Vec<(String, String)>> {
     let mut names: Vec<(String, String)> =
         sqlx::query_as("SELECT id,username FROM users WHERE id=ANY($1)")
             .bind(members)
@@ -1839,7 +1848,7 @@ async fn session(
                 // A channel's own chat that merges into a co-stream, or stops, tells the client to
                 // switch rooms (a shared chat that ends closes with 4003 instead).
                 if squad.is_none()
-                    && let Ok(now) = app.chat.merged(&app, &channel).await
+                    && let Ok(now) = app.chat.merged(&app, &channel, None).await
                     && now != moved
                 {
                     moved = now;
@@ -2013,11 +2022,12 @@ pub(crate) fn fresh(hub: &Hub, payload: &Value, hidden: &HashSet<String>) -> Opt
 }
 /// A message sent by an app as the person (events socket, `chat:write`): chat only. Money is never
 /// reachable through an app, so tributes, Skills and highlights are refused, and a banned account
-/// can't post.
+/// can't post. In a merged co-stream, `channel` is the host and `squad` the shared chat.
 pub(crate) async fn send_as_app(
     app: &App,
     user: &str,
     channel: &str,
+    squad: Option<&str>,
     params: &Value,
 ) -> Res<Value> {
     let input: Send = serde_json::from_value(params.clone())
@@ -2033,7 +2043,7 @@ pub(crate) async fn send_as_app(
             "This channel is labeled mature, so its chat isn't available on your account.",
         ));
     }
-    send_from(app, person, Some(channel), input, None, None).await
+    send_from(app, person, Some(channel), input, None, squad).await
 }
 
 /// What a Hype lane's chat is merged with right now: the featured channel's chat, or a merged

@@ -11,7 +11,7 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 ## Who can do what
 
 - **Create a guild:** a verified account with authenticator 2FA, 18 or older, that has streamed on S.V.E.R at least once. A person can lead (own) one guild. (18+ decided by Joe, December 2, 2026; leaders already under 18 keep their guild but can't receive leadership again until they turn 18.)
-- **Members:** streamers, from any faction. A streamer can be in up to **3 guilds** and picks one to show as their chat badge.
+- **Members:** streamers, from any faction. A streamer can be in up to **3 guilds** and picks one to show in chat and on their channel.
 - **Viewers:** follow a guild. Following a guild shows its live members in the viewer's Following list and sidebar, and sends an alert when a member goes live (unless the viewer follows that channel already). Muting the guild, or turning off "Guild members going live" in notification settings, stops them.
 - **Roles inside a guild:** Leader (one; can offer leadership to a member), Officers (chosen by the leader, who must have signed in within the last 5 minutes; nobody is notified when officers are appointed or removed, but it's in the guild log; staff actions show there as "Staff", never the staff member's name), Members.
 
@@ -40,7 +40,10 @@ Implemented October 5, 2026. Joe explicitly included co-streaming in this step: 
 - **Guild emblem badge:** each guild uploads a custom emblem (its avatar). In chat, a member's chosen guild shows as that emblem, a small badge next to their name after their faction crest, instead of a text tag. Hovering or tapping it shows the guild's name and links to its page. Members can hide it.
   - The guild's 2 to 5 character tag (for example `NOW`) stays as the emblem's label: it's what screen readers announce, and it shows in place of the emblem where images can't (Linked chat replies, notifications, plain-text views).
   - Emblems are square PNG or WebP, at least 112 px, shown at 18 px in chat and larger on the guild page and member lists. They follow the same review, report and removal rules as custom emotes, and can't imitate S.V.E.R, faction crests or verified marks.
-- **Team shortcuts:** in Creator Studio, quick raid, host and co-stream invite with guildmates who are live, and an option to add guildmates to the auto-host list.
+- **On the channel (Joe, December 26, 2026):** the same chosen guild shows on the streamer's channel header and watch page, as its emblem and name linking to the guild page. One choice covers both places: hiding it in chat hides it there, and a member who has chosen none shows none.
+- **Directory and search (Joe, December 26, 2026):** `/guilds` lists guilds with a member live first, marked "Live now", then A to Z. Site search finds active guilds by name or tag in the same order, up to 10. Neither ever sorts by members, followers or viewers.
+- **Team shortcuts:** in Creator Studio, quick raid, host and co-stream invite with guildmates who are live (the invite starts a co-stream when the streamer isn't in one, and closes it again if the invitation can't be sent; Joe, December 26, 2026), and an option to add guildmates to the auto-host list.
+- **Tournaments** (December 26, 2026): leaders and officers host tournaments with signups, brackets and casters ([TOURNAMENTS.md](TOURNAMENTS.md)).
 - **Verified orgs:** staff can verify a guild that represents a real organization (esports team, creator collective, company), shown with a verified mark. Verification requests go through the admin queue.
 
 ## Names and safety

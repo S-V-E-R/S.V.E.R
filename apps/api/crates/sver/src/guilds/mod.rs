@@ -14,10 +14,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{FromRow, PgConnection};
 
+mod bracket;
 mod read;
 mod review;
+pub mod tournaments;
 pub use read::{
     NOTIFY_ALLOWED, badge_sql, followed_members, hydrate_badges, id_by_slug, notify_allowed,
+    search, shown,
 };
 pub use review::{owner, referenced, remove, remove_media, restore, snapshot, target};
 
@@ -934,7 +937,7 @@ pub async fn tick(app: &App) -> Res<()> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(())
+    tournaments::tick(app).await
 }
 /// Offers lapse after 7 days unanswered; accepted ones complete after the 7-day cooling-off
 /// only if the leader is unchanged and the new leader still passes every check. A check the
@@ -1107,4 +1110,5 @@ pub fn routes() -> Router<App> {
         .route("/api/me/guilds/live", get(read::live_mates))
         .route("/api/admin/guilds", get(review::queue))
         .route("/api/admin/guilds/{id}", post(review::action))
+        .merge(tournaments::routes())
 }

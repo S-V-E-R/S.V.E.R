@@ -109,17 +109,37 @@ pub async fn load(db: &mut PgConnection, id: &str) -> Res<Video> {
         .await?
         .ok_or_else(Fail::missing)
 }
+/// The streamer, or an editor of theirs who is verified and in good standing, like a moderator.
 pub async fn editor(app: &App, owner: &str, user: &auth::User) -> Res<bool> {
+    editor_in(&mut *app.db.acquire().await?, owner, user).await
+}
+async fn editor_in(db: &mut PgConnection, owner: &str, user: &auth::User) -> Res<bool> {
     if user.id == owner {
         return Ok(true);
     }
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM video_editors WHERE owner_id=$1 AND editor_id=$2)",
+        "SELECT EXISTS(SELECT 1 FROM video_editors e JOIN channel_users u ON u.id=e.editor_id WHERE e.owner_id=$1 AND e.editor_id=$2 AND u.eligible AND u.email_verified)",
     )
     .bind(owner)
     .bind(&user.id)
-    .fetch_one(&app.db)
+    .fetch_one(db)
     .await?)
+}
+/// Whether the person may approve or deny this channel's waiting clips: the streamer, a moderator
+/// they appointed or one of their recording editors. Staff only watch them; they act on reports.
+pub async fn reviewer(app: &App, owner: &str, user: &auth::User) -> Res<bool> {
+    reviewer_in(&mut *app.db.acquire().await?, owner, user).await
+}
+async fn reviewer_in(db: &mut PgConnection, owner: &str, user: &auth::User) -> Res<bool> {
+    if matches!(
+        moderation::role_in(&mut *db, owner, user).await?,
+        Some(moderation::Role::Owner | moderation::Role::Moderator)
+    ) {
+        return Ok(true);
+    }
+    Ok(editor_in(&mut *db, owner, user).await?
+        && !profiles::blocked_between(&mut *db, owner, &user.id).await?
+        && !moderation::banned_in(&mut *db, owner, &user.id).await?)
 }
 pub async fn held(db: &mut PgConnection, id: &str) -> Res<bool> {
     Ok(
@@ -164,7 +184,16 @@ pub async fn accessible(
     user: Option<&auth::User>,
     age_ack: bool,
 ) -> Res<()> {
-    access(app, video, user, age_ack, false).await
+    accessible_in(&mut *app.db.acquire().await?, video, user, age_ack).await
+}
+/// `accessible` for code that already holds a connection.
+pub async fn accessible_in(
+    db: &mut PgConnection,
+    video: &Video,
+    user: Option<&auth::User>,
+    age_ack: bool,
+) -> Res<()> {
+    access(db, video, user, age_ack, false).await
 }
 pub async fn downloadable(app: &App, video: &Video, user: &auth::User) -> Res<()> {
     if video.kind == "CLIP"
@@ -180,10 +209,10 @@ pub async fn downloadable(app: &App, video: &Video, user: &auth::User) -> Res<()
             "Only the streamer and editors can download recordings.",
         ));
     }
-    access(app, video, Some(user), true, true).await
+    access(&mut *app.db.acquire().await?, video, Some(user), true, true).await
 }
 async fn access(
-    app: &App,
+    db: &mut PgConnection,
     video: &Video,
     user: Option<&auth::User>,
     age_ack: bool,
@@ -195,24 +224,28 @@ async fn access(
     {
         return Err(Fail::missing());
     }
-    let mut db = app.db.acquire().await?;
-    if hidden(&mut db, &video.id).await? {
+    let privileged = download
+        || match user {
+            Some(user) => {
+                moderation::role_in(&mut *db, owner, user).await?.is_some()
+                    || (video.kind == "CLIP"
+                        && video.approval == "PENDING"
+                        && reviewer_in(&mut *db, owner, user).await?)
+            }
+            None => false,
+        };
+    if hidden(&mut *db, &video.id).await? {
         return Err(Fail::missing());
     }
-    let channel = profiles::channel_user_by_id(&mut db, owner)
+    let channel = profiles::channel_user_by_id(&mut *db, owner)
         .await?
         .ok_or_else(Fail::missing)?;
     if !channel.eligible {
         return Err(Fail::missing());
     }
-    let privileged = download
-        || match user {
-            Some(user) => moderation::role_of(app, owner, user).await?.is_some(),
-            None => false,
-        };
     if let Some(user) = user
-        && (profiles::blocked_between(&mut db, owner, &user.id).await?
-            || moderation::banned(app, owner, &user.id).await?)
+        && (profiles::blocked_between(&mut *db, owner, &user.id).await?
+            || moderation::banned_in(&mut *db, owner, &user.id).await?)
     {
         return Err(Fail::denied("This recording is unavailable."));
     }
@@ -227,14 +260,14 @@ async fn access(
     }
     if video.visibility == "SUBSCRIBERS" && !privileged {
         let user = user.ok_or_else(|| Fail::denied("Subscribe to watch this recording."))?;
-        if crate::subs::active_tier(app, owner, &user.id)
+        if crate::subs::tier_in(&mut *db, owner, &user.id)
             .await?
             .is_none()
         {
             return Err(Fail::denied("Subscribe to watch this recording."));
         }
     }
-    if video.mature && !crate::auth::age_ok(&mut db, user, age_ack).await? {
+    if video.mature && !crate::auth::age_ok(&mut *db, user, age_ack).await? {
         return Err(Fail::denied(if user.is_some() {
             "This recording is for viewers aged 18 and over."
         } else {

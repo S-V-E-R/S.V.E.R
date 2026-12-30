@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useCallback, useState } from "react";
 import { Section } from "../../../components/Form";
 import { send, useLoad, type Result } from "../../../lib/client-api";
@@ -55,11 +56,12 @@ export default function LinkedChatPage() {
               ? <button type="button" className="small" onClick={() => link(platform)}>Link {NAMES[platform]}</button>
               : <span className="muted small">Coming soon: waiting for {NAMES[platform]}&apos;s approval of S.V.E.R&apos;s app.</span>}
           </div>
+          {platform === "youtube" && (account || data.available.youtube) && <p className="muted small">This uses YouTube API Services. By linking YouTube you agree to the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube Terms of Service</a>. Our <Link href="/privacy">Privacy Policy</Link> says what we read and keep.</p>}
         </li>;
       })}</ul>
       <p className="muted small">Linking asks each platform only for permission to read your channel&apos;s chat and post as you. YouTube chat connects once your YouTube stream is live (send it there with Restream), and replies there can be up to 200 characters. S.V.E.R keeps the access encrypted and deletes it when you unlink. Some platforms don&apos;t allow other platforms&apos; chat inside the stream video, so keep linked chat off the video you send elsewhere; the S.V.E.R chat overlay for OBS leaves outside messages out.</p>
     </Section>
-    <Section title="Your recent streams" intro="How S.V.E.R chat compared with your linked platforms' chat on each stream in the last 7 days (chat is kept that long). Your own messages and the bot's don't count.">
+    <Section title="Your recent streams" intro="How S.V.E.R chat compared with your linked platforms' chat on each stream in the last 7 days (chat is kept that long). Your own messages and the bot's don't count. S.V.E.R counts these itself from the chat it received; they aren't figures from those platforms.">
       {data.streams.length === 0 ? <p className="muted">No streams in the last 7 days.</p>
         : <table className="table"><thead><tr><th>Stream</th><th>S.V.E.R chat</th><th>S.V.E.R peak viewers</th>{Object.keys(NAMES).map(p => <th key={p}>{NAMES[p]} chat</th>)}</tr></thead>
           <tbody>{data.streams.map(st => <tr key={st.broadcast}>

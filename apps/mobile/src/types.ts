@@ -152,7 +152,8 @@ export type ChatMessage = {
   /** In a co-stream's shared chat, `channel` names the member channel the sub is to. */
   sub?: { tier: number; months: number; channel?: string | null } | null;
   supporter?: { tier: string; months: number; founder: number | null } | null;
-  creator_tier?: number | null;
+  /** The author's loyalty rank in this channel, 0 (Newcomer) to 4. */
+  loyalty?: number;
   /** Set when the line was sent from a MAGNet Hype lane. */
   origin?: string | null;
   /** Valor paid as a tribute with the message. */

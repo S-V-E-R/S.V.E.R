@@ -269,6 +269,37 @@ pub async fn exercise(e: &Env, dir: &std::path::Path) {
     e.sql("DELETE FROM users WHERE username LIKE 'Tid%'").await;
     e.sql("DELETE FROM mail_jobs").await;
     e.reset_limits().await;
+
+    // A tournament page's plain address is about the tournament, not its guild.
+    e.user("TidCaptain", true).await;
+    for sql in [
+        "INSERT INTO guilds(id,slug,name,tag,leader_id) SELECT 'tid-guild','tid_guild','Tid Guild','TID',id FROM users WHERE username='TidCaptain'",
+        "INSERT INTO tournaments(id,guild_id,category_id,title,rules,prize,format,team_size,substitutes,capacity,best_of,final_best_of,adults_only,starts_at) VALUES('tid-cup','tid-guild','minecraft','Tid Cup','','','SINGLE',1,0,4,1,1,false,now()+interval '1 day')",
+    ] {
+        sqlx::query(sql).execute(&e.app.db).await.unwrap();
+    }
+    let mut cup = submission(e, "TidOwner");
+    let origin = &e.app.config.origin;
+    cup["locations"] = json!([format!("{origin}/g/tid_guild/tournaments/tid-cup")]);
+    e.anon.ok("POST", "/api/take-it-down", cup).await;
+    assert_eq!(
+        e.count(
+            "SELECT count(*) FROM take_down_targets WHERE kind='tournament' AND target_id='tid-cup'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        e.count("SELECT count(*) FROM tournaments WHERE id='tid-cup' AND removed_at IS NULL")
+            .await,
+        0,
+        "hidden while staff review it"
+    );
+    e.sql("DELETE FROM take_down_requests").await;
+    e.sql("DELETE FROM guilds WHERE id='tid-guild'").await;
+    e.sql("DELETE FROM users WHERE username LIKE 'Tid%'").await;
+    e.sql("DELETE FROM mail_jobs").await;
+    e.reset_limits().await;
 }
 
 /// Someone's picture copied into a frame of an animated emote never ties the two together: a request

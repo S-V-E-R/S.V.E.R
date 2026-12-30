@@ -79,7 +79,7 @@ export async function registerDevice(): Promise<PushState> {
   try {
     const token = (await Notifications.getExpoPushTokenAsync({ projectId: id })).data;
     if (!isExpoPushToken(token)) return { state: "failed", message: "This phone returned a token the server will not store." };
-    const saved = await send("POST", "/api/me/push/expo", { token });
+    const saved = await send("POST", "/api/me/push/expo", { token, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
     if (!saved.ok) return { state: "failed", message: saved.error };
     await SecureStore.setItemAsync(TOKEN, token);
     return { state: "on" };

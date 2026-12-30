@@ -3,11 +3,10 @@ import Link from "next/link";
 import { PolicyPage } from "../../components/SitePage";
 import { apiGet } from "../../lib/server-api";
 import RequestForms from "./request-forms";
+import { publicMeta } from "../../lib/seo";
 
 export const metadata: Metadata = {
-  title: "Take It Down requests | S.V.E.R",
-  description: "Request removal of an intimate image shared without consent. No account is required.",
-  alternates: { canonical: "https://sver.tv/take-it-down" },
+  ...publicMeta("Take It Down requests | S.V.E.R", "Request removal of an intimate image shared without consent. No account is required.", "/take-it-down"),
   referrer: "no-referrer",
 };
 

@@ -124,6 +124,8 @@ impl Tuning {
     }
 }
 
+/// How a raid's reason starts.
+const RAIDED: &str = "Just raided by ";
 /// Room signals for one stream, each against its own recent baseline.
 #[derive(Clone, Debug, Default)]
 pub struct Signals {
@@ -185,7 +187,7 @@ impl Signals {
         if let Some(raider) = &self.raided_by
             && t.raid_score > best.0
         {
-            best = (t.raid_score, Some(format!("Just raided by {raider}")));
+            best = (t.raid_score, Some(format!("{RAIDED}{raider}")));
         }
         // A flag only ever adds to another elevated signal.
         if self.flagged && best.0 >= t.flag_elevated {
@@ -875,8 +877,11 @@ async fn commit(
     reason: &str,
 ) -> Res<()> {
     end_feature(&mut *db, lane).await?;
+    // Only a moment has something to clip: nothing just happened on a fair, only, fallback or forced
+    // turn, and a raid is the room arriving.
+    let clip = kind == "moment" && !reason.starts_with(RAIDED);
     // One row per member of a merged co-stream: all share the cooldown and see it in history,
-    // and each gets its own spotlight clip suggestion.
+    // and each gets its own spotlight chapter and clip suggestion.
     for member in members {
         let feature = profiles::new_id();
         let owner:Option<String>=sqlx::query_scalar("INSERT INTO magnet_features(id,lane,broadcast_id,owner_id,kind,reason) SELECT $1,$2,id,owner_id,$3,$4 FROM broadcasts WHERE id=$5 RETURNING owner_id")
@@ -885,7 +890,7 @@ async fn commit(
         // switching, so its failure rolls back only its own savepoint.
         if let Some(owner) = owner {
             let mut savepoint = sqlx::Connection::begin(&mut *db).await?;
-            match crate::videos::spotlight(&mut savepoint, &owner, &feature).await {
+            match crate::videos::spotlight(&mut savepoint, &owner, &feature, clip).await {
                 Ok(()) => savepoint.commit().await?,
                 Err(_) => {
                     savepoint.rollback().await?;
@@ -952,6 +957,7 @@ async fn lane(
     Path(lane): Path<String>,
 ) -> Res<Json<Value>> {
     let now = Utc::now();
+    let viewer = profiles::viewer(&app, &jar).await?;
     let mut db = app.db.acquire().await?;
     let name = lane_name(&mut db, &lane).await?.ok_or_else(Fail::missing)?;
     let (enabled, current, kind, reason, since, pending, pending_reason, switch_at, game_turn): LaneView = sqlx::query_as(concat!(
@@ -962,7 +968,6 @@ async fn lane(
         id.as_ref()
             .and_then(|id| streams.iter().find(|s| &s.broadcast_id == id))
     };
-    let viewer = profiles::viewer(&app, &jar).await?;
     // Rotation is unchanged; an under-18 viewer just isn't shown a labeled stream.
     let mature =
         crate::streams::mature_hidden(&mut db, viewer.as_ref().map(|v| v.id.as_str())).await?;

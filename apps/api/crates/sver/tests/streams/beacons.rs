@@ -1340,6 +1340,10 @@ async fn beacons_publish_watermark_count_and_remove() {
             .unwrap()
             .contains("/thumbnail?ticket=")
     );
+    // What a search engine needs to list the video, and the sitemap that leads it there.
+    assert!(share["uploaded_at"].is_string() && share["duration_ms"].as_i64().unwrap() > 0);
+    let map = call(&e, "GET", "/api/discovery/sitemap", None, Value::Null).await;
+    assert!(map.1["beacons"].as_array().unwrap().contains(&json!(id)));
     // A clip Beacon follows its source clip: while the clip isn't public, only its owner sees it.
     {
         let watch = format!("/api/beacons/{id}");
@@ -1354,6 +1358,8 @@ async fn beacons_publish_watermark_count_and_remove() {
             assert_eq!(fetch(&e.app, url, None).await.0, StatusCode::OK);
         }
         clip_visibility(&e, &clip, "SUBSCRIBERS").await;
+        let map = call(&e, "GET", "/api/discovery/sitemap", None, Value::Null).await;
+        assert!(!map.1["beacons"].as_array().unwrap().contains(&json!(id)));
         let lists = [
             ("/api/beacons/shelf", "items"),
             ("/api/channels/Streamer/beacons", "items"),

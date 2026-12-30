@@ -1,12 +1,8 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 import { PolicyPage } from "../../components/SitePage";
+import { publicMeta } from "../../lib/seo";
 
-export const metadata: Metadata = {
-  title: "Terms of Service | S.V.E.R",
-  description: "The terms for accounts, content and community participation on S.V.E.R.",
-  alternates: { canonical: "https://sver.tv/terms" },
-};
+export const metadata = publicMeta("Terms of Service | S.V.E.R", "The terms for accounts, content and community participation on S.V.E.R.", "/terms");
 
 export default function TermsPage() {
   return <PolicyPage path="/terms" title="Terms of Service" intro="The rules for using S.V.E.R and sharing your work here." summary={[
@@ -20,6 +16,7 @@ export default function TermsPage() {
   ]} sections={[
     { title: "Using S.V.E.R", content: <>
       <p>These Terms govern your use of SVER.TV and its related services (the Platform). By creating an account or using the Platform, you agree to these Terms and our <Link href="/guidelines">Community Guidelines</Link>. Our <Link href="/privacy">Privacy Policy</Link> explains how we handle your information. If you do not agree to these Terms, do not use the Platform.</p>
+      <p>Linked chat from YouTube uses YouTube API Services. By linking a YouTube channel to S.V.E.R, you agree to be bound by the <a href="https://www.youtube.com/t/terms" target="_blank" rel="noopener noreferrer">YouTube Terms of Service</a>.</p>
     </> },
     { title: "Your account", content: <>
       <ul>
@@ -31,7 +28,7 @@ export default function TermsPage() {
       <p>Email verification is required to chat or stream. Streaming also requires two-factor authentication.</p>
     </> },
     { title: "Content and conduct", content: <>
-      <p>S.V.E.R is for people who play, build or make: gaming, art, crafting and making, music, and education. Reaction streams, gambling and just chatting streams are not allowed. Creators are welcome to multistream.</p>
+      <p>S.V.E.R is for people who play, build or make: gaming, art, crafting and making, music, education and coding. Reaction streams, gambling and just chatting streams are not allowed. Creators are welcome to multistream.</p>
       <p>Do not publish illegal content, sexually explicit material, non-consensual intimate images, threats, harassment, hate speech, scams or private information about others. Only share material you have the right to use. Do not manipulate viewer counts, spam, impersonate others or evade moderation.</p>
       <p>The <Link href="/guidelines">Community Guidelines</Link> apply to streams, channel pages, images, links, chat and other participation. A content warning does not make prohibited content acceptable. Channel owners and moderators may also enforce their channel rules.</p>
     </> },

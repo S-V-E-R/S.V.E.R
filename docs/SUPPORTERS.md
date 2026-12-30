@@ -8,7 +8,7 @@ This reverses the "paid platform supporter subscription" entry under "Considered
 
 **Built (October 13, 2026):** all of it.
 - The marks are in `apps/web/components/Supporter.tsx` with styles in `globals.css` (reference image: [mockups/supporters.webp](design/mockups/supporters.webp)). The server decides who gets them: chat messages, user cards, profiles and the player card.
-- The server is `apps/api/crates/sver/src/supporters.rs` with `migrations/0108_supporters.sql`, and the tests are `tests/streams/supporters.rs`.
+- The server is `apps/api/crates/sver/src/supporters.rs` with `migrations/0110_supporters.sql`, and the tests are `tests/streams/supporters.rs`.
 - The pages are `/supporters`, the "Support S.V.E.R" section of `/wallet` and `/admin/supporters`.
 - `platform_subscriptions` keeps `paid_through` (the period end) instead of a separate status column, and a downgrade waits in `pending_tier`. A revoked Founder row is deleted rather than marked, which frees the number; the audit log keeps the history.
 
@@ -25,6 +25,7 @@ This reverses the "paid platform supporter subscription" entry under "Considered
 
 - **The lore:** the Grey Wolf is S.V.E.R itself, and its people wore grey because they belonged to no colour ([LORE.md](LORE.md)). Supporters are the Wolf's own, so their look is ash and silver, which no faction owns.
 - **Faction marks stay:** the faction crest and theme are always kept. A supporter's crest still shows beside their name.
+- **In chat** a subscribed Founder's number sits inside the Wolf badge instead of a second badge (December 27, 2026). The profile and player card keep the full Founder mark.
 - **Months count:** the badge shows total months supported, which carry over between tiers and across breaks.
 - **Upgrades and downgrades:** moving up to Greycloak takes effect at once with Stripe's proration. Moving down takes effect at the next renewal.
 
