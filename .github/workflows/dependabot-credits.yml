@@ -1,0 +1,49 @@
+name: Dependabot credits
+
+# /credits must list every shipped version, so a Dependabot bump fails CI until the list is
+# regenerated. This does that on the Dependabot branch, then starts CI on the new commit.
+on:
+  pull_request:
+    paths: [apps/api/Cargo.lock, apps/web/pnpm-lock.yaml]
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: dependabot-credits-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  credits:
+    # Only Dependabot's own pushes: the token can write, so no one else's branch runs here.
+    if: github.actor == 'dependabot[bot]' && github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref }}
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: apps/web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # --ignore-scripts: no code from the new package versions runs beside the write token.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+        working-directory: apps/web
+      - run: node scripts/credits.mjs
+        env:
+          PNPM: pnpm
+      # "[dependabot skip]" lets Dependabot still rebase over this commit. A push made with this
+      # token leaves CI waiting for approval, so CI is started by hand on the branch.
+      - run: |
+          if git diff --quiet -- apps/web/app/credits/credits.json; then echo "Credits already match."; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Credits list the new dependency versions. [dependabot skip]" -- apps/web/app/credits/credits.json
+          git push origin "HEAD:$BRANCH"
+          gh workflow run ci.yml --ref "$BRANCH"
+        env:
+          BRANCH: ${{ github.head_ref }}
+          GH_TOKEN: ${{ github.token }}
