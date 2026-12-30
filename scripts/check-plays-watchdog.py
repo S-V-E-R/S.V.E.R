@@ -59,7 +59,7 @@ s = watchdog.check(s, 40, 6080, restarts.append, beat(6080, "rl", 5780))
 assert len(restarts) == 1 and "not changed for 300 seconds" in s["reason"], "a truly still picture restarts the game"
 old = {"at": 7000, "mode": "rl", "frame": 7}
 assert watchdog.check({}, 1, 7000, restarts.append, old)["failures"] == 0, "an older runner sends no time"
-# The story marker: three hours of AI mode without a new furthest objective is reported once, then once a day.
+# The story marker: four hours of AI mode without a new furthest objective is reported once, then once a day.
 beat = lambda mode, marker: {"mode": mode, "progress": marker}  # noqa: E731
 s, reports = {}, []
 for at in range(0, 2 * 86400, 60):
@@ -67,7 +67,7 @@ for at in range(0, 2 * 86400, 60):
     s = watchdog.stalled(s, at, beat(mode, [90, 3, 140]))
     if s["stall"] and (not reports or at - reports[-1] > watchdog.REPORT_FOR + 60):
         reports.append(at)
-assert reports == [4 * 3600, 4 * 3600 + 86400], f"reported at three AI hours, then daily: {reports}"
+assert reports == [5 * 3600, 5 * 3600 + 86400], f"reported at four AI hours, then daily: {reports}"
 assert watchdog.stalled(s, 3 * 86400, beat("rl", [91, 3, 140]))["idle"] == 0, "a new objective is progress"
 assert watchdog.stalled(s, 3 * 86400, beat("rl", [90, 3, 141]))["idle"] > 86400, "a level-up is not (Dec 2026)"
 assert watchdog.stalled(s, 3 * 86400, {"mode": "rl"})["stall"] is None, "an older runner sends no marker"

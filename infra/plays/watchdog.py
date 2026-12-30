@@ -73,9 +73,10 @@ PICTURE_STILL = 180
 # November 2026). The runner's heartbeat carries the adapter's story marker, the story objective
 # first; AI-mode time without a new furthest objective is counted, and past STALL staff hear once,
 # then once a day. Level-ups don't count: random battles kept raising levels for an hour while the
-# AI walked in circles (December 29, 2026). No objective took two hours in 16 full test runs.
+# AI walked in circles (December 29, 2026). The longest objective seen to finish by itself took 2.1
+# hours, of level training.
 # No restart: the same save would walk into the same spot.
-STALL = int(os.environ.get("PLAYS_STALL_SECONDS", "10800"))
+STALL = int(os.environ.get("PLAYS_STALL_SECONDS", "14400"))
 STALL_AGAIN = DAY
 
 
