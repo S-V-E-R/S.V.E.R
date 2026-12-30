@@ -192,7 +192,7 @@ A public page at `/open-data`, linked from About and the footer, showing how S.V
 
 - `/credits`, linked from the footer and About, lists the open-source software S.V.E.R uses: the Rust crates and npm packages that ship, plus SRS, PostgreSQL and the Cinzel and Barlow fonts (SIL Open Font License). Each entry has its name, version, license and a link. The full license texts are on the same page.
 - It also says S.V.E.R itself is open source under the AGPL-3.0, with a link to the source.
-- `scripts/credits.mjs` builds the list from `cargo metadata` and `pnpm licenses list --json` into `apps/web/app/credits/credits.json`. CI fails if a dependency changed without regenerating it.
+- `scripts/credits.mjs` builds the list from `cargo metadata` and `pnpm licenses list --json` into `apps/web/app/credits/credits.json`. CI fails if a dependency changed without regenerating it. On Dependabot pull requests, `.github/workflows/dependabot-credits.yml` regenerates and commits the list, then starts CI.
 - If code from Glimesh, Mixer or another MIT project is reused, it is listed here with its copyright notice.
 
 **Done when:** every shipped dependency appears with its license text, and CI catches a stale list.
