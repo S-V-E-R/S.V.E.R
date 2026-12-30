@@ -40,7 +40,7 @@ const { FactionCommunity, FactionObjective } = compile("apps/web/components/Fact
   "../lib/client-api": { send: async (_, url) => ({ ok: true, data: answers[url.split("/").pop()] }), useLoad: load => React.useEffect(() => { void load(); }, [load]) },
 });
 const crest = { Crest: () => null };
-const { TerritoryGrid } = compile("apps/web/components/Territories.tsx", { "next/link": link, "./Crest": crest, "../lib/factions": factions, "../lib/war": war });
+const { TerritoryGrid } = compile("apps/web/components/Territories.tsx", { "next/link": link, "./Crest": crest, "../lib/factions": factions, "../lib/war": war, "./WarStanding": standings });
 const { TerritoryMap } = compile("apps/web/components/TerritoryMap.tsx", { "../lib/factions": factions, "../lib/lore": compile("apps/web/lib/lore.ts", { "./factions": factions }), "../lib/war": war, "../lib/warmap": compile("apps/web/lib/warmap.ts"), "./WarStanding": standings });
 const { TurfStrip } = compile("apps/web/components/TurfStrip.tsx", { "next/link": link, "./Crest": crest, "../lib/factions": factions });
 let standing;
@@ -127,13 +127,21 @@ const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote
   // Nor is anything contested in the break, on the tiles, the map or the genre board, even where the holder was outscored.
   const fought = [{ id: "art", name: "Art", home: "myria", holder: "glint", neighbors: [], position: 0, map: { q: 0, r: 0 }, scores: [{ faction: "myria", influence: 9, score: 100 }, { faction: "glint", influence: 9, score: 97 }, { faction: "aetheron", influence: 0, score: 0 }] }];
   const map = (genres, onBreak) => show(h(TerritoryMap, { genres, onBreak, selected: "art", onSelect() {}, season: 1 }));
-  const everywhere = async w => {
-    const g = { ...w, genres: fought, history: [] };
-    return [await show(h(TerritoryGrid, { genres: [{ id: "art", name: "Art", home: null, live: 0, categories: [{ id: "ink", name: "Ink", live: 0 }] }], war: g, viewerFaction: "myria", href: () => "/browse" })), await show(h(WarMap, { initial: g })), await map(fought, w.season.finished)];
+  const everywhere = async (w, fight = fought) => {
+    const g = { ...w, genres: fight, history: [] };
+    return [await show(h(TerritoryGrid, { genres: [{ id: "art", name: "Art", home: null, live: 0, categories: [{ id: "ink", name: "Ink", live: 0 }] }], war: g, viewerFaction: "myria", href: () => "/browse" })), await show(h(WarMap, { key: fight[0].pending ?? "none", initial: g })), await map(fight, w.season.finished)];
   };
   for (const text of await everywhere(last)) assert.match(text, /Contested/, "the last battle is still fought over");
   for (const text of await everywhere(over(["glint"]))) assert.doesNotMatch(text, /Contested/i);
   assert.equal(document.querySelectorAll(".hatch, .hatched, .contested").length, 0, "no hatching or map key either");
+  // Set to flip: the tiles, board and map name the taker while the holder still holds it, and never in the break.
+  const flipping = [{ ...fought[0], pending: "myria" }];
+  const [tiles, ...detail] = await everywhere(last, flipping);
+  assert.match(document.querySelector("svg .territory").getAttribute("aria-label"), /held by Glint, flipping to Myria/);
+  assert.match(tiles, /Enemy turf · held by Glint.*Flipping to Myria/);
+  for (const text of detail) { assert.match(text, /Held by GlintFlipping to Myria/); assert.match(text, /If the week ended now, Myria would take this from Glint\./); assert.doesNotMatch(text, /GlintContested/); }
+  assert.match(await map([{ ...flipping[0], holder: null }], false), /If the week ended now, Myria would claim this\./);
+  for (const text of await everywhere(over(["glint"]), flipping)) assert.doesNotMatch(text, /Flipping|If the week ended/i);
   assert.doesNotMatch(await map(fought, true), /3% lead/, "Myria's lead isn't printed on ground Glint holds");
   assert.match(await map([{ ...fought[0], holder: "myria" }], true), /3% lead/);
   // How the last battle ended is told in the past, on the map's panel and the genre board.
@@ -168,6 +176,6 @@ const page = w => show(h("div", null, h(WarStanding, { war: w }), h(RecoveryNote
     assert.doesNotMatch(t, /this week/i);
   }
   await act(async () => root.unmount());
-  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open, the switching page, turf and contested ground in the break, and the faction page.");
+  console.log("Season checks passed: own-time dates, last battle, winners, the Hill, the next season, a hub left open, the switching page, turf, contested ground and pending flips, and the faction page.");
   process.exit(0);
 })().catch(error => { console.error(error); process.exit(1); });

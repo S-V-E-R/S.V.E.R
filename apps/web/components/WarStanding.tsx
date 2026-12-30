@@ -37,6 +37,16 @@ export function lastBattleLine(genre: Genre) {
   if (!top?.score) return "No influence in the last battle.";
   return lead ? `${factionInfo(top.faction).name} led the last battle by ${lead.toFixed(1)}%.` : "The last battle was a tie.";
 }
+/** Contested, or who is set to take it. Nothing changes hands before the checkpoint (docs/FACTIONS.md). */
+export function ContestTag({ genre, onBreak }: { genre: Genre; onBreak: boolean }) {
+  const { pending, contested } = contest(genre, onBreak);
+  return pending ? <strong className="contested-tag" data-theme={pending}>Flipping to {factionInfo(pending).name}</strong> : contested && <strong className="contested-tag">Contested</strong>;
+}
+/** What a pending flip means, so the holder's side can answer it before the week ends. */
+export function PendingFlip({ genre, onBreak }: { genre: Genre; onBreak: boolean }) {
+  const { pending } = contest(genre, onBreak);
+  return pending && <p className="pending-flip">If the week ended now, {factionInfo(pending).name} would {genre.holder ? `take this from ${factionInfo(genre.holder).name}` : "claim this"}.</p>;
+}
 /** After a season ends: "Your side won." for the winners, otherwise the map is redrawn. */
 export const seasonLine = (winners: Faction[], faction: Faction | null) => faction && winners.includes(faction) ? "Your side won." : "Next season, the map is redrawn.";
 

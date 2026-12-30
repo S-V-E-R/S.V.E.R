@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Crest } from "./Crest";
 import { factionOf } from "../lib/factions";
 import { contest, type War } from "../lib/war";
+import { ContestTag } from "./WarStanding";
 
 /** `image`: the category's cover art by width (300, 600), or null. */
 export type BrowseCategory = { id: string; name: string; live: number; image?: Record<string, string> | null };
@@ -44,7 +45,7 @@ export function TerritoryGrid({ genres, war, viewerFaction, limit, href, shelf }
       {art && <img className="territory-art" src={art} srcSet={Object.entries(c.image!).map(([w, url]) => `${url} ${w}w`).join(", ")} sizes="(max-width: 700px) 45vw, 180px" alt="" loading="lazy" decoding="async" />}
       <span className="territory-crest">{f && <Crest faction={f.slug} initial="" size={30} label={`Held by ${f.name}`} />}</span>
       <h3>{c.name}</h3>
-      <span className="territory-turf">{turf(holder, viewerFaction, onBreak)}{contested && <strong className="contested-tag">Contested</strong>}</span>
+      <span className="territory-turf">{turf(holder, viewerFaction, onBreak)}{ground && <ContestTag genre={ground} onBreak={onBreak} />}</span>
       <span className="territory-live">{c.live > 0 && `${c.live} live · `}{g.name}</span>
     </Link></li>;
   })}</ul>;
