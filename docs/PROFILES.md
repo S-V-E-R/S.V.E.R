@@ -611,7 +611,7 @@ One short intro video per channel, so visitors get a feel for the streamer befor
 
 ## Visual direction
 - The game-client look from the homepage concept PDFs (see [DESIGN.md](DESIGN.md)): framed panels with code-drawn corner brackets, beveled buttons, Cinzel headings (self-hosted, no third-party font requests) and steel neutrals. **No glows, no gradient washes (only the tint, bevel and progress-bar gradients DESIGN.md defines), no image frames.**
-- **The channel area wears the owner's faction colors** (decided October 3, 2026), within the variant the owner picks (see "Persona pass"). Neutral steel when the owner has no faction. The rest of the site keeps the viewer's colors.
+- **The channel area wears the owner's faction colors** (decided October 3, 2026), within the variant the owner picks (see "Persona pass"). Neutral steel when the owner has no faction. The rest of the site keeps the viewer's colors, in the variant the viewer picked.
 - Theme tokens are CSS variables (`data-theme` on the channel wrapper), so profile components never hard-code faction colors.
 - Legacy elements are restyled, not copied. The War Council grid, wall cards, the song card and the sponsor and setup lists all use the frame style. The legacy `ProfileFrame` tier rings, animated borders and radial glows are ARCHIVE.
 - **Accessibility:**
@@ -1383,11 +1383,17 @@ The framed header carries the whole identity. Top to bottom:
 
 ### Theme variants
 
-- **What the owner picks:** one of three variants of their faction's colors for their channel area (`profiles.theme_variant`).
+- **What a person picks:** one of three variants of their faction's colors (`profiles.theme_variant`), in Settings → Your page → Page colors.
   - Myria: Ember (the default), Forge, Ash.
   - Aetheron: Violet (the default), Moon, Deep.
   - Glint: Gold (the default), Crown, Dawn.
-- **How it works:** each variant only changes `--accent`, `--accent-light`, `--accent-dark` and `--accent-deep`, and passes AA on the shared surfaces. Neutral has no variants.
+- **Where it shows** (December 30, 2026; until then only the channel area changed, so picking one looked like it did nothing):
+  - For the person who picked it: the whole site, at once, and the OBS dock (`theme_variant` in `GET /api/auth/me`).
+  - For everyone else: that person's channel, the stream area of their watch page, their pop-out chat and their store. The rest of the site keeps each viewer's own colors.
+  - Marks that stand for a faction (crests, the war map, faction pages, territory tiles) keep that faction's default colors.
+  - The mobile app shows each faction's default colors.
+- **After a change of faction:** a variant of the old faction reads as the new faction's default.
+- **How it works:** `themeOf` (`apps/web/lib/theme.ts`) sets `data-theme` and `data-variant`. Each variant only changes `--accent`, `--accent-light`, `--accent-dark` and `--accent-deep`, and passes AA on the shared surfaces. Neutral has no variants.
 - **What stays out:** no custom CSS, backgrounds or fonts, for contrast and low-end PCs.
 
 ### The Wall, signed

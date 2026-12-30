@@ -45,6 +45,28 @@ fn variants(faction: Option<&str>) -> &'static [&'static str] {
     }
 }
 
+/// The stored variant while it belongs to this faction. One left over from a faction the person has
+/// since left reads as the default.
+fn shown_variant(faction: Option<&str>, stored: String) -> Option<String> {
+    variants(faction)
+        .contains(&stored.as_str())
+        .then_some(stored)
+}
+/// The color variant someone picked, for the places that need only that: their own view of the
+/// site (`auth::me`) and their store. None is the faction's default.
+pub async fn theme_variant(
+    db: &mut PgConnection,
+    user: &str,
+    faction: Option<&str>,
+) -> sqlx::Result<Option<String>> {
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT theme_variant FROM profiles WHERE user_id=$1")
+            .bind(user)
+            .fetch_optional(db)
+            .await?;
+    Ok(shown_variant(faction, stored.unwrap_or_default()))
+}
+
 /// The stored order, then any section it doesn't name, so new sections always appear.
 pub fn home_order(stored: &[String]) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Vec::new();
@@ -105,9 +127,7 @@ pub async fn channel_fields(
     .bind(user)
     .fetch_one(&mut *db)
     .await?;
-    let variant = variants(faction)
-        .contains(&variant.as_str())
-        .then_some(variant);
+    let variant = shown_variant(faction, variant);
     let layout = match layout.as_str() {
         "stream" | "persona" => layout,
         _ if streamed => "stream".into(),
@@ -167,6 +187,7 @@ pub async fn mine(State(app): State<App>, jar: CookieJar) -> Res<Json<Value>> {
     let mut db = app.db.acquire().await?;
     let (verb, current, why, variant, layout, order, hidden) = row(&mut db, &user.id).await?;
     let faction = crate::factions::membership(&mut db, &user.id).await?;
+    let variant = shown_variant(faction.as_deref(), variant).unwrap_or_default();
     let revision: i64 = sqlx::query_scalar(
         "SELECT coalesce((SELECT revision FROM profile_sections WHERE user_id=$1 AND section='persona'),0)",
     )

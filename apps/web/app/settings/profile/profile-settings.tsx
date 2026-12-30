@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useState } from "react";
 import { Avatar } from "../../../components/Avatar";
 import { Section, Status, type SaveState } from "../../../components/Form";
@@ -83,13 +84,14 @@ export default function ProfileSettings() {
 }
 
 export function Username({ me, onSaved }: { me: Me; onSaved: () => void }) {
+  const router = useRouter();
   const [state, setState] = useState<SaveState>({});
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const result = await send<{ username: string }>("POST", "/api/me/username", { username: form.get("username"), code: form.get("code") || "", timezone: zone() });
     setState(result.ok ? { saved: `Your username is now @${result.data.username}.` } : result);
-    if (result.ok) onSaved();
+    if (result.ok) { router.refresh(); onSaved(); }
   }
   return <Section title="Username" intro="You can change your username once every 60 days. Changing only capitalization is always allowed. Your old name redirects to your channel for 30 days and nobody else can take it during that time.">
     <form onSubmit={submit}>
@@ -240,11 +242,11 @@ export function Card({ me, onSaved }: { me: Me; onSaved: () => void }) {
   async function showRank(value: boolean) {
     const result = await send<DiscordRank>("PUT", "/api/me/discord-rank", { shown: value });
     if (result.ok) setDiscord(result.data);
-    setState(result.ok ? { saved: value ? "Your Discord rank now shows on your page." : "Your Discord rank is hidden." } : result);
+    setState(result.ok ? { saved: value ? result.data.rank ? "Your Discord rank now shows on your page." : "Saved. Your rank shows once you've earned one on the S.V.E.R Discord server." : "Your Discord rank is hidden." } : result);
   }
   async function toggle(value: boolean) {
-    const result = await send("PUT", "/api/me/card-settings", { show_linked_accounts: value });
-    setState(result.ok ? { saved: value ? "Your linked accounts now show on your user card." : "Your linked accounts are hidden." } : result);
+    const result = await send<{ also_known_as: unknown[] }>("PUT", "/api/me/card-settings", { show_linked_accounts: value });
+    setState(result.ok ? { saved: value ? result.data.also_known_as.length ? "Your linked accounts now show on your user card." : "Saved, but there's no account to show yet. Link Twitch or Discord, or sign in with it once if it's already linked." : "Your linked accounts are hidden." } : result);
     if (result.ok) onSaved();
   }
   return <Section title="User card" intro="Your user card appears when people tap your name in lists, the Wall and chat.">

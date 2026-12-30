@@ -2,7 +2,7 @@
 import { useCallback, useState } from "react";
 import { send, useLoad } from "../../../lib/client-api";
 import { LANGUAGES, fromBrowser } from "../../../lib/languages";
-import { ADS_OFF_WARNING } from "../../../components/Ads";
+import { ADS_OFF_WARNING, adsOffHere, adsOnHere } from "../../../components/Ads";
 
 type Preferences = { skip_mature_warning: boolean; adult: boolean; languages: string[]; only_my_languages: boolean; ads_off: boolean; date_of_birth_on_file: boolean };
 
@@ -21,6 +21,8 @@ export default function PreferencesPage() {
     const result = await send<Preferences>("PUT", "/api/me/preferences", change);
     if (result.ok) { setPrefs(result.data); setMessage("Saved."); } else setMessage(result.error);
   }
+  // Turned off as a guest in this browser counts too, or the box would say on while no ad shows.
+  const adsOff = !!prefs && (prefs.ads_off || adsOffHere());
   return <><h1>Preferences</h1>
     {!prefs ? <p className="loading">{message || "Loading…"}</p> : <section className="panel">
       <label className="checkbox"><input type="checkbox" checked={prefs.skip_mature_warning} disabled={!prefs.adult} onChange={event => void save({ skip_mature_warning: event.target.checked })} /> Don&apos;t warn me about mature streams</label>
@@ -34,8 +36,8 @@ export default function PreferencesPage() {
     {prefs && <section className="panel">
       <h2>Ads</h2>
       <p className="muted small">Ads on S.V.E.R never come before a stream and never cover it: during a break the stream keeps playing beside the ad, muted with captions on. While they&apos;re on, you earn Ad Valor, a share of every ad you watch.</p>
-      <label className="checkbox"><input type="checkbox" checked={!prefs.ads_off} onChange={event => { if (event.target.checked || window.confirm(ADS_OFF_WARNING)) void save({ ads_off: !event.target.checked }); }} /> Show me ads</label>
-      {prefs.ads_off && <p className="muted small">Ads are off. You don&apos;t see any and don&apos;t earn Ad Valor.</p>}
+      <label className="checkbox"><input type="checkbox" checked={!adsOff} onChange={event => { if (event.target.checked) adsOnHere(); if (event.target.checked || window.confirm(ADS_OFF_WARNING)) void save({ ads_off: !event.target.checked }); }} /> Show me ads</label>
+      {adsOff && <p className="muted small">Ads are off. You don&apos;t see any and don&apos;t earn Ad Valor.</p>}
     </section>}
     {enlisted !== null && <section className="panel"><h2>Links you shared</h2><p>{enlisted === 1 ? "1 person enlisted from a link with your username." : `${enlisted.toLocaleString()} people enlisted from a link with your username.`}</p><p className="muted small">That number is only for you. It does not change who gets seen.</p></section>}
     {message && <p role="status" className="form-message">{message}</p>}
@@ -52,7 +54,8 @@ function LanguagePrefs({ prefs, save }: { prefs: Preferences; save: (change: Par
     <h2>Languages I watch in</h2>
     <p className="muted small">Streams in other languages show their language on the card. {prefs.languages.length ? "" : "Until you choose, your browser's languages are used."}</p>
     <div className="row wrap">
-      {chosen.map(code => <button key={code} type="button" className="small quiet" aria-label={`Remove ${NAMES.get(code) ?? code}`} onClick={() => toggle(code, false)}>{NAMES.get(code) ?? code} <span aria-hidden="true">×</span></button>)}
+      {/* The last one stays: with none saved the browser's languages come back, so removing it would do nothing. */}
+      {chosen.map(code => chosen.length === 1 ? <span key={code} className="chip">{NAMES.get(code) ?? code}</span> : <button key={code} type="button" className="small quiet" aria-label={`Remove ${NAMES.get(code) ?? code}`} onClick={() => toggle(code, false)}>{NAMES.get(code) ?? code} <span aria-hidden="true">×</span></button>)}
       {chosen.length < 10 && <select aria-label="Add a language" value="" onChange={event => { if (event.target.value) toggle(event.target.value, true); }}>
         <option value="">Add a language…</option>
         {LANGUAGES.filter(([code]) => code !== "other" && !chosen.includes(code)).map(([code, name]) => <option key={code} value={code}>{name}</option>)}

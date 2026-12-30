@@ -1,4 +1,5 @@
 "use client";
+import { useRouter } from "next/navigation";
 import { FormEvent, useCallback, useState } from "react";
 import { Section, Status, type SaveState } from "../Form";
 import { send, useLoad } from "../../lib/client-api";
@@ -60,15 +61,16 @@ export function SongWhyEditor({ onSaved }: { onSaved?: () => void }) {
   </form>;
 }
 
-/** One of three variants of your faction's colors, for your own page only. */
+/** One of three variants of your faction's colors, on your page and on the whole site as you see it. */
 export function ThemeEditor({ onSaved }: { onSaved?: () => void }) {
+  const router = useRouter();
   const { data, save } = usePersona();
   const [state, setState] = useState<SaveState>({});
   if (!data) return null;
-  if (!data.faction) return <Section title="Page colors"><p className="muted">Your page uses neutral steel until you pick a side. Each faction has three color variants to choose from.</p></Section>;
+  if (!data.faction) return <Section title="Page colors"><p className="muted">Your page and the site use neutral steel until you pick a side. Each faction has three color variants to choose from.</p></Section>;
   const options = ["", ...data.variants];
-  async function pick(variant: string) { const result = await save({ theme_variant: variant }); setState(result); if (result.saved) onSaved?.(); }
-  return <Section title="Page colors" intro="Your page always wears your faction's colors. Pick the variant that suits you; the rest of the site keeps each visitor's own colors.">
+  async function pick(variant: string) { const result = await save({ theme_variant: variant }); setState(result); if (result.saved) { router.refresh(); onSaved?.(); } }
+  return <Section title="Page colors" intro="Pick a variant of your faction's colors. You see the whole site in it, and visitors see it on your page, your stream and your store.">
     <div className="variant-picker" role="radiogroup" aria-label="Color variant">{options.map(v => <button key={v || "default"} type="button" role="radio" aria-checked={data.theme_variant === v} className="variant-choice" data-theme={data.faction ?? undefined} data-variant={v || undefined} onClick={() => void pick(v)}>
       <span className="variant-swatch" aria-hidden="true"><i /><i /><i /></span>{v ? VARIANT_NAMES[v] : DEFAULT_NAMES[data.faction ?? ""] ?? "Default"}</button>)}</div>
     <Status state={state} />

@@ -11,6 +11,10 @@ export type ServedAd = { ticket: string; kind: "video" | "image"; src: string; p
 export function adsOffHere(): boolean {
   try { return localStorage.getItem("sver-ads") === "off"; } catch { return false; }
 }
+/** Turns ads back on in this browser: a guest's choice here would outlive signing in. */
+export function adsOnHere() {
+  try { localStorage.removeItem("sver-ads"); } catch { /* storage blocked: nothing was saved here */ }
+}
 /** Turns ads off for this viewer: on the account when signed in, otherwise in this browser. */
 export async function turnAdsOff(signedIn: boolean): Promise<string | null> {
   if (signedIn) {

@@ -49,7 +49,7 @@
   --line: rgba(233, 195, 90, 0.32); --tint: rgba(233, 195, 90, 0.07);
 }
 
-/* Theme variants a channel owner picks for their own page (docs/PROFILES.md "Theme variants"). Each passes AA on the shared surfaces. */
+/* The color variant a person picks, on their own view of the site and on their channel, stream and store (docs/PROFILES.md "Theme variants"). Each passes AA on the shared surfaces. */
 [data-theme="myria"][data-variant="forge"] { --accent: #FF6A3D; --accent-light: #FFB199; --accent-dark: #7A2410; --accent-deep: #2A0D06; --line: rgba(255, 106, 61, 0.32); --tint: rgba(255, 106, 61, 0.07); }
 [data-theme="myria"][data-variant="ash"] { --accent: #C8A27A; --accent-light: #E8D3BC; --accent-dark: #6B4F33; --accent-deep: #1E1610; --line: rgba(200, 162, 122, 0.32); --tint: rgba(200, 162, 122, 0.07); }
 [data-theme="aetheron"][data-variant="moon"] { --accent: #9DB8FF; --accent-light: #D6E2FF; --accent-dark: #34478A; --accent-deep: #0E1530; --line: rgba(157, 184, 255, 0.32); --tint: rgba(157, 184, 255, 0.07); }
@@ -524,7 +524,8 @@ a.takedown-link:hover { color: var(--ink); }
 .spark { width: 100%; height: 30px; color: var(--accent, currentColor); }
 .top-lists > section { flex: 1 1 220px; }
 /* Name styles in chat (docs/ACHIEVEMENTS.md), always in the faction's colors; no glows. */
-.faction-name[data-style="bold"] { font-weight: 800; }
+/* Chat names are already in the heaviest loaded weight, so Bold thickens the letters instead of loading another font. */
+.faction-name[data-style="bold"] { font-weight: 800; -webkit-text-stroke: .6px currentColor; }
 .faction-name[data-style="smallcaps"] { font-variant: small-caps; letter-spacing: .04em; }
 .faction-name[data-style="accent"] { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
 .faction-name[data-style="outlined"] { padding: 0 3px; border: 1px solid currentColor; border-radius: 3px; }

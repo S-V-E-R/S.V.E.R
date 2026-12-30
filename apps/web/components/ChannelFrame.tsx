@@ -15,6 +15,7 @@ import { factionInfo, factionOf } from "../lib/factions";
 import { DonateLink } from "./DonateLink";
 import { JsonLd } from "./JsonLd";
 import { profileJsonLd } from "../lib/seo";
+import { themeOf } from "../lib/theme";
 import { currentAccount } from "../app/session";
 import "../styles/profiles.css";
 
@@ -48,7 +49,7 @@ export async function ChannelFrame({ data, path, children }: { data: Channel; pa
   // Persona first: while live, a compact card under the header instead of the player.
   const personaFirst = c.layout === "persona";
   const image = c.live_preview ? `https://sver.tv${c.live_preview}` : c.avatar?.["400"];
-  return <div className="channel" data-theme={faction?.slug ?? "neutral"} data-variant={c.theme_variant ?? undefined}>
+  return <div className="channel" {...themeOf(c)}>
     <JsonLd data={profileJsonLd({ username: c.username, name: c.display_name, description, image, followers: c.follower_count })} />
     <section className="channel-header frame" aria-label={`${c.display_name}'s channel`}>
       <div className={banner.length ? "channel-banner" : "channel-banner none"}>

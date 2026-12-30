@@ -2501,13 +2501,14 @@ async fn parity_additions(env: &Env, media_dir: &std::path::Path) {
         .ok("GET", "/api/users/ParityHost/card", Value::Null)
         .await;
     assert_eq!(card["also_known_as"], json!([]), "off by default");
-    owner
+    let saved = owner
         .ok(
             "PUT",
             "/api/me/card-settings",
             json!({"show_linked_accounts": true}),
         )
         .await;
+    assert_eq!(saved["also_known_as"].as_array().unwrap().len(), 2);
     let card = fan
         .ok("GET", "/api/users/ParityHost/card", Value::Null)
         .await;
@@ -4230,6 +4231,20 @@ async fn persona_pass(env: &Env) {
     assert_eq!(c["currently"]["label"], "Playing");
     assert_eq!(c["currently"]["text"], "Celeste");
     assert_eq!(c["song_why"], "It plays every reset");
+    // The variant also colors the owner's own view of the site, never a visitor's.
+    let theme =
+        async |c: &Client| c.ok("GET", "/api/auth/me", Value::Null).await["theme_variant"].clone();
+    assert_eq!(theme(&owner).await, "forge");
+    assert_eq!(theme(&guest).await, Value::Null);
+    // After a change of faction the old variant reads as the new faction's default.
+    env.sql(sqlx::AssertSqlSafe(format!(
+        "UPDATE faction_members SET faction='glint' WHERE user_id='{owner_id}'"
+    )))
+    .await;
+    assert_eq!(theme(&owner).await, Value::Null);
+    let mine = owner.ok("GET", "/api/me/persona", Value::Null).await;
+    assert_eq!(mine["theme_variant"], "");
+    assert_eq!(mine["variants"], json!(["crown", "dawn"]));
     assert_eq!(c["level"], 1);
     assert!(c["title"].is_string());
     assert_eq!(
