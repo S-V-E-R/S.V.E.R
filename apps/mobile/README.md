@@ -116,7 +116,7 @@ corepack pnpm bundle
 - Google, Twitch, Discord and Kick sign-in on iOS, which needs Sign in with Apple beside them. Android has it (`docs/MOBILE.md`).
 - A Turnstile widget. If a playback heartbeat returns `needs_turnstile`, the app says so and does not invent a token. The website can finish that check.
 - WebRTC / WHEP playback, emote images, GIFs, raids, the up-next countdown, and MAGNet's own moving player. Chat text and the channel HLS stream are the reusable parts.
-- Going live from the phone. Ingest is RTMP from OBS. There is no mobile publish endpoint.
+- Going live from the phone. A phone app that streams to a custom RTMP or SRT server works today; this app has no publisher of its own.
 - Buying Valor by card, card subscriptions, upgrades, keeping a gifted subscription by card, platform supporter subscriptions and the gift setting. Those stay on the website.
 - Store release. The app is not in either store yet; `docs/STORE_SETUP.md` and `docs/STORE_RELEASE.md` are the checklists. The test APK has its own sideload release key (see Android test APK), which is not a Play upload key. `/credits` on the website still lists the API and the website only; `scripts/credits.mjs` does not scan this folder yet.
 - The word "streak" is not used here. On S.V.E.R it means a daily login streak only, and this app does not show one.

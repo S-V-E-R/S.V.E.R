@@ -22,8 +22,8 @@ Only worth building for what a web page can't do. A plugin can't replace the SVE
 3. **Highlight hotkey.** An OBS hotkey (bindable on a Stream Deck through OBS) that calls the marker endpoint. Later: send OBS's stream time so the marker lands exactly, not when the request arrives.
 4. **Output health.** Dropped frames, congestion and the encoder OBS is using, sent every 10 seconds while live, so Studio and the dock can say "OBS is dropping frames" (the server only sees what arrives).
 
-**Decision for Joe first.** The plan reserves `stream:key` for SVER Desktop only (§1), so one-click setup needs either:
-- (a) **Recommended:** offer `stream:key` to first-party apps (SVER Desktop and this plugin) only. The `/go` approval for it asks for a fresh authenticator code, the same check as showing the key in Studio. The plugin calls a new `POST /api/v1/stream/key` to show the key (it never creates or replaces one), or
+**Decision for Joe first.** `stream:key` and `POST /api/v1/stream/key` are built, for S.V.E.R Desktop only (§1, October 27, 2026), so one-click setup needs either:
+- (a) **Recommended:** offer `stream:key` to first-party apps (SVER Desktop and this plugin) only. The `/go` approval for it asks for a fresh authenticator code, the same check as showing the key in Studio. The plugin calls `POST /api/v1/stream/key` to show the key (it never creates or replaces one), or
 - (b) leave keys out: the plugin signs in for the docks, hotkey and health, and the streamer still pastes the key once.
 
 **Build**
@@ -33,7 +33,7 @@ Only worth building for what a web page can't do. A plugin can't replace the SVE
 - Tests: the sign-in and API client run against the fake server in `integrations/test` in CI; the OBS side is checked by hand on each OBS major version, because plugins break when OBS changes its interfaces.
 
 **Steps**
-1. Windows: sign-in, the built-in docks and setup (after option a or b is chosen). Server: `POST /api/v1/stream/key` with its scope, if (a).
+1. Windows: sign-in, the built-in docks and setup (after option a or b is chosen). Server: allow the plugin the `stream:key` scope, if (a).
 2. Highlight hotkey and output health (a new `POST /api/v1/stream/health`, shown in Studio and the dock).
 3. macOS and Linux builds, installers (Windows installer, macOS .pkg, Linux .deb and the Flatpak extension) and update notices.
 
