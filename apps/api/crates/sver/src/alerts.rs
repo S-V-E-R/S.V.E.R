@@ -267,7 +267,7 @@ pub async fn fan_out(app: &App) -> Res<()> {
         // Live events: handled once per broadcast here, whether or not alerts are throttled.
         crate::events::emit(&mut tx, &owner, "live", json!({"live": true})).await?;
         // Throttled or not, staff hear about lone, first and returning go-lives.
-        staff_push::went_live(app, &mut tx, &broadcast, &owner).await?;
+        let staff_emailed = staff_push::went_live(app, &mut tx, &broadcast, &owner).await?;
         // At most one alert per channel every 6 hours; restricted channels send nothing.
         let channel: Option<(String, String)> = sqlx::query_as("SELECT c.username,c.display_name FROM channel_users c, broadcasts b WHERE c.id=$2 AND c.eligible AND b.id=$1 AND NOT EXISTS(SELECT 1 FROM broadcasts p WHERE p.owner_id=b.owner_id AND p.alert_state='sent' AND p.started_at>b.started_at-interval '6 hours')")
             .bind(&broadcast)
@@ -284,10 +284,17 @@ pub async fn fan_out(app: &App) -> Res<()> {
         };
         // Followers with alerts on for this channel; never the owner, people the owner blocked or
         // banned from the channel, unverified, restricted or deleted accounts.
-        let recipients: Vec<(String, bool, bool, bool, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT c.id,coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,true),u.email,coalesce(s.digest,false) OR {} FROM follows f JOIN channel_users c ON c.id=f.follower_id JOIN users u ON u.id=f.follower_id LEFT JOIN notification_settings s ON s.user_id=f.follower_id WHERE f.following_id=$1 AND f.alerts AND c.eligible AND c.email_verified AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE k.blocker_id=$1 AND k.blocked_id=f.follower_id) AND NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id=$1 AND r.user_id=f.follower_id AND r.kind='ban') AND NOT (coalesce((SELECT mature FROM stream_settings WHERE owner_id=$1),false) AND coalesce(u.date_of_birth>current_date-interval '18 years',true))", hold::quiet_now())))
+        let mut recipients: Vec<(String, bool, bool, bool, String, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT c.id,coalesce(s.site,true),coalesce(s.push,true),coalesce(s.email,true),u.email,coalesce(s.digest,false) OR {} FROM follows f JOIN channel_users c ON c.id=f.follower_id JOIN users u ON u.id=f.follower_id LEFT JOIN notification_settings s ON s.user_id=f.follower_id WHERE f.following_id=$1 AND f.alerts AND c.eligible AND c.email_verified AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE k.blocker_id=$1 AND k.blocked_id=f.follower_id) AND NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id=$1 AND r.user_id=f.follower_id AND r.kind='ban') AND NOT (coalesce((SELECT mature FROM stream_settings WHERE owner_id=$1),false) AND coalesce(u.date_of_birth>current_date-interval '18 years',true))", hold::quiet_now())))
             .bind(&owner)
             .fetch_all(&mut *tx)
             .await?;
+        // Staff who got the staff email about this stream don't also get the follower one, now or held.
+        for r in recipients
+            .iter_mut()
+            .filter(|r| staff_emailed.contains(&r.0))
+        {
+            r.3 = false;
+        }
         let pick = |n: usize| -> Vec<String> {
             recipients
                 .iter()
