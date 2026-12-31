@@ -304,9 +304,10 @@ pub async fn daily(app: &App, now: DateTime<Utc>) -> Res<()> {
     tx.commit().await?;
     Ok(())
 }
-/// Staff hear, by staff push on each browser they enabled and by email, when a channel goes live
-/// with nobody else live but S.V.E.R Plays, for the first time, or after 30 days away (Discover's
-/// "Back after a while"). Called once per broadcast, when it first reaches LIVE.
+/// Staff hear, by staff push on each browser they enabled, when a channel goes live with nobody
+/// else live but S.V.E.R Plays, for the first time, or after 30 days away (Discover's "Back after a
+/// while"). Only a first stream or a return also sends an email. Called once per broadcast, when it
+/// first reaches LIVE.
 pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner: &str) -> Res<()> {
     let plays = crate::plays::owner(&mut *db).await?;
     if plays.as_deref() == Some(owner) {
@@ -351,14 +352,16 @@ pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner:
         .bind(owner).fetch_all(&mut *db).await?;
     for (user, email) in staff {
         enqueue(&mut *db, &user, Some(&payload)).await?;
+        if !(first || returning) {
+            continue;
+        }
         let text = format!(
             "{body}\n\nWatch: {}{url}\n\nYou get this email because you're S.V.E.R staff.",
             app.config.origin
         );
         let mail = json!({"to": [email], "subject": title, "text": text});
-        // A first stream or a return is worth reading later; any other go-live is stale after two hours.
-        sqlx::query("INSERT INTO mail_jobs(id,user_id,payload,expires_at) VALUES($1,$2,$3,now()+CASE WHEN $4 THEN interval '1 day' ELSE interval '2 hours' END)")
-            .bind(new_id()).bind(&user).bind(sec::seal(app, "mail", &mail.to_string())?).bind(first || returning).execute(&mut *db).await?;
+        sqlx::query("INSERT INTO mail_jobs(id,user_id,payload,expires_at) VALUES($1,$2,$3,now()+interval '1 day')")
+            .bind(new_id()).bind(&user).bind(sec::seal(app, "mail", &mail.to_string())?).execute(&mut *db).await?;
     }
     Ok(())
 }

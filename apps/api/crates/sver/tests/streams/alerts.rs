@@ -482,7 +482,8 @@ pub async fn exercise(e: &Env) {
     );
     assert_eq!(
         count(e, "SELECT count(*) FROM mail_jobs WHERE user_id='al-staff'").await,
-        2
+        1,
+        "a repeat go-live is a push only, never another staff email"
     );
     // With another creator live, staff hear only about a first stream or a return after 30 days.
     // A dropped stream reconnects through STARTING and still counts as live.
@@ -497,6 +498,7 @@ pub async fn exercise(e: &Env) {
         sqlx::query("UPDATE broadcasts SET started_at=started_at-$1::interval,ended_at=ended_at-$1::interval WHERE owner_id='al-other'")
             .bind(away).execute(&e.app.db).await.unwrap();
         let before = staff_titles(e).await.len();
+        let mails = count(e, "SELECT count(*) FROM mail_jobs WHERE user_id='al-staff'").await;
         start(e, "al-other", id, "LIVE", "0 seconds").await;
         fan_out(e).await;
         let titles = staff_titles(e).await;
@@ -504,6 +506,11 @@ pub async fn exercise(e: &Env) {
             titles[before..],
             expected.into_iter().collect::<Vec<_>>(),
             "{id}"
+        );
+        assert_eq!(
+            count(e, "SELECT count(*) FROM mail_jobs WHERE user_id='al-staff'").await - mails,
+            i64::from(expected.is_some()),
+            "{id}: staff email"
         );
         end(e, id).await;
     }
