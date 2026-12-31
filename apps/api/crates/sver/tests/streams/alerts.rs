@@ -482,21 +482,30 @@ pub async fn exercise(e: &Env) {
     );
     assert_eq!(
         count(e, "SELECT count(*) FROM mail_jobs WHERE user_id='al-staff'").await,
-        2
+        1,
+        "a repeat go-live is a push only, never another staff email"
     );
     // With another creator live, staff hear only about a first stream or a return after 30 days.
     // A dropped stream reconnects through STARTING and still counts as live.
     e.sql("UPDATE broadcasts SET state='STARTING' WHERE id='al-2'")
         .await;
     person(e, "al-other", "AlertOther", true).await;
+    // Staff who follow the channel get one email each time: the staff one, or else the follower one.
+    e.sql("INSERT INTO follows(follower_id,following_id) VALUES('al-staff','al-other')")
+        .await;
+    let mails = async || -> (i64, i64) {
+        sqlx::query_as("SELECT count(*) FILTER (WHERE NOT bulk),count(*) FILTER (WHERE bulk) FROM mail_jobs WHERE user_id='al-staff'")
+            .fetch_one(&e.app.db).await.unwrap()
+    };
     for (id, away, expected) in [
         ("al-o1", "0 days", Some("First stream: AlertOther")),
-        ("al-o2", "0 days", None),
+        ("al-o2", "7 hours", None),
         ("al-o3", "31 days", Some("Back after a break: AlertOther")),
     ] {
         sqlx::query("UPDATE broadcasts SET started_at=started_at-$1::interval,ended_at=ended_at-$1::interval WHERE owner_id='al-other'")
             .bind(away).execute(&e.app.db).await.unwrap();
         let before = staff_titles(e).await.len();
+        let (staff, follower) = mails().await;
         start(e, "al-other", id, "LIVE", "0 seconds").await;
         fan_out(e).await;
         let titles = staff_titles(e).await;
@@ -504,6 +513,14 @@ pub async fn exercise(e: &Env) {
             titles[before..],
             expected.into_iter().collect::<Vec<_>>(),
             "{id}"
+        );
+        assert_eq!(
+            mails().await,
+            (
+                staff + i64::from(expected.is_some()),
+                follower + i64::from(expected.is_none())
+            ),
+            "{id}: one email, staff or follower"
         );
         end(e, id).await;
     }

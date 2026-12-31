@@ -304,13 +304,20 @@ pub async fn daily(app: &App, now: DateTime<Utc>) -> Res<()> {
     tx.commit().await?;
     Ok(())
 }
-/// Staff hear, by staff push on each browser they enabled and by email, when a channel goes live
-/// with nobody else live but S.V.E.R Plays, for the first time, or after 30 days away (Discover's
-/// "Back after a while"). Called once per broadcast, when it first reaches LIVE.
-pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner: &str) -> Res<()> {
+/// Staff hear, by staff push on each browser they enabled, when a channel goes live with nobody
+/// else live but S.V.E.R Plays, for the first time, or after 30 days away (Discover's "Back after a
+/// while"). Only a first stream or a return also sends an email. Called once per broadcast, when it
+/// first reaches LIVE.
+/// Returns the staff it emailed, so `alerts::fan_out` doesn't also send them the follower email.
+pub async fn went_live(
+    app: &App,
+    db: &mut PgConnection,
+    broadcast: &str,
+    owner: &str,
+) -> Res<Vec<String>> {
     let plays = crate::plays::owner(&mut *db).await?;
     if plays.as_deref() == Some(owner) {
-        return Ok(());
+        return Ok(vec![]);
     }
     // sent/throttled: a broadcast that reached LIVE and was already handled here, so when two
     // channels start together the first one still counts as alone. Not ENDED: a dropped stream
@@ -322,10 +329,10 @@ pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner:
         FROM channel_users c WHERE c.id=$2")
         .bind(broadcast).bind(owner).bind(&plays).fetch_optional(&mut *db).await?;
     let Some((username, display_name, first, returning, alone)) = channel else {
-        return Ok(());
+        return Ok(vec![]);
     };
     if !(first || returning || alone) {
-        return Ok(());
+        return Ok(vec![]);
     }
     let (title, body) = if first {
         (
@@ -349,18 +356,22 @@ pub async fn went_live(app: &App, db: &mut PgConnection, broadcast: &str, owner:
     let payload = json!({"title": title, "body": body, "url": url});
     let staff: Vec<(String, String)> = sqlx::query_as("SELECT s.user_id,u.email FROM staff_roles s JOIN users u ON u.id=s.user_id WHERE s.role='admin' AND u.deleted_at IS NULL AND s.user_id<>$1")
         .bind(owner).fetch_all(&mut *db).await?;
+    let mut emailed = vec![];
     for (user, email) in staff {
         enqueue(&mut *db, &user, Some(&payload)).await?;
+        if !(first || returning) {
+            continue;
+        }
         let text = format!(
             "{body}\n\nWatch: {}{url}\n\nYou get this email because you're S.V.E.R staff.",
             app.config.origin
         );
         let mail = json!({"to": [email], "subject": title, "text": text});
-        // A first stream or a return is worth reading later; any other go-live is stale after two hours.
-        sqlx::query("INSERT INTO mail_jobs(id,user_id,payload,expires_at) VALUES($1,$2,$3,now()+CASE WHEN $4 THEN interval '1 day' ELSE interval '2 hours' END)")
-            .bind(new_id()).bind(&user).bind(sec::seal(app, "mail", &mail.to_string())?).bind(first || returning).execute(&mut *db).await?;
+        sqlx::query("INSERT INTO mail_jobs(id,user_id,payload,expires_at) VALUES($1,$2,$3,now()+interval '1 day')")
+            .bind(new_id()).bind(&user).bind(sec::seal(app, "mail", &mail.to_string())?).execute(&mut *db).await?;
+        emailed.push(user);
     }
-    Ok(())
+    Ok(emailed)
 }
 /// Each admin who turned sign-up alerts on (Joe, December 29, 2026) gets one push for the accounts
 /// made since their last one, at most every 15 minutes, so a rush of sign-ups is one alert. Push

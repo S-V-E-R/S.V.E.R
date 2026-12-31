@@ -109,7 +109,7 @@ Staff alerts go only to accounts that hold the staff role: a push to each browse
 | New report about a live stream or a private message | At once | P + E |
 | Everything else waiting: other reports, strike and ban appeals, viewer integrity cases | One daily summary at 9:00 AM Eastern | P + E |
 | Media that matches removed media, reported by S.V.E.R itself | At once, unless one from the last hour is still undelivered | P |
-| Someone goes live ([LIVE_STREAMS.md](LIVE_STREAMS.md), "Staff go-live alerts") | At once | P + E |
+| Someone goes live ([LIVE_STREAMS.md](LIVE_STREAMS.md), "Staff go-live alerts") | At once | P; E only for a first stream or a return after 30 days |
 | New sign-ups, only for an admin who turned them on | At most every 15 minutes | P |
 | Plays health ([PLAYS.md](PLAYS.md)) | At once, at most one an hour | E |
 | MAGNet can't read a game's players- or squads-left counter any more ([MAGNET.md](MAGNET.md), "When a counter stops being read") | At most once a week for each game | P + E |
