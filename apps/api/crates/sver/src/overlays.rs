@@ -307,7 +307,8 @@ async fn activity(State(app): State<App>, headers: HeaderMap, jar: CookieJar) ->
         .collect();
     items.sort_by_key(|a| std::cmp::Reverse(a.0));
     let items: Vec<Value> = items.into_iter().take(50).map(|(_, v)| v).collect();
-    Ok(Json(json!({"items": items})))
+    let reports = crate::playback::recent_problems(&mut *app.db.acquire().await?, &me.id).await?;
+    Ok(Json(json!({"items": items, "viewer_reports": reports})))
 }
 /// POST /api/me/overlays/activity/{id}/replay: plays that alert again on open overlays only, with
 /// today's settings; like a test it plays even when its type is off. Nothing is recorded.

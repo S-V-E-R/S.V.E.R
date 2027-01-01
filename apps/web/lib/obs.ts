@@ -10,6 +10,22 @@ export function onAir(broadcast: Broadcast | null, disconnectPending: boolean, h
   return { state, plain, stale, live: broadcast?.state === "LIVE" && !stale && !disconnectPending };
 }
 
+/** What viewers of the current stream reported in the last 10 minutes: viewers per problem, never who. */
+export type ViewerReports = { broadcast_id: string; counts: Record<string, number> };
+const REPORTS: [kind: string, what: string, check: string][] = [
+  ["no_audio", "no sound", "Check that your microphone and game sound aren't muted."],
+  ["wont_load", "that the stream won't load", "Check your connection and the video settings."],
+  ["stutter", "stuttering", "Check for dropped frames. A lower bitrate can help."],
+  ["out_of_sync", "sound and picture out of sync", "Check the sync offset on your sound sources."],
+  ["distorted", "distorted picture or sound", "Check that your sound levels stay out of the red."],
+  ["blurry", "a blurry picture", "Check your bitrate and output resolution."],
+];
+/** The reports in plain words, each with what to check. */
+export const reportLines = (reports: ViewerReports | null | undefined) => REPORTS.flatMap(([kind, what, check]) => {
+  const n = reports?.counts[kind] ?? 0;
+  return n > 0 ? [{ kind, text: `${n.toLocaleString("en-US")} ${n === 1 ? "viewer reports" : "viewers report"} ${what}`, check }] : [];
+});
+
 /** One alert in the dock's Activity (GET /api/me/overlays/activity); `data` is the live event's. */
 export type Activity = { id: number | null; kind: "follow" | "sub" | "tribute" | "skill" | "raid"; at: string; pending?: boolean; data: Record<string, unknown> };
 

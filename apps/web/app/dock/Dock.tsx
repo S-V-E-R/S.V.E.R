@@ -4,12 +4,13 @@ import { GamePicker } from "../../components/GamePicker";
 import { Uptime } from "../../components/PlayerSettings";
 import { send } from "../../lib/client-api";
 import { fromBrowser } from "../../lib/languages";
-import { activityText, onAir, type Activity } from "../../lib/obs";
+import { ViewerReports } from "../../components/ViewerReports";
+import { activityText, onAir, type Activity, type ViewerReports as Reports } from "../../lib/obs";
 import { Reactions } from "./Reactions";
 
 type Settings = { title: string; category_id: string | null; revision: number; mature?: boolean; language?: string | null };
 type Health = { input_kbps?: number | null; codec_warning?: boolean; bitrate_warning?: boolean; keyframe_seconds?: number | null; keyframe_warning?: boolean; b_frames?: boolean | null };
-type Stream = { eligible: boolean; settings: Settings; disconnect_pending: boolean; credential: { revoked: boolean } | null; broadcast: { state: string; started_at: string; observed_at: string | null; health: Health } | null };
+type Stream = { eligible: boolean; settings: Settings; disconnect_pending: boolean; credential: { revoked: boolean } | null; broadcast: { state: string; started_at: string; observed_at: string | null; health: Health } | null; viewer_reports?: Reports | null };
 type Overlay = { stream: { viewerCount: number } | null; stats: { followerCount: number } };
 const ALERTS = [["follow", "Follow"], ["sub", "Subscription"], ["tribute", "Tribute"], ["skill", "Skill"], ["raid", "Raid"]] as const;
 /** Clock time today, date and time before (a dock stays open for hours, so no "minutes ago"). */
@@ -72,6 +73,7 @@ export function Dock({ username }: { username: string }) {
       {health.keyframe_warning && <p role="alert">Keyframes are about {health.keyframe_seconds} seconds apart. Set Keyframe Interval to 1 s.</p>}
       {health.b_frames && <p role="alert">B-frames are on. Set them to 0.</p>}
       {health.bitrate_warning && <p role="alert">Bitrate is over 8 Mbps. Lower it if playback is unstable.</p>}
+      <ViewerReports reports={data.viewer_reports} />
     </section>
     <section className="panel stack obs-dock-activity" aria-label="Activity">
       <div className="row between"><strong>Activity</strong><label className="sr-only" htmlFor="dock-filter">Show</label><select id="dock-filter" value={filter} onChange={e => setFilter(e.target.value)}>{FILTERS.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></div>

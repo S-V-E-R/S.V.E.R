@@ -6,8 +6,9 @@ import { Section, Status, type SaveState } from "../../../components/Form";
 import { send, useLoad } from "../../../lib/client-api";
 import { GamePicker } from "../../../components/GamePicker";
 import { TagsField } from "../../../components/TagsField";
-import { onAir as airState } from "../../../lib/obs";
+import { onAir as airState, type ViewerReports as Reports } from "../../../lib/obs";
 import { StudioAds } from "../../../components/Ads";
+import { ViewerReports } from "../../../components/ViewerReports";
 import { StudioPreview } from "../../../components/StudioPreview";
 
 /** A new channel's language defaults to the browser's (then "other"). */
@@ -20,6 +21,7 @@ type Stream = {
   last_broadcast?: { ended_at: string; not_counted: number } | null;
   credential: { created_at: string; revoked: boolean } | null;
   broadcast: { state: string; started_at: string; reconnect_deadline: string | null; observed_at: string | null; end_reason?: string | null; health: Health; scouts?: number } | null;
+  viewer_reports?: Reports | null;
 };
 type Account = { username: string; has_password: boolean; reauthenticated: boolean };
 type Key = { server: string; key: string; whip?: { url: string; token: string } | null; srt?: string | null; disconnect_pending: boolean };
@@ -160,6 +162,7 @@ export default function StreamStudio() {
     {!data.configured && <p className="panel notice">Broadcasting is not available yet. You can prepare your stream details below.</p>}
     {!data.eligible && <p className="panel notice">Streaming needs a verified email, an authenticator and a channel in good standing. <Link href="/account">Account security</Link> · <Link href="/settings/standing">Account standing</Link></p>}
     <Status state={status} />
+    <ViewerReports reports={data.viewer_reports} />
     {suggestion && <section className="panel notice" role="status" aria-labelledby="detected-title">
       <h2 id="detected-title">Looks like you&apos;re playing {suggestion.name}</h2>
       <p>Your stream picture has shown {suggestion.name} for the last few checks, but your category is still {data.detection?.category ?? "something else"}. Highlights, clips and chapters use your category.</p>

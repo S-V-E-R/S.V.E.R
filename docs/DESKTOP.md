@@ -11,6 +11,7 @@ TikTok LIVE Studio is proprietary and S.V.E.R is AGPL-3.0. This spec takes ideas
 - **Built on the platform side:** the `stream:key`, `viewer:act`, `clips:upload` and `alerts:edit` scopes, the board bridge and the live dock ([DEVELOPER_PLATFORM.md](DEVELOPER_PLATFORM.md)), and game control's message to the board.
 - **In the app:** going live, recording, a replay buffer, clip upload, chat, alerts and the board in one window, and game control (0.1.9).
 - **Written, not released:** reaction clips ([VODS_CLIPS.md](VODS_CLIPS.md)). They are not in 0.1.11.
+- **Written, not released:** viewer problem alerts ([LIVE_STREAMS.md](LIVE_STREAMS.md), "Watch page additions"). While streaming from Desktop, it shows what viewers reported with the likely cause on the PC.
 - **Not built on the platform side:** the `session` topic and the MAGNet input for app-detected moments (part 4).
 
 The parts below are the October 2026 plan. A part listed there isn't shipped unless this section or its own line says so.

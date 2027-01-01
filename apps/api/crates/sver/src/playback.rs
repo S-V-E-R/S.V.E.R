@@ -580,7 +580,7 @@ pub struct Problem {
     dropped_frames: Option<i32>,
 }
 /// POST /api/channels/{username}/live/problem: the player menu's one-tap "Report playback
-/// problem" (fixed choices plus what the player measured; staff see counts per broadcast). Guests
+/// problem" (fixed choices plus what the player measured; staff and the streamer see counts). Guests
 /// may report; one report per viewer per broadcast every 10 minutes.
 pub async fn problem(
     State(app): State<App>,
@@ -605,7 +605,21 @@ pub async fn problem(
     let viewer = profiles::viewer(&app, &jar).await?;
     let key = match &viewer {
         Some(v) => format!("u:{}", v.id),
-        None => format!("b:{}", sec::digest(id)),
+        None => {
+            // A guest's browser ID is whatever the browser says, and the streamer is alerted to
+            // these reports, so one address can't pose as a crowd.
+            sec::reserve(
+                &app,
+                vec![format!(
+                    "playback-problem:guest:{ip}:{}",
+                    input.broadcast_id
+                )],
+                3,
+                600,
+            )
+            .await?;
+            format!("b:{}", sec::digest(id))
+        }
     };
     sec::reserve(
         &app,
@@ -622,6 +636,21 @@ pub async fn problem(
         return Err(Fail::bad("This stream has ended."));
     }
     Ok(Json(json!({"saved": true})))
+}
+
+/// What viewers of the owner's current stream reported in the last 10 minutes, as viewers per kind
+/// (never who), for Creator Studio, the OBS dock and S.V.E.R Desktop; null while offline. People the
+/// streamer blocked or banned don't count.
+pub async fn recent_problems(db: &mut PgConnection, owner: &str) -> Res<Value> {
+    let found: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('broadcast_id',b.id,'counts',(SELECT coalesce(jsonb_object_agg(kind,n),'{}') FROM (
+            SELECT p.kind,count(DISTINCT coalesce(p.user_id,p.id)) n FROM playback_problems p WHERE p.broadcast_id=b.id AND p.created_at>now()-interval '10 minutes'
+            AND NOT EXISTS(SELECT 1 FROM user_blocks k WHERE k.blocker_id=b.owner_id AND k.blocked_id=p.user_id)
+            AND NOT EXISTS(SELECT 1 FROM channel_restrictions r WHERE r.channel_id=b.owner_id AND r.user_id=p.user_id AND r.kind='ban')
+            GROUP BY p.kind) x)) FROM broadcasts b WHERE b.owner_id=$1 AND b.state IN ('LIVE','RECONNECTING')")
+        .bind(owner)
+        .fetch_optional(db)
+        .await?;
+    Ok(found.unwrap_or(Value::Null))
 }
 
 type DirectoryRow = (String, DateTime<Utc>, String, Option<String>, i64, bool);
