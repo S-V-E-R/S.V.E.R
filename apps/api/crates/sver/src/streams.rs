@@ -485,11 +485,14 @@ pub async fn mine(State(app): State<App>, jar: CookieJar) -> Result<Json<Value>>
         .await
         .map_err(|_| Error::internal())?;
     let detection = detect::studio(&mut tx, &user.id).await?;
+    let reports = crate::playback::recent_problems(&mut tx, &user.id)
+        .await
+        .map_err(|_| Error::internal())?;
     tx.commit().await?;
     Ok(Json(
         json!({"configured":app.config.streaming.is_some(),"eligible":allowed,"settings":metadata,
         "credential":credential,"broadcast":broadcast,"disconnect_pending":pending,"last_broadcast":last,
-        "detection":detection}),
+        "detection":detection,"viewer_reports":reports}),
     ))
 }
 #[derive(Deserialize)]

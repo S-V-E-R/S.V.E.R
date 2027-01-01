@@ -496,6 +496,54 @@ pub async fn exercise(e: &Env) {
             .await
             .unwrap();
     assert_eq!(saved, ("stutter".into(), Some(720)));
+    // The streamer sees how many viewers reported each problem lately, never who.
+    let reports = || async {
+        let (status, seen) = call(
+            e,
+            "GET",
+            "/api/me/overlays/activity",
+            Some(&owner),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{seen}");
+        let (_, studio) = call(e, "GET", "/api/me/stream", Some(&owner), Value::Null).await;
+        assert_eq!(studio["viewer_reports"], seen["viewer_reports"], "{studio}");
+        seen["viewer_reports"].clone()
+    };
+    assert_eq!(
+        reports().await,
+        json!({"broadcast_id": "ev-b", "counts": {"stutter": 1}})
+    );
+    // One address can't pose as a crowd of guests.
+    let guest = |n: u8| {
+        call(
+            e,
+            "POST",
+            &path,
+            None,
+            json!({"broadcast_id": "ev-b", "browser_id": format!("problem-browser-100{n}"), "kind": "no_audio"}),
+        )
+    };
+    assert_eq!(guest(1).await.0, StatusCode::OK);
+    assert_eq!(guest(2).await.0, StatusCode::TOO_MANY_REQUESTS);
+    // A signed-in viewer counts until the streamer blocks them.
+    e.sql("INSERT INTO playback_problems(id,broadcast_id,user_id,kind) VALUES('ev-p','ev-b','ev-viewer','no_audio')").await;
+    assert_eq!(
+        reports().await["counts"],
+        json!({"stutter": 1, "no_audio": 2})
+    );
+    e.sql("INSERT INTO user_blocks(blocker_id,blocked_id) VALUES('ev-owner','ev-viewer')")
+        .await;
+    assert_eq!(
+        reports().await["counts"],
+        json!({"stutter": 1, "no_audio": 1})
+    );
+    e.sql("DELETE FROM user_blocks WHERE blocker_id='ev-owner'")
+        .await;
+    e.sql("UPDATE playback_problems SET created_at=now()-interval '11 minutes'")
+        .await;
+    assert_eq!(reports().await["counts"], json!({}));
 
     // A channel ban freezes earning and spending there.
     e.sql("INSERT INTO channel_restrictions(channel_id,user_id,kind) VALUES('ev-owner','ev-viewer','ban')").await;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activityText, onAir, osOf, sceneCollection } from "./obs.ts";
+import { activityText, onAir, osOf, reportLines, sceneCollection } from "./obs.ts";
 
 test("Activity lines read plainly for every alert kind", () => {
   const at = "2026-10-23T12:00:00Z";
@@ -40,4 +40,12 @@ test("a live broadcast without fresh media is not on air", () => {
   assert.equal(onAir({ state: "LIVE", observed_at: "2026-10-22T12:00:25Z" }, false, true, now).live, true);
   assert.equal(onAir({ state: "LIVE", observed_at: "2026-10-22T12:00:00Z" }, false, true, now).state, "Signal not confirmed");
   assert.equal(onAir(null, false, false, now).plain, "OBS isn't connected yet");
+});
+
+test("viewer reports say how many and what to check, and nothing when there are none", () => {
+  const lines = reportLines({ broadcast_id: "b", counts: { stutter: 1, no_audio: 2, unknown: 4 } });
+  assert.deepEqual(lines.map(l => l.text), ["2 viewers report no sound", "1 viewer reports stuttering"]);
+  assert.ok(lines.every(l => l.check));
+  assert.deepEqual(reportLines({ broadcast_id: "b", counts: {} }), []);
+  assert.deepEqual(reportLines(null), []);
 });

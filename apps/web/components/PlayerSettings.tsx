@@ -24,7 +24,7 @@ function measure(video: HTMLVideoElement | null, transport: Transport) {
 
 /**
  * Player settings: "Stats for nerds" over the video, and a one-tap "Report playback problem" with
- * fixed choices, sent with what the player measured so staff can tell encoder from delivery.
+ * fixed choices, sent with what the player measured so staff can tell encoder from delivery. The streamer sees only how many viewers reported each.
  * `low` is the 480p option, present while the stream offers it.
  */
 export function PlayerSettings({ username, broadcast, video, transport, browserId, low }: { username: string; broadcast: string; video: RefObject<HTMLVideoElement | null>; transport: Transport; browserId: () => string; low?: { on: boolean; set: (on: boolean) => void } }) {
@@ -47,7 +47,7 @@ export function PlayerSettings({ username, broadcast, video, transport, browserI
       delay_ms: m?.behind != null ? Math.round(m.behind * 1000) : undefined, height: m?.height || undefined, dropped_frames: m?.dropped ?? undefined,
     });
     setReporting(false);
-    setMessage(result.ok ? "Thanks. Staff can see this report with what your player measured." : result.error);
+    setMessage(result.ok ? "Thanks. The streamer sees how many viewers report this, without names." : result.error);
   }
   return <>
     {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- catches Escape bubbling up from the menu's buttons; the span itself is never focused */}
