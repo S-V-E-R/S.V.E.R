@@ -1,5 +1,5 @@
 //! Streamers on the home server (docs/DISCORD_BOT.md "Go-live alerts and streamers"): go-live posts
-//! for S.V.E.R, Twitch, Kick and YouTube that turn into "was live" at the end and go away 4 hours
+//! for every S.V.E.R streamer and members' Twitch, Kick and YouTube that turn into "was live" at the end and go away 4 hours
 //! later, the Now Live role, stream sessions and stream XP, Twitch auto-detect, streamer profiles,
 //! the directory and search, schedules with the Monday post, follower milestones, clip of the week
 //! and the Streamer of the Week spotlight. Collab and LFG are in `collab`.
@@ -13,6 +13,7 @@ use super::{
     commands::{ANSWERED, Interaction, MANAGE_GUILD, defer, embed, finish, private, respond},
     home, left, levels, role, send, sync,
 };
+use crate::discord::HOUSE;
 use crate::{App, profiles::Res};
 use chrono::{DateTime, Datelike, Duration, NaiveTime, Timelike, Utc, Weekday};
 use chrono_tz::Tz;
@@ -116,9 +117,9 @@ fn card(
     let video = Some(live.key.as_str()).filter(|k| platform == "youtube" && !k.is_empty());
     let mut fields = Vec::new();
     if let Some(game) = live.game.as_deref().filter(|g| !g.is_empty()) {
-        fields.push(json!({"name": "🎮 Category", "value": game, "inline": true}));
+        fields.push(json!({"name": "Category", "value": game, "inline": true}));
     }
-    fields.push(json!({"name": format!("{} Platform", platform_emoji(platform)), "value": platform_name(platform), "inline": true}));
+    fields.push(json!({"name": "Platform", "value": platform_name(platform), "inline": true}));
     let title = if live.title.is_empty() {
         format!("Live on {}", platform_name(platform))
     } else {
@@ -127,15 +128,15 @@ fn card(
     let mut e = match ended_minutes {
         None => {
             if let Some(v) = live.viewers {
-                fields.push(json!({"name": "👁️ Viewers", "value": v.to_string(), "inline": true}));
+                fields.push(json!({"name": "Viewers", "value": v.to_string(), "inline": true}));
             }
             json!({"color": levels::color(faction),
                 "author": {"name": format!("{} {handle} is LIVE!", levels::emoji(faction))},
-                "footer": {"text": "S.V.E.R bot • 🔴 LIVE"}})
+                "footer": {"text": "S.V.E.R · LIVE"}})
         }
         Some(minutes) => json!({"color": 0x95_a5a6,
             "author": {"name": format!("{handle} was live on {}", platform_name(platform))},
-            "footer": {"text": format!("S.V.E.R bot • ⏹️ Was live for {}", hours(minutes))}}),
+            "footer": {"text": format!("S.V.E.R · Was live for {}", hours(minutes))}}),
     };
     e["title"] = json!(title);
     e["url"] = json!(link_url(app, platform, handle, video));
@@ -196,7 +197,7 @@ pub async fn online(app: &App, platform: &str, id: &str, live: Live, may_post: b
             continue;
         };
         let faction = levels::faction(app, &user).await?;
-        let body = message(card(
+        let mut body = message(card(
             app,
             platform,
             &handle,
@@ -204,6 +205,12 @@ pub async fn online(app: &App, platform: &str, id: &str, live: Live, may_post: b
             &live,
             None,
         ));
+        // A S.V.E.R streamer is mentioned in their post (Joe, January 2, 2027). Only the first post
+        // pings: an edit never does.
+        if platform == "sver" {
+            body["content"] = json!(format!("<@{user}> is live on S.V.E.R"));
+            body["allowed_mentions"] = json!({"users": [user]});
+        }
         let resumed =
             offline_at.is_some_and(|t| t > Utc::now() - Duration::minutes(RESUME_MINUTES));
         let recent = posted_at.is_some_and(|t| t > Utc::now() - Duration::hours(POST_EVERY_HOURS));
@@ -270,7 +277,7 @@ pub async fn offline(app: &App, platform: &str, id: &str) -> Res<()> {
                 ..Live::default()
             };
             let faction = levels::faction(app, &user).await?;
-            let body = message(card(
+            let mut body = message(card(
                 app,
                 platform,
                 &handle,
@@ -278,6 +285,7 @@ pub async fn offline(app: &App, platform: &str, id: &str) -> Res<()> {
                 &live,
                 Some(minutes),
             ));
+            body["content"] = json!("");
             call(
                 app,
                 Method::PATCH,
@@ -348,83 +356,166 @@ async fn tidy(app: &App) -> Res<()> {
 
 // ---- S.V.E.R ----
 
-type SverLive = (
-    String,
-    String,
-    String,
-    String,
-    bool,
-    String,
-    Option<String>,
-    bool,
-);
-/// Each minute: linked S.V.E.R accounts that are live, as the platform decided (`alert_state`).
+#[derive(sqlx::FromRow)]
+struct SverLive {
+    discord: Option<String>,
+    user: String,
+    username: String,
+    faction: Option<String>,
+    broadcast: String,
+    sent: bool,
+    title: String,
+    game: Option<String>,
+    still: bool,
+}
+/// Each minute: S.V.E.R streams that went live, as the platform decided (`alert_state`). Every
+/// streamer gets a go-live post (Joe, January 2, 2027); one who is in the server is mentioned in it
+/// and gets the Now Live role and a session too. S.V.E.R Plays is never announced, nor is anyone who
+/// unlinked S.V.E.R here, turned their posts off or is banned from the server.
 async fn sver(app: &App) -> Res<()> {
     let Some(guild) = home::guild(app).await else {
         return Ok(());
     };
-    let live: Vec<SverLive> = sqlx::query_as("SELECT i.subject,u.id,u.username,b.id,b.alert_state='sent',coalesce(st.title,''),c.name,
-            b.thumbnail_key IS NOT NULL AND b.thumbnail_at>now()-interval '3 minutes' AND NOT coalesce(st.mature,false)
+    let fresh: Vec<SverLive> = sqlx::query_as("SELECT i.subject AS discord,u.id AS \"user\",u.username,f.faction,b.id AS broadcast,b.alert_state='sent' AS sent,coalesce(st.title,'') AS title,c.name AS game,
+            b.thumbnail_key IS NOT NULL AND b.thumbnail_at>now()-interval '3 minutes' AND NOT coalesce(st.mature,false) AS still
         FROM broadcasts b JOIN channel_users u ON u.id=b.owner_id AND u.eligible AND u.deleted_at IS NULL
-        JOIN identities i ON i.user_id=u.id AND i.provider='discord'
+        LEFT JOIN identities i ON i.user_id=u.id AND i.provider='discord'
+        LEFT JOIN faction_members f ON f.user_id=u.id
         LEFT JOIN stream_settings st ON st.owner_id=u.id LEFT JOIN stream_categories c ON c.id=st.category_id
         WHERE b.state IN ('LIVE','RECONNECTING') AND b.alert_state IN ('sent','throttled')
-            AND NOT EXISTS(SELECT 1 FROM discord_autolink_optouts o WHERE o.discord_user=i.subject AND o.platform='sver')")
+            AND NOT EXISTS(SELECT 1 FROM plays_runtime p WHERE p.enabled AND p.channel_id=u.id)
+            AND NOT EXISTS(SELECT 1 FROM discord_autolink_optouts o WHERE o.discord_user=i.subject AND o.platform='sver')
+            AND NOT EXISTS(SELECT 1 FROM discord_stream_accounts a WHERE a.discord_user=i.subject AND a.platform='sver' AND a.live_since IS NOT NULL AND a.live_key=b.id)
+            AND NOT EXISTS(SELECT 1 FROM discord_sver_posts d WHERE d.broadcast_id=b.id)")
         .fetch_all(&app.db).await?;
-    for (discord, user, username, broadcast, sent, title, game, still) in live {
-        let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM discord_stream_accounts WHERE discord_user=$1 AND platform='sver')")
-            .bind(&discord).fetch_one(&app.db).await?;
-        if !known {
-            // Only members of the home server get an account (and a post) here; a non-member is
-            // asked about once per broadcast.
-            // ponytail: in memory and never trimmed; a set of broadcast ids, tiny next to the rest.
-            static OUTSIDE: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
-            let seen = |add: bool| {
-                let mut set = OUTSIDE.lock().unwrap_or_else(|e| e.into_inner());
-                let set = set.get_or_insert_with(Default::default);
-                if add {
-                    !set.insert(broadcast.clone())
-                } else {
-                    set.contains(&broadcast)
-                }
-            };
-            if seen(false) {
-                continue;
-            }
-            let member = call(
-                app,
-                Method::GET,
-                &format!("/guilds/{guild}/members/{discord}"),
-                None,
-            )
-            .await;
-            match member {
-                Some((200, _)) => {}
-                Some((404, _)) => {
-                    seen(true);
+    for s in fresh {
+        let live = Live {
+            // The discovery card's still, once there is one (never a mature stream's).
+            thumb: s.still.then(|| {
+                format!(
+                    "{}/api/discovery/thumbnails/{}",
+                    app.config.origin, s.broadcast
+                )
+            }),
+            key: s.broadcast.clone(),
+            title: s.title.clone(),
+            game: s.game.clone(),
+            viewers: None,
+        };
+        if let Some(discord) = &s.discord {
+            let path = format!("/guilds/{guild}/members/{discord}");
+            match call(app, Method::GET, &path, None).await {
+                Some((200, _)) => {
+                    sqlx::query("INSERT INTO discord_stream_accounts(discord_user,platform,handle,platform_id) VALUES($1,'sver',$2,$3) ON CONFLICT(discord_user,platform) DO UPDATE SET handle=$2,platform_id=$3")
+                        .bind(discord).bind(&s.username).bind(&s.user).execute(&app.db).await?;
+                    reconcile(app, "sver", &s.user, Some(live), s.sent).await?;
                     continue;
                 }
+                Some((404, _)) => {}
+                // Discord is having a problem: asked again next minute.
                 _ => continue,
             }
         }
-        sqlx::query("INSERT INTO discord_stream_accounts(discord_user,platform,handle,platform_id) VALUES($1,'sver',$2,$3) ON CONFLICT(discord_user,platform) DO UPDATE SET handle=$2,platform_id=$3")
-            .bind(&discord).bind(&username).bind(&user).execute(&app.db).await?;
-        let live = Live {
-            // The discovery card's still, once there is one (never a mature stream's).
-            thumb: still
-                .then(|| format!("{}/api/discovery/thumbnails/{broadcast}", app.config.origin)),
-            key: broadcast,
-            title,
-            game,
-            viewers: None,
-        };
-        reconcile(app, "sver", &user, Some(live), sent).await?;
+        outsider(app, &guild, &s, live).await?;
     }
     let ended: Vec<String> = sqlx::query_scalar("SELECT DISTINCT platform_id FROM discord_stream_accounts a WHERE platform='sver' AND live_since IS NOT NULL AND platform_id IS NOT NULL
         AND NOT EXISTS(SELECT 1 FROM broadcasts b WHERE b.id=a.live_key AND b.state IN ('LIVE','RECONNECTING'))")
         .fetch_all(&app.db).await?;
     for id in ended {
         offline(app, "sver", &id).await?;
+    }
+    outsiders_ended(app).await
+}
+/// A go-live post for a streamer who isn't in the server. The row is kept either way, so each
+/// broadcast is handled once.
+async fn outsider(app: &App, guild: &str, s: &SverLive, live: Live) -> Res<()> {
+    let settings = home::settings(app).await;
+    let mut to = home::id(&settings, "go_live").filter(|_| home::on(&settings, "alerts_on"));
+    if let Some(discord) = &s.discord {
+        let off: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM discord_stream_accounts WHERE discord_user=$1 AND platform='sver' AND NOT alerts)")
+            .bind(discord).fetch_one(&app.db).await?;
+        let path = format!("/guilds/{guild}/bans/{discord}");
+        if off
+            || matches!(call(app, Method::GET, &path, None).await, Some((200, b)) if b["user"].is_object())
+        {
+            to = None;
+        }
+    }
+    let body = message(card(
+        app,
+        "sver",
+        &s.username,
+        s.faction.as_deref(),
+        &live,
+        None,
+    ));
+    // Back within 10 minutes: the same post turns live again.
+    let old: Option<(String, String, String)> = sqlx::query_as("SELECT broadcast_id,post_channel,message_id FROM discord_sver_posts WHERE user_id=$1 AND message_id IS NOT NULL AND offline_at>now()-make_interval(mins=>$2) ORDER BY offline_at DESC LIMIT 1")
+        .bind(&s.user).bind(RESUME_MINUTES as i32).fetch_optional(&app.db).await?;
+    let mut post = None;
+    if let (Some(_), Some((broadcast, c, m))) = (&to, old)
+        && matches!(call(app, Method::PATCH, &format!("/channels/{c}/messages/{m}"), Some(body.clone())).await, Some((s, _)) if s < 300)
+    {
+        sqlx::query("DELETE FROM discord_sver_posts WHERE broadcast_id=$1")
+            .bind(broadcast)
+            .execute(&app.db)
+            .await?;
+        post = Some((c, m));
+    } else if let (Some(to), true) = (to, s.sent) {
+        post = send(app, &to, body).await.map(|m| (to, m));
+    }
+    let (channel, id) = post.unzip();
+    sqlx::query("INSERT INTO discord_sver_posts(broadcast_id,user_id,title,game,post_channel,message_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+        .bind(&s.broadcast).bind(&s.user).bind(&live.title).bind(&live.game).bind(channel).bind(id)
+        .execute(&app.db).await?;
+    Ok(())
+}
+/// Turns ended posts into "was live", and removes them 4 hours later, or at once when the account
+/// was erased.
+async fn outsiders_ended(app: &App) -> Res<()> {
+    type Row = (
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+    );
+    let ended: Vec<Row> = sqlx::query_as("UPDATE discord_sver_posts d SET offline_at=now() FROM (SELECT p.broadcast_id,u.username,f.faction FROM discord_sver_posts p
+            LEFT JOIN users u ON u.id=p.user_id LEFT JOIN faction_members f ON f.user_id=p.user_id) o
+        WHERE o.broadcast_id=d.broadcast_id AND d.offline_at IS NULL AND NOT EXISTS(SELECT 1 FROM broadcasts b WHERE b.id=d.broadcast_id AND b.state IN ('LIVE','RECONNECTING'))
+        RETURNING d.broadcast_id,o.username,o.faction,d.title,d.game,d.post_channel,d.message_id,(extract(epoch FROM now()-d.started_at)/60)::bigint")
+        .fetch_all(&app.db).await?;
+    for (key, username, faction, title, game, channel, id, minutes) in ended {
+        let (Some(username), Some(c), Some(m)) = (username, channel, id) else {
+            continue;
+        };
+        let live = Live {
+            key,
+            title,
+            game,
+            ..Live::default()
+        };
+        let body = message(card(
+            app,
+            "sver",
+            &username,
+            faction.as_deref(),
+            &live,
+            Some(minutes),
+        ));
+        let path = format!("/channels/{c}/messages/{m}");
+        call(app, Method::PATCH, &path, Some(body)).await;
+    }
+    let old: Vec<(Option<String>, Option<String>)> = sqlx::query_as("DELETE FROM discord_sver_posts WHERE user_id IS NULL OR offline_at<now()-interval '4 hours' RETURNING post_channel,message_id")
+        .fetch_all(&app.db).await?;
+    for (channel, id) in old {
+        if let (Some(c), Some(m)) = (channel, id) {
+            let path = format!("/channels/{c}/messages/{m}");
+            call(app, Method::DELETE, &path, None).await;
+        }
     }
     Ok(())
 }
@@ -1023,8 +1114,7 @@ async fn link(app: &App, user: &str, platform: &str) -> Res<Value> {
             .bind(user).bind(platform).bind(&subs).execute(&app.db).await?;
     }
     Ok(private(format!(
-        "{} **{handle}** is linked. When you go live on {}, a post goes up in the go-live channel. `/alerts off` stops the posts.",
-        platform_emoji(platform),
+        "**{handle}** is linked. When you go live on {}, a post goes up in the go-live channel. `/alerts off` stops the posts.",
         platform_name(platform)
     )))
 }
@@ -1042,7 +1132,7 @@ async fn sver_link(app: &App, user: &str) -> Res<Value> {
         .await?;
     save(app, user, "sver", &account.username, &account.id).await?;
     Ok(private(format!(
-        "⚔️ Your S.V.E.R channel **{}** is linked: your S.V.E.R go-lives post in the go-live channel.",
+        "Your S.V.E.R channel **{}** is linked: your S.V.E.R go-lives post in the go-live channel.",
         account.username
     )))
 }
@@ -1115,10 +1205,9 @@ async fn alerts(app: &App, i: &Interaction) -> Res<Value> {
         .iter()
         .map(|(p, h, on, live)| {
             format!(
-                "{} **{}**: {h}{} · posts {}",
-                platform_emoji(p),
+                "**{}**: {h}{} · posts {}",
                 platform_name(p),
-                if *live { " 🔴 LIVE" } else { "" },
+                if *live { " · live now" } else { "" },
                 if *on { "on" } else { "off" }
             )
         })
@@ -1129,7 +1218,7 @@ async fn alerts(app: &App, i: &Interaction) -> Res<Value> {
         _ => "Your streaming accounts",
     };
     Ok(embed(
-        json!({"title": title, "description": lines.join("\n"), "color": 0x8b_9bb4}),
+        json!({"title": title, "description": lines.join("\n"), "color": HOUSE}),
         true,
     ))
 }
@@ -1192,7 +1281,7 @@ pub async fn presence(app: &App, d: &Value) -> Res<()> {
         return Ok(());
     };
     send(app, &channel, json!({"content": format!(
-        "🎉 <@{user}>, you're streaming on Twitch as **{handle}**, so your go-lives now post here. `/alerts off` turns the posts off; `/alerts unlink` removes the link."
+        "<@{user}>, you're streaming on Twitch as **{handle}**, so your go-lives now post here. `/alerts off` turns the posts off; `/alerts unlink` removes the link."
     ), "allowed_mentions": {"users": [user]}})).await;
     Ok(())
 }
@@ -1211,11 +1300,11 @@ async fn panel(app: App, i: Interaction) -> Res<Value> {
         return Ok(private("Pick a channel."));
     };
     let button = |p: &str, style: u8| json!({"type": 2, "style": style, "label": platform_name(p), "emoji": {"name": platform_emoji(p)}, "custom_id": format!("str:link:{p}")});
-    let body = json!({"embeds": [{"title": "🎮 Link your streaming account", "color": 0x9b_59b6,
+    let body = json!({"embeds": [{"title": "Link your streaming account", "color": HOUSE,
         "description": format!("Get a post in the go-live channel whenever you go live. Link your Discord to S.V.E.R first ({}/account, sign-in methods); for Twitch or Kick, connect it there too, so we know the channel is yours. Then pick your platform below.", app.config.origin),
         "fields": [
-            {"name": "🔔 Go-live posts", "value": "Your stream is announced automatically.", "inline": true},
-            {"name": "⚡ Auto-detect", "value": "Streaming on your own Twitch channel? It's picked up from your Discord status.", "inline": true}]}],
+            {"name": "Go-live posts", "value": "Your stream is announced automatically.", "inline": true},
+            {"name": "Auto-detect", "value": "Streaming on your own Twitch channel? It's picked up from your Discord status.", "inline": true}]}],
         "components": [{"type": 1, "components": [button("sver", 2), button("twitch", 1), button("kick", 3)]}],
         "allowed_mentions": {"parse": []}});
     let Some(m) = send(&app, &to, body).await else {
@@ -1291,10 +1380,10 @@ async fn view(app: &App, i: &Interaction) -> Res<Value> {
             .iter()
             .map(|(pl, h, live)| {
                 format!(
-                    "{} [{h}]({}){}",
-                    platform_emoji(pl),
+                    "{}: [{h}]({}){}",
+                    platform_name(pl),
                     link_url(app, pl, h, None),
-                    if *live { " 🔴 LIVE" } else { "" }
+                    if *live { " · live now" } else { "" }
                 )
             })
             .collect();
@@ -1304,8 +1393,7 @@ async fn view(app: &App, i: &Interaction) -> Res<Value> {
         fields.push(json!({"name": "S.V.E.R", "value": format!("[{}]({}/{})", a.username, app.config.origin, a.username), "inline": true}));
     }
     if !p.games.is_empty() {
-        let games: Vec<String> = p.games.iter().map(|g| format!("🎮 {g}")).collect();
-        fields.push(json!({"name": "Games", "value": games.join("\n"), "inline": true}));
+        fields.push(json!({"name": "Games", "value": p.games.join("\n"), "inline": true}));
     }
     if !p.tags.is_empty() {
         let tags: Vec<String> = p.tags.iter().map(|t| format!("#{t}")).collect();
@@ -1316,7 +1404,7 @@ async fn view(app: &App, i: &Interaction) -> Res<Value> {
         fields.push(json!({"name": "Faction", "value": faction_line(f), "inline": true}));
     }
     if p.collab {
-        let mut text = "✅ Open for collabs".to_string();
+        let mut text = "Open for collabs".to_string();
         if !p.collab_platforms.is_empty() {
             let names: Vec<&str> = p
                 .collab_platforms
@@ -1518,7 +1606,7 @@ async fn search(app: &App, i: &Interaction) -> Res<Value> {
         .map(
             |(user, bio, games, tags, collab, faction, platforms, live)| {
                 let live = live
-                    .map(|p| format!(" 🔴 LIVE on {}", platform_name(&p)))
+                    .map(|p| format!(" · live now on {}", platform_name(&p)))
                     .unwrap_or_default();
                 let mut parts = vec![format!("<@{user}>{live}")];
                 if let Some(b) = bio {
@@ -1530,26 +1618,25 @@ async fn search(app: &App, i: &Interaction) -> Res<Value> {
                     });
                 }
                 if !games.is_empty() {
-                    parts.push(format!("🎮 {}", games[..games.len().min(3)].join(", ")));
+                    parts.push(games[..games.len().min(3)].join(", "));
                 }
                 if !tags.is_empty() {
                     let shown: Vec<String> = tags.iter().take(5).map(|t| format!("#{t}")).collect();
                     parts.push(shown.join(" "));
                 }
-                let mut badges: Vec<&str> = platforms.iter().map(|p| platform_emoji(p)).collect();
+                let mut badges: Vec<&str> = platforms.iter().map(|p| platform_name(p)).collect();
                 if collab {
-                    badges.push("✅ collab");
+                    badges.push("open for collabs");
                 }
                 if let Some(f) = faction.as_deref() {
                     badges.push(levels::emoji(Some(f)));
                 }
-                parts.push(badges.join(" "));
+                parts.push(badges.join(" · "));
                 parts.join("\n")
             },
         )
         .collect();
-    let mut e =
-        json!({"title": "🔍 Streamers", "description": entries.join("\n\n"), "color": 0x58_65f2});
+    let mut e = json!({"title": "Streamers", "description": entries.join("\n\n"), "color": HOUSE});
     if more {
         e["footer"] = json!({"text": "Showing the first 10. Add a filter to narrow it down."});
     }
@@ -1624,7 +1711,7 @@ fn slot_line(s: &Slot, with_user: bool) -> (DateTime<Utc>, String) {
         zone(&s.zone).unwrap_or(Tz::UTC),
         Utc::now(),
     );
-    let mut line = format!("🔴 **{}** <t:{}:t>", DAYS[s.day as usize], when.timestamp());
+    let mut line = format!("**{}** <t:{}:t>", DAYS[s.day as usize], when.timestamp());
     if with_user {
         line.push_str(&format!(" — <@{}>", s.discord_user));
     }
@@ -1723,7 +1810,7 @@ async fn schedule(app: &App, i: &Interaction) -> Res<Value> {
                 }));
             }
             Ok(embed(
-                json!({"title": format!("📅 {name}'s stream schedule"), "description": lines.join("\n"), "color": 0x34_98db,
+                json!({"title": format!("{name}'s stream schedule"), "description": lines.join("\n"), "color": HOUSE,
                 "footer": {"text": "Times show in your own time zone"}}),
                 false,
             ))
@@ -1781,8 +1868,15 @@ async fn schedule_post(app: &App, now: DateTime<Utc>) -> Res<()> {
     if text.is_empty() {
         text = "*No streams scheduled this week.*\n\nAdd yours with `/schedule set`.".into();
     }
-    send(app, &to, message(json!({"title": "📅 This week's stream schedule", "description": text, "color": 0x34_98db,
-        "footer": {"text": "S.V.E.R bot • Times show in your own time zone • /schedule set"}}))).await;
+    send(
+        app,
+        &to,
+        message(
+            json!({"title": "This week's stream schedule", "description": text, "color": HOUSE,
+        "footer": {"text": "S.V.E.R · Times show in your own time zone · /schedule set"}}),
+        ),
+    )
+    .await;
     Ok(())
 }
 
@@ -1831,7 +1925,7 @@ pub(super) async fn streamer_spotlight(app: &App) -> Res<Option<String>> {
         "Top streamer this week with {} streamed!",
         hours(minutes.round() as i64)
     );
-    let id: i64 = sqlx::query_scalar("INSERT INTO discord_spotlights(kind,discord_user,title,reason,faction,channel_id) VALUES('streamer',$1,'🎬 Streamer of the Week',$2,$3,$4) RETURNING id")
+    let id: i64 = sqlx::query_scalar("INSERT INTO discord_spotlights(kind,discord_user,title,reason,faction,channel_id) VALUES('streamer',$1,'Streamer of the Week',$2,$3,$4) RETURNING id")
         .bind(&user).bind(&reason).bind(&faction).bind(&to).fetch_one(&app.db).await?;
     let mut fields = Vec::new();
     if let Some(f) = &faction {
@@ -1853,8 +1947,8 @@ pub(super) async fn streamer_spotlight(app: &App) -> Res<Option<String>> {
             .collect();
         fields.push(json!({"name": "Links", "value": links.join(" · "), "inline": true}));
     }
-    let body = json!({"content": format!("🎬 **Streamer of the Week:** <@{user}>"), "allowed_mentions": {"parse": []},
-        "embeds": [{"title": "🎬 Streamer of the Week", "description": reason, "color": levels::color(faction.as_deref()), "fields": fields, "timestamp": Utc::now().to_rfc3339()}]});
+    let body = json!({"content": format!("**Streamer of the Week:** <@{user}>"), "allowed_mentions": {"parse": []},
+        "embeds": [{"title": "Streamer of the Week", "description": reason, "color": levels::color(faction.as_deref()), "fields": fields, "timestamp": Utc::now().to_rfc3339()}]});
     if let Some(m) = send(app, &to, body).await {
         sqlx::query("UPDATE discord_spotlights SET message_id=$2 WHERE id=$1")
             .bind(id)
@@ -1891,14 +1985,14 @@ async fn clip_of_the_week(app: &App, now: DateTime<Utc>) -> Res<()> {
         .as_deref()
         .map(|f| levels::emoji(Some(f)))
         .unwrap_or_default();
-    let post = json!({"embeds": [{"title": "🎬 Clip of the Week", "description": title, "url": url, "color": levels::color(faction.as_deref()),
+    let post = json!({"embeds": [{"title": "Clip of the Week", "description": title, "url": url, "color": levels::color(faction.as_deref()),
             "fields": [{"name": "By", "value": format!("{by} {badge}"), "inline": true}],
-            "footer": {"text": "S.V.E.R bot • React 👍 if you enjoyed it"}}],
-        "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "▶️ Watch the clip", "url": url}]}],
+            "footer": {"text": "S.V.E.R · React 👍 if you enjoyed it"}}],
+        "components": [{"type": 1, "components": [{"type": 2, "style": 5, "label": "Watch the clip", "url": url}]}],
         "allowed_mentions": {"parse": []}});
     let forum = matches!(call(app, Method::GET, &format!("/channels/{to}"), None).await, Some((200, c)) if c["type"] == 15);
     if forum {
-        let name: String = format!("🎬 Clip of the Week — {title}")
+        let name: String = format!("Clip of the Week · {title}")
             .chars()
             .take(100)
             .collect();
@@ -1946,7 +2040,7 @@ pub async fn milestones(app: &App) -> Res<()> {
             .as_deref()
             .map(|f| format!("\n{}", faction_line(f)))
             .unwrap_or_default();
-        send(app, &to, json!({"content": format!("🎉 <@{user}> just hit **{top} followers** on S.V.E.R!{line}\n\nKeep going! 💪"),
+        send(app, &to, json!({"content": format!("<@{user}> just hit **{top} followers** on S.V.E.R!{line}\n\nKeep going!"),
             "allowed_mentions": {"parse": []}})).await;
     }
     Ok(())
@@ -1982,6 +2076,86 @@ pub async fn minute(app: &App) -> Res<()> {
 
 // ---- Commands ----
 
+/// `/live`: everyone live on S.V.E.R in the site's own fair order for a signed-out visitor, then
+/// members live elsewhere. With nobody live, the channels that were live lately.
+async fn live_now(app: App, _: Interaction) -> Res<Value> {
+    let origin = &app.config.origin;
+    let plain = |t: &str| -> String {
+        let t: String = t.chars().filter(|c| !"[]*_`~|<>".contains(*c)).collect();
+        t.chars().take(80).collect()
+    };
+    let streams = crate::discovery::rotation_for(&app, None, None, Utc::now()).await?;
+    let here: Vec<String> = streams
+        .iter()
+        .take(15)
+        .map(|s| {
+            let category = s
+                .category
+                .as_deref()
+                .map_or(String::new(), |c| format!(" · {c}"));
+            let mature = if s.mature { " · 18+" } else { "" };
+            format!(
+                "{} **[{}]({origin}/{})** {}{category}{mature}, started <t:{}:R>",
+                levels::emoji(s.faction.as_deref()),
+                plain(&s.display_name),
+                s.username,
+                plain(&s.title),
+                s.started_at.timestamp()
+            )
+        })
+        .collect();
+    let others: Vec<(String, String, String, Option<String>)> = sqlx::query_as("SELECT a.discord_user,a.platform,a.handle,a.live_key FROM discord_stream_accounts a WHERE a.live_since IS NOT NULL AND a.platform<>'sver' AND a.alerts
+            AND NOT EXISTS(SELECT 1 FROM discord_stream_accounts s WHERE s.discord_user=a.discord_user AND s.platform='sver' AND s.live_since IS NOT NULL)
+        ORDER BY a.live_since DESC LIMIT 10")
+        .fetch_all(&app.db).await?;
+    let guild = home::guild(&app).await.unwrap_or_default();
+    let mut elsewhere = Vec::new();
+    for (user, platform, handle, key) in others {
+        if !left(&app, &guild, &user).await {
+            let url = link_url(
+                &app,
+                &platform,
+                &handle,
+                key.as_deref().filter(|k| !k.is_empty()),
+            );
+            elsewhere.push(format!(
+                "<@{user}> on [{}]({url})",
+                platform_name(&platform)
+            ));
+        }
+    }
+    let mut fields = Vec::new();
+    if !elsewhere.is_empty() {
+        fields.push(json!({"name": "Members live elsewhere", "value": elsewhere.join("\n")}));
+    }
+    let description = if here.is_empty() {
+        let recent =
+            crate::discovery::recently_live(&app, &mut *app.db.acquire().await?, &[]).await?;
+        let lately: Vec<String> = recent
+            .iter()
+            .filter_map(|r| {
+                let name = r["user"]["username"].as_str()?;
+                Some(format!("[{name}]({origin}/{name})"))
+            })
+            .take(5)
+            .collect();
+        if lately.is_empty() {
+            "Nobody is live on S.V.E.R right now.".to_string()
+        } else {
+            format!(
+                "Nobody is live on S.V.E.R right now. Live lately: {}",
+                lately.join(", ")
+            )
+        }
+    } else {
+        here.join("\n")
+    };
+    Ok(embed(
+        json!({"title": "Live on S.V.E.R", "url": origin, "description": description, "color": HOUSE, "fields": fields}),
+        false,
+    ))
+}
+
 pub fn definitions() -> Vec<Value> {
     let platforms: Vec<Value> = PLATFORMS
         .iter()
@@ -1993,6 +2167,7 @@ pub fn definitions() -> Vec<Value> {
         .collect();
     let factions = json!([{"name": "Myria", "value": "myria"}, {"name": "Aetheron", "value": "aetheron"}, {"name": "Glint", "value": "glint"}]);
     vec![
+        json!({"name": "live", "description": "Who's live on S.V.E.R right now."}),
         json!({"name": "alerts", "description": "Go-live posts for your streams.", "options": [
             {"type": 1, "name": "link", "description": "Link your own streaming account (proven through S.V.E.R)", "options": [
                 {"type": 3, "name": "platform", "description": "The platform", "required": true, "choices": [
@@ -2039,6 +2214,10 @@ pub async fn command(app: &App, i: &Interaction) -> Option<Value> {
     Some(match (i.name(), i.sub()) {
         ("alerts", Some("link")) => {
             later(app, i, true, link_command);
+            ANSWERED
+        }
+        ("live", _) => {
+            later(app, i, false, live_now);
             ANSWERED
         }
         ("alerts", _) => answer(alerts(app, i).await),

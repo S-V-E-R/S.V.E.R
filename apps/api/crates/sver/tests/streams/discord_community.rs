@@ -780,13 +780,13 @@ pub async fn exercise(e: &Env) {
     events::minute(&e.app).await.unwrap();
     find(
         &taken(),
-        &["PATCH /channels/157/messages/", "HAPPENING NOW"],
+        &["PATCH /channels/157/messages/", "Happening now"],
     );
     // Over: closed, and the weekly one comes round again.
     e.sql(sqlx::AssertSqlSafe(format!("UPDATE discord_events SET starts_at=now()-interval '3 hours',ends_at=now()-interval '1 hour' WHERE id={event}"))).await;
     events::minute(&e.app).await.unwrap();
     let c = taken();
-    find(&c, &["PATCH /channels/157/messages/", "DONE"]);
+    find(&c, &["PATCH /channels/157/messages/", "Over: "]);
     find(
         &c,
         &["POST /channels/157/messages", "Game night", "Repeats"],
@@ -947,7 +947,7 @@ pub async fn exercise(e: &Env) {
         &c,
         &[
             "POST /channels/158/messages",
-            "GIVEAWAY: A game key",
+            "Giveaway: A game key",
             "give:enter:",
         ],
     );
@@ -1464,7 +1464,7 @@ pub async fn exercise(e: &Env) {
         &c,
         &[
             "POST /channels/162/messages",
-            "v1.2.0 — Community",
+            "v1.2.0 · Community",
             "Welcome flow  and more",
         ],
     );
@@ -1569,7 +1569,7 @@ Total Time: 1:00:00";
         &[
             "POST /channels/163/threads",
             "WoW Speedruns",
-            "NEW SPEEDRUN RECORD",
+            "New speedrun record",
         ],
     );
     find(
@@ -1587,7 +1587,7 @@ Total Time: 1:00:00";
     );
     let c = taken();
     none(&c, "POST /channels/163/threads");
-    find(&c, &["POST /channels/th", "NEW SPEEDRUN RECORD"]);
+    find(&c, &["POST /channels/th", "New speedrun record"]);
     find(
         &c,
         &[

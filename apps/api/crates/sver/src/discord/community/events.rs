@@ -14,6 +14,7 @@
 //! Everything due is claimed with one UPDATE before it's posted, so it happens once even if two
 //! processes look at the same moment.
 use super::{button, field, form, row, text, update};
+use crate::discord::HOUSE;
 use crate::discord::{
     call,
     commands::{Interaction, embed, private},
@@ -89,28 +90,28 @@ async fn event_post(app: &App, e: &Event) -> Res<Value> {
     let counts: (i64, i64, i64) = sqlx::query_as("SELECT count(*) FILTER (WHERE status='going'),count(*) FILTER (WHERE status='maybe'),count(*) FILTER (WHERE status='not_going') FROM discord_event_rsvps WHERE event_id=$1")
         .bind(e.id).fetch_one(&app.db).await?;
     let prefix = match e.status.as_str() {
-        "active" => "🟢 HAPPENING NOW —",
-        "completed" => "✅ DONE —",
-        "cancelled" => "❌ CANCELLED —",
-        _ => "📅",
+        "active" => "Happening now: ",
+        "completed" => "Over: ",
+        "cancelled" => "Cancelled: ",
+        _ => "",
     };
     let start = e.starts_at.timestamp();
     let mut fields = vec![
-        json!({"name": "📆 When", "value": format!("<t:{start}:f> (<t:{start}:R>)"), "inline": true}),
+        json!({"name": "When", "value": format!("<t:{start}:f> (<t:{start}:R>)"), "inline": true}),
     ];
     if let Some(end) = e.ends_at {
-        fields.push(json!({"name": "⏰ Length", "value": streamers::hours((end - e.starts_at).num_minutes()), "inline": true}));
+        fields.push(json!({"name": "Length", "value": streamers::hours((end - e.starts_at).num_minutes()), "inline": true}));
     }
-    fields.push(json!({"name": "🎮 Type", "value": kind_label(&e.kind), "inline": true}));
+    fields.push(json!({"name": "Type", "value": kind_label(&e.kind), "inline": true}));
     if let Some(f) = &e.faction {
-        fields.push(json!({"name": "⚔️ Faction", "value": format!("{} only", streamers::faction_line(f)), "inline": true}));
+        fields.push(json!({"name": "Faction", "value": format!("{} only", streamers::faction_line(f)), "inline": true}));
     }
     if let Some(r) = &e.repeat {
-        fields.push(json!({"name": "🔁 Repeats", "value": r, "inline": true}));
+        fields.push(json!({"name": "Repeats", "value": r, "inline": true}));
     }
-    fields.push(json!({"name": "RSVPs", "value": format!("✅ {} going · 🤔 {} maybe · ❌ {} can't", counts.0, counts.1, counts.2)}));
-    let mut card = json!({"title": format!("{prefix} {}", e.title), "color": levels::color(e.faction.as_deref()),
-        "fields": fields, "footer": {"text": format!("S.V.E.R bot • Event #{} • {}", e.id, e.zone)}});
+    fields.push(json!({"name": "RSVPs", "value": format!("{} going · {} maybe · {} can't", counts.0, counts.1, counts.2)}));
+    let mut card = json!({"title": format!("{prefix}{}", e.title), "color": levels::color(e.faction.as_deref()),
+        "fields": fields, "footer": {"text": format!("S.V.E.R · Event #{} · {}", e.id, e.zone)}});
     if let Some(d) = &e.description {
         card["description"] = json!(d);
     }
@@ -242,7 +243,7 @@ async fn create_event(app: &App, i: &Interaction) -> Res<Value> {
         )));
     }
     Ok(private(format!(
-        "📅 Event **#{id}** is up in <#{channel}>: <t:{}:f>.",
+        "Event **#{id}** is up in <#{channel}>: <t:{}:f>.",
         starts.timestamp()
     )))
 }
@@ -330,7 +331,11 @@ async fn events_command(app: &App, i: &Interaction) -> Res<Value> {
             let lines: Vec<String> = rows
                 .iter()
                 .map(|e| {
-                    let live = if e.status == "active" { " 🟢" } else { "" };
+                    let live = if e.status == "active" {
+                        " · happening now"
+                    } else {
+                        ""
+                    };
                     format!(
                         "**#{}** {}{live} · <t:{}:f> · {}",
                         e.id,
@@ -341,7 +346,7 @@ async fn events_command(app: &App, i: &Interaction) -> Res<Value> {
                 })
                 .collect();
             Ok(embed(
-                json!({"title": "📅 Upcoming events", "description": lines.join("\n"), "color": 0x34_98db,
+                json!({"title": "Upcoming events", "description": lines.join("\n"), "color": HOUSE,
                 "footer": {"text": format!("Page {page}")}}),
                 false,
             ))
@@ -386,7 +391,7 @@ async fn event_minute(app: &App) -> Res<()> {
                 .as_ref()
                 .map(|r| format!("<@&{r}> "))
                 .unwrap_or_default();
-            send(app, channel, json!({"content": format!("⏰ {ping}**{}** starts in {}! {}", e.title, until(e.starts_at, Utc::now()), mentions.join(" ")),
+            send(app, channel, json!({"content": format!("{ping}**{}** starts in {}! {}", e.title, until(e.starts_at, Utc::now()), mentions.join(" ")),
                 "allowed_mentions": {"users": going, "roles": role.into_iter().collect::<Vec<_>>()}})).await;
         }
     }
@@ -485,9 +490,9 @@ async fn poll_post(app: &App, id: i64) -> Res<Option<PollPost>> {
             json!({"type": 2, "style": 1, "label": label, "custom_id": format!("poll:vote:{id}:{n}"), "disabled": closed})
         })
         .collect();
-    let body = json!({"embeds": [{"title": format!("📊 {question}"), "color": 0x9b_59b6,
+    let body = json!({"embeds": [{"title": question, "color": HOUSE,
             "description": format!("{}\n\nTotal votes: {total}\n{state}", chart.join("\n\n")),
-            "footer": {"text": format!("S.V.E.R bot • Poll #{id} • one vote each")}}],
+            "footer": {"text": format!("S.V.E.R · Poll #{id} · one vote each")}}],
         "components": [row(buttons)], "allowed_mentions": {"parse": []}});
     Ok(Some((channel, message, body)))
 }
@@ -535,7 +540,7 @@ async fn create_poll(app: &App, i: &Interaction) -> Res<Value> {
         .bind(m)
         .execute(&app.db)
         .await?;
-    Ok(private(format!("📊 Poll #{id} is up.")))
+    Ok(private(format!("Poll #{id} is up.")))
 }
 async fn vote(app: &App, i: &Interaction, id: i64, option: i64) -> Res<Value> {
     let open: Option<i32> = sqlx::query_scalar("SELECT cardinality(options) FROM discord_polls WHERE id=$1 AND closed_at IS NULL AND (ends_at IS NULL OR ends_at>now())")
@@ -573,7 +578,7 @@ async fn close_polls(app: &App) -> Res<()> {
                 if a.1 == 1 { "" } else { "s" }
             ),
         };
-        let mut post = json!({"content": format!("📊 The poll **{question}** is closed. {result}"), "allowed_mentions": {"parse": []}});
+        let mut post = json!({"content": format!("The poll **{question}** is closed. {result}"), "allowed_mentions": {"parse": []}});
         if let Some(m) = message {
             post["message_reference"] = json!({"message_id": m, "fail_if_not_exists": false});
         }
@@ -636,8 +641,8 @@ async fn giveaway_post(app: &App, g: &Giveaway) -> Res<Value> {
         }
     }
     Ok(
-        json!({"embeds": [{"title": format!("🎉 GIVEAWAY: {}", g.prize), "description": lines.join("\n"),
-            "color": if open { 0xf1_c40f } else { 0x95_a5a6 }, "footer": {"text": format!("S.V.E.R bot • Giveaway #{} • {entries} entered", g.id)}}],
+        json!({"embeds": [{"title": format!("Giveaway: {}", g.prize), "description": lines.join("\n"),
+            "color": if open { HOUSE } else { 0x95_a5a6 }, "footer": {"text": format!("S.V.E.R · Giveaway #{} · {entries} entered", g.id)}}],
         "components": [row(vec![json!({"type": 2, "style": 1, "label": if open { "Enter" } else { "Closed" }, "emoji": {"name": "🎉"},
             "custom_id": format!("give:enter:{}", g.id), "disabled": !open})])],
         "allowed_mentions": {"parse": []}}),
@@ -717,7 +722,7 @@ async fn announce_winners(app: &App, g: &Giveaway, winners: &[String], reroll: b
     } else {
         let names: Vec<String> = winners.iter().map(|w| format!("<@{w}>")).collect();
         format!(
-            "🎉 {}Congratulations {}! You won **{}**!",
+            "{}Congratulations {}! You won **{}**!",
             if reroll { "New draw! " } else { "" },
             names.join(", "),
             g.prize
@@ -796,7 +801,7 @@ pub async fn reaction(app: &App, d: &Value) -> Res<bool> {
     Ok(true)
 }
 fn review_post(g: &Giveaway) -> Value {
-    json!({"embeds": [{"title": "🎁 Giveaway for review", "color": 0xf1_c40f,
+    json!({"embeds": [{"title": "Giveaway for review", "color": HOUSE,
             "description": format!("**Prize:** {}\n**From:** <@{}>\n**Winners:** {}\n**Runs for:** {}{}", g.prize, g.created_by, g.winners,
                 streamers::hours(i64::from(g.minutes)), g.description.as_deref().map(|d| format!("\n\n{d}")).unwrap_or_default())}],
         "components": [row(vec![button("Approve", 3, format!("give:approve:{}", g.id)), button("Deny", 4, format!("give:deny:{}", g.id))])],
@@ -845,7 +850,7 @@ async fn giveaway_command(app: &App, i: &Interaction) -> Res<Value> {
                 .fetch_one(&app.db).await?;
             if sub == "create" {
                 return Ok(private(match start_giveaway(app, id, &i.user).await? {
-                    Ok(c) => format!("🎉 Giveaway #{id} is running in <#{c}>."),
+                    Ok(c) => format!("Giveaway #{id} is running in <#{c}>."),
                     Err(why) => {
                         sqlx::query(
                             "DELETE FROM discord_giveaways WHERE id=$1 AND status='pending'",
@@ -861,7 +866,7 @@ async fn giveaway_command(app: &App, i: &Interaction) -> Res<Value> {
                 send(app, &review, review_post(&g)).await;
             }
             Ok(private(format!(
-                "🎁 Your giveaway for **{prize}** is with staff for review. It starts once they approve it; if they don't, you'll get a DM saying why."
+                "Your giveaway for **{prize}** is with staff for review. It starts once they approve it; if they don't, you'll get a DM saying why."
             )))
         }
         "end" => Ok(private(if end_giveaway(app, id).await? {
@@ -924,10 +929,10 @@ async fn review(app: &App, i: &Interaction, id: i64, approve: bool) -> Res<Value
         Ok(c) => c,
         Err(why) => return Ok(private(why)),
     };
-    send(app, &channel, json!({"content": format!("🎉 <@{}>, your giveaway for **{}** is running.", g.created_by, g.prize),
+    send(app, &channel, json!({"content": format!("<@{}>, your giveaway for **{}** is running.", g.created_by, g.prize),
         "allowed_mentions": {"users": [g.created_by]}})).await;
     Ok(update(
-        json!({"content": format!("✅ Approved by <@{}>, running in <#{channel}>.", i.user), "components": [], "allowed_mentions": {"parse": []}}),
+        json!({"content": format!("Approved by <@{}>, running in <#{channel}>.", i.user), "components": [], "allowed_mentions": {"parse": []}}),
     ))
 }
 async fn denied(app: &App, i: &Interaction, id: i64) -> Res<Value> {
@@ -946,7 +951,7 @@ async fn denied(app: &App, i: &Interaction, id: i64) -> Res<Value> {
     dm(app, &member, json!({"content": format!("Your giveaway for **{prize}** wasn't approved.\n**Why:** {reason}"),
         "allowed_mentions": {"parse": []}})).await;
     Ok(update(
-        json!({"content": format!("❌ Denied by <@{}>: {reason}", i.user), "components": [], "allowed_mentions": {"parse": []}}),
+        json!({"content": format!("Denied by <@{}>: {reason}", i.user), "components": [], "allowed_mentions": {"parse": []}}),
     ))
 }
 
@@ -975,7 +980,7 @@ async fn remind(app: &App, i: &Interaction) -> Res<Value> {
             let id: i64 = sqlx::query_scalar("INSERT INTO discord_reminders(discord_user,channel_id,message,remind_at) VALUES($1,$2,$3,$4) RETURNING id")
                 .bind(&i.user).bind(channel).bind(&message).bind(when).fetch_one(&app.db).await?;
             Ok(private(format!(
-                "⏰ Reminder #{id} set for <t:{}:R>:\n> {message}",
+                "Reminder #{id} set for <t:{}:R>:\n> {message}",
                 when.timestamp()
             )))
         }
@@ -1000,7 +1005,7 @@ async fn remind(app: &App, i: &Interaction) -> Res<Value> {
                 .map(|(id, m, t)| format!("**#{id}** <t:{}:R>\n> {m}", t.timestamp()))
                 .collect();
             Ok(embed(
-                json!({"title": "⏰ Your reminders", "description": lines.join("\n\n"), "color": 0x34_98db}),
+                json!({"title": "Your reminders", "description": lines.join("\n\n"), "color": HOUSE}),
                 true,
             ))
         }
@@ -1010,7 +1015,7 @@ async fn fire_reminders(app: &App) -> Res<()> {
     let due: Vec<(String, String, String)> = sqlx::query_as("UPDATE discord_reminders SET fired_at=now() WHERE fired_at IS NULL AND remind_at<=now() RETURNING discord_user,channel_id,message")
         .fetch_all(&app.db).await?;
     for (user, channel, message) in due {
-        let body = json!({"content": format!("⏰ <@{user}>, reminder: **{message}**"), "allowed_mentions": {"users": [user]}});
+        let body = json!({"content": format!("<@{user}>, reminder: **{message}**"), "allowed_mentions": {"users": [user]}});
         // The channel may be gone or closed to the bot: a DM instead.
         if send(app, &channel, body.clone()).await.is_none() {
             dm(app, &user, body).await;
@@ -1106,7 +1111,7 @@ pub async fn component(app: &App, i: &Interaction) -> Option<Value> {
             Ok(Some(g)) => enter(app, &g, &i.user).await.map(|r| {
                 private(match r {
                     None => "This giveaway is closed.",
-                    Some(true) => "🎉 You're in! Good luck!",
+                    Some(true) => "You're in! Good luck!",
                     Some(false) if i.user == g.created_by => "You can't enter your own giveaway.",
                     Some(false) => "You're already in this giveaway.",
                 })

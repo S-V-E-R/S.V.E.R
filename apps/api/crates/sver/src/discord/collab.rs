@@ -7,6 +7,7 @@ use super::{
     home, quests, send,
     streamers::{PLATFORMS, answer, later, platform_name},
 };
+use crate::discord::HOUSE;
 use crate::{App, profiles::Res};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -47,8 +48,8 @@ fn card(r: &Request) -> Value {
         r.max_responses,
         r.expires_at.timestamp()
     ));
-    json!({"title": format!("💼 Collab request #{}", r.id), "description": text, "color": 0x58_65f2,
-        "footer": {"text": format!("S.V.E.R bot • Collab board • {}", r.status)}})
+    json!({"title": format!("Collab request #{}", r.id), "description": text, "color": HOUSE,
+        "footer": {"text": format!("S.V.E.R · Collab board · {}", r.status)}})
 }
 fn respond_button(r: &Request) -> Value {
     let full = r.responses >= r.max_responses as i64 || r.status != "open";
@@ -88,7 +89,7 @@ async fn browse(app: &App, page: i64, platform: Option<&str>) -> Res<Value> {
     .await?;
     if rows.is_empty() {
         return Ok(
-            json!({"embeds": [{"title": "No open collab requests", "description": "`/collab post` starts one.", "color": 0x8b_9bb4}], "components": []}),
+            json!({"embeds": [{"title": "No open collab requests", "description": "`/collab post` starts one.", "color": HOUSE}], "components": []}),
         );
     }
     let mut components: Vec<Value> = rows
@@ -99,7 +100,7 @@ async fn browse(app: &App, page: i64, platform: Option<&str>) -> Res<Value> {
     components.push(json!({"type": 1, "components": [
         {"type": 2, "style": 2, "label": "◀ Previous", "custom_id": format!("collab:browse:{}:{tag}", page - 1), "disabled": page == 0},
         {"type": 2, "style": 2, "label": format!("Page {}/{pages}", page + 1), "custom_id": "collab:page", "disabled": true},
-        {"type": 2, "style": 2, "label": "Next ▶", "custom_id": format!("collab:browse:{}:{tag}", page + 1), "disabled": page + 1 >= pages}]}));
+        {"type": 2, "style": 2, "label": "Next", "custom_id": format!("collab:browse:{}:{tag}", page + 1), "disabled": page + 1 >= pages}]}));
     let embeds: Vec<Value> = rows.iter().map(card).collect();
     Ok(json!({"embeds": embeds, "components": components, "allowed_mentions": {"parse": []}}))
 }
@@ -181,7 +182,7 @@ async fn collab(app: &App, i: &Interaction) -> Res<Value> {
                 ));
             }
             Ok(embed(
-                json!({"title": "Collab history", "description": text, "color": 0x8b_9bb4}),
+                json!({"title": "Collab history", "description": text, "color": HOUSE}),
                 true,
             ))
         }
@@ -266,7 +267,7 @@ async fn interested(app: App, i: Interaction) -> Res<Value> {
         ""
     };
     // Where the request is posted, not by DM (Joe, January 2, 2027).
-    let body = json!({"content": format!("💼 <@{poster}>, **{name}** (<@{}>) is interested in your collab request #{id}.{note}", i.user),
+    let body = json!({"content": format!("<@{poster}>, **{name}** (<@{}>) is interested in your collab request #{id}.{note}", i.user),
         "allowed_mentions": {"users": [poster]}});
     let told = match &i.channel {
         Some(c) => send(&app, c, body).await.is_some(),
@@ -312,10 +313,10 @@ async fn lfg(app: App, i: Interaction) -> Res<Value> {
     if let Some(d) = text("description") {
         body.push_str(&format!("\n{d}"));
     }
-    let post = json!({"embeds": [{"title": format!("🎮 {game} — looking for {players}"), "description": body, "color": 0x9b_59b6,
-        "footer": {"text": "S.V.E.R bot • LFG"}}], "allowed_mentions": {"parse": []}});
+    let post = json!({"embeds": [{"title": format!("{game} · looking for {players}"), "description": body, "color": HOUSE,
+        "footer": {"text": "S.V.E.R · LFG"}}], "allowed_mentions": {"parse": []}});
     let name: String = format!(
-        "🎮 {game} — need {players}{}",
+        "{game} · need {players}{}",
         rank.map(|r| format!(" ({r})")).unwrap_or_default()
     )
     .chars()
@@ -392,7 +393,7 @@ async fn join(app: App, i: Interaction) -> Res<Value> {
     send(
         &app,
         thread,
-        json!({"content": format!("✋ **{name}** joined the group!"), "allowed_mentions": {"parse": []}}),
+        json!({"content": format!("**{name}** joined the group!"), "allowed_mentions": {"parse": []}}),
     )
     .await;
     Ok(private(format!("You're in: <#{thread}>")))
@@ -448,7 +449,7 @@ pub async fn component(app: &App, i: &Interaction) -> Option<Value> {
                 .bind(n.parse::<i64>().ok()?).bind(&i.user).execute(&app.db).await;
             match closed.map(|r| r.rows_affected()) {
                 Ok(1) => {
-                    json!({"type": 7, "data": {"content": "✅ Your collab request is closed.", "embeds": [], "components": []}})
+                    json!({"type": 7, "data": {"content": "Your collab request is closed.", "embeds": [], "components": []}})
                 }
                 Ok(_) => private("That request is already closed."),
                 Err(_) => private("That couldn't be done right now. Try again in a minute."),

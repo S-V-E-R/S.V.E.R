@@ -9,6 +9,7 @@ use super::{
     commands::{Interaction, MANAGE_GUILD, embed, private},
     factions, home, levels, quests, send, staff_roles,
 };
+use crate::discord::HOUSE;
 use crate::{
     App,
     profiles::{self, Fail, Res},
@@ -381,7 +382,7 @@ async fn levelroles(app: &App, i: &Interaction) -> Res<Value> {
                 .map(|(level, role)| format!("Level {level}+ · <@&{role}>"))
                 .collect();
             Ok(embed(
-                json!({"title": "S.V.E.R level bands", "description": lines.join("\n"), "color": 0x8b_9bb4}),
+                json!({"title": "S.V.E.R level bands", "description": lines.join("\n"), "color": HOUSE}),
                 true,
             ))
         }

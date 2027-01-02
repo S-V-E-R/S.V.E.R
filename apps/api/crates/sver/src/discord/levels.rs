@@ -6,6 +6,7 @@ use super::{
     commands::{ANSWERED, Interaction, MANAGE_GUILD, defer, embed, finish, private, respond},
     home, quests, role, send,
 };
+use crate::discord::HOUSE;
 use crate::{App, profiles::Res};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -28,12 +29,13 @@ pub fn emoji(faction: Option<&str>) -> &'static str {
         _ => "⭐",
     }
 }
+/// The faction's colour on the site (`globals.css`).
 pub fn color(faction: Option<&str>) -> u32 {
     match faction {
-        Some("myria") => 0xe7_4c3c,
-        Some("aetheron") => 0x44_88ff,
-        Some("glint") => 0xff_d700,
-        _ => 0x95_a5a6,
+        Some("myria") => 0xFF_9A1F,
+        Some("aetheron") => 0xA6_8BFF,
+        Some("glint") => 0xE9_C35A,
+        _ => HOUSE,
     }
 }
 /// A random whole number below `n` (a v4 UUID's random bits, as elsewhere in the codebase).
@@ -599,6 +601,16 @@ async fn avatar(app: &App, user: &str, hash: Option<&str>) -> Option<image::Rgba
     image::load_from_memory(&bytes).ok().map(|i| i.to_rgba8())
 }
 
+/// A S.V.E.R account's level there.
+async fn sver_level(app: &App, id: &str) -> i64 {
+    match app.db.acquire().await {
+        Ok(mut db) => crate::progression::total(&mut db, id)
+            .await
+            .map_or(1, crate::progression::level),
+        Err(_) => 1,
+    }
+}
+
 async fn rank_card(app: &App, i: &Interaction) {
     let user = i.user_or_me("user");
     let fail = || json!({"content": "That rank card couldn't be drawn right now."});
@@ -615,7 +627,11 @@ async fn rank_card(app: &App, i: &Interaction) {
         let none = json!({"content": "No XP yet. Chat or hang out in voice to start earning it."});
         return finish(app, i, none, None).await;
     };
-    let key = format!("{user}:{total}:{today}");
+    let sver = match super::sync::linked(app, &user).await {
+        Ok(Some(a)) => Some((a.username, sver_level(app, &a.id).await)),
+        _ => None,
+    };
+    let key = format!("{user}:{total}:{today}:{sver:?}");
     let cached = CARDS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -652,6 +668,7 @@ async fn rank_card(app: &App, i: &Interaction) {
                 members: members.max(position),
                 today,
                 cap: DAILY_CAP,
+                sver,
                 avatar: picture,
             };
             let png = tokio::task::spawn_blocking(move || card::render(&c))
@@ -664,7 +681,7 @@ async fn rank_card(app: &App, i: &Interaction) {
             png
         }
     };
-    let data = json!({"embeds": [{"image": {"url": "attachment://rank.png"}, "color": 0x8b_9bb4}]});
+    let data = json!({"embeds": [{"image": {"url": "attachment://rank.png"}, "color": HOUSE}]});
     finish(app, i, data, Some(("rank.png", png))).await;
 }
 
@@ -703,7 +720,7 @@ async fn leaderboard(app: &App, i: &Interaction) -> Value {
         .collect();
     embed(
         json!({"title": format!("Leaderboard · {}", label), "description": lines.join("\n"),
-            "color": 0x8b_9bb4, "footer": {"text": format!("Page {page}")}}),
+            "color": HOUSE, "footer": {"text": format!("Page {page}")}}),
         false,
     )
 }
@@ -742,13 +759,7 @@ async fn profile(app: &App, i: &Interaction) -> Value {
         LEFT JOIN faction_members f ON f.user_id=u.id WHERE i.provider='discord' AND i.subject=$1")
         .bind(&user).fetch_optional(&app.db).await.ok().flatten();
     if let Some((id, username, sver_faction, tier)) = linked {
-        let sver_level = match app.db.acquire().await {
-            Ok(mut db) => crate::progression::total(&mut db, &id)
-                .await
-                .map(crate::progression::level)
-                .unwrap_or(1),
-            Err(_) => 1,
-        };
+        let sver_level = sver_level(app, &id).await;
         let faction_name = sver_faction
             .as_deref()
             .map_or("No faction".to_string(), |f| {
@@ -834,7 +845,7 @@ async fn xpmult(app: &App, i: &Interaction) -> Value {
                 })
                 .collect();
             embed(
-                json!({"title": "XP multipliers", "description": lines.join("\n"), "color": 0x8b_9bb4}),
+                json!({"title": "XP multipliers", "description": lines.join("\n"), "color": HOUSE}),
                 true,
             )
         }
@@ -843,7 +854,13 @@ async fn xpmult(app: &App, i: &Interaction) -> Value {
 
 /// Role colours for the ladder: the faction colour, darker at the bottom.
 fn shade(faction: Option<&str>, rank: i16) -> u32 {
-    let base = color(faction);
+    // The legacy bot's faction colours, so a rank role made now matches the ones already there.
+    let base: u32 = match faction {
+        Some("myria") => 0xe7_4c3c,
+        Some("aetheron") => 0x44_88ff,
+        Some("glint") => 0xff_d700,
+        _ => 0x95_a5a6,
+    };
     let t = 0.4 + 0.6 * (rank as f64 - 1.0) / 21.0;
     let c = |shift: u32| (((base >> shift) & 0xff) as f64 * t).round() as u32;
     (c(16) << 16) | (c(8) << 8) | c(0)

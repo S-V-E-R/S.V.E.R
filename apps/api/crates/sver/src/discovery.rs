@@ -324,7 +324,7 @@ async fn viewer(app: &App, jar: &CookieJar) -> Res<(Option<String>, Option<Strin
 
 /// The viewer's rotation of every public live stream, excluding channels they've blocked or that
 /// blocked them.
-async fn rotation_for(
+pub(crate) async fn rotation_for(
     app: &App,
     viewer: Option<&str>,
     faction: Option<&str>,
@@ -393,7 +393,11 @@ fn plays_last(streams: &mut [Stream], plays: Option<&str>) {
 }
 
 /// Channels that were live in the last 14 days (newest first), for empty states.
-async fn recently_live(app: &App, db: &mut PgConnection, blocked: &[String]) -> Res<Vec<Value>> {
+pub(crate) async fn recently_live(
+    app: &App,
+    db: &mut PgConnection,
+    blocked: &[String],
+) -> Res<Vec<Value>> {
     let rows: Vec<(String, DateTime<Utc>)> = sqlx::query_as("SELECT owner_id,max(ended_at) FROM broadcasts b WHERE state='ENDED' AND end_reason IS DISTINCT FROM 'revoked' AND ended_at>now()-interval '14 days' GROUP BY owner_id ORDER BY max(ended_at) DESC LIMIT 12")
         .fetch_all(&mut *db)
         .await?;

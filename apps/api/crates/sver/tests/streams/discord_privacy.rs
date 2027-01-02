@@ -549,6 +549,7 @@ const PEOPLE: &[(&str, &str, Then)] = &[
 const ACCOUNTS: &[(&str, &str)] = &[
     ("discord_home", "updated_by"),
     ("discord_rank_shown", "user_id"),
+    ("discord_sver_posts", "user_id"),
 ];
 /// The person's rows in these tables, on someone else's things or as staff, go or stay with those.
 const INSIDE: &[(&str, &str)] = &[

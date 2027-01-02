@@ -20,6 +20,7 @@ use super::{
     streamers::{answer, later, platform_name},
     sync,
 };
+use crate::discord::HOUSE;
 use crate::{App, profiles::Res};
 use axum::{Router, routing::post};
 use serde_json::{Value, json};
@@ -111,7 +112,7 @@ const STEPS: usize = 5;
 // step would stay.
 fn step_embed(n: usize, title: &str, description: String, color: u32) -> Value {
     json!({"title": title, "description": description, "color": color,
-        "footer": {"text": format!("S.V.E.R bot • Step {n} of {STEPS}")}})
+        "footer": {"text": format!("S.V.E.R · Step {n} of {STEPS}")}})
 }
 fn rules() -> Value {
     json!({"content": "", "embeds": [step_embed(1, "Welcome to S.V.E.R!", "Before you get the whole server, please read and accept the community rules:\n\n\
@@ -119,7 +120,7 @@ fn rules() -> Value {
         2. **No spam.** Keep channels on topic and self-promotion in its channels.\n\
         3. **Follow Discord's Terms of Service.**\n\
         4. **Support each other.** We're here to grow together.\n\
-        5. **Have fun.** This is a community for people who play, build and make.\n\nPress **Accept** to go on.".into(), 0x58_65f2)],
+        5. **Have fun.** This is a community for people who play, build and make.\n\nPress **Accept** to go on.".into(), HOUSE)],
         "components": [row(vec![button("Accept the rules", 3, "onb:rules".into())])]})
 }
 fn faction_step() -> Value {
@@ -127,7 +128,7 @@ fn faction_step() -> Value {
     json!({"content": "", "embeds": [step_embed(2, "Choose your faction", format!(
         "Three factions fight a seasonal war on S.V.E.R. Yours sets your rank names, your team and the territory you fight for. Not sure yet? Decide later: you can take part either way.\n\n\
         {} **Myria**: bold, fiery, always on the attack\n{} **Aetheron**: disciplined guardians, calculated and steady\n{} **Glint**: creative, unconventional, brilliant",
-        levels::emoji(Some("myria")), levels::emoji(Some("aetheron")), levels::emoji(Some("glint"))), 0x58_65f2)],
+        levels::emoji(Some("myria")), levels::emoji(Some("aetheron")), levels::emoji(Some("glint"))), HOUSE)],
         "components": [row(vec![pick("myria", 4), pick("aetheron", 1), pick("glint", 2), button("Decide later", 2, "onb:faction:later".into())])]})
 }
 fn platforms_step(faction: Option<&str>) -> Value {
@@ -144,7 +145,7 @@ async fn link_step(app: &App, user: &str, faction: Option<&str>) -> Res<Value> {
     let (description, mut buttons) = match sync::linked(app, user).await? {
         Some(a) => (
             format!(
-                "✅ This Discord account is linked to **{}** on S.V.E.R: your level, faction and supporter roles follow it here.",
+                "This Discord account is linked to **{}** on S.V.E.R: your level, faction and supporter roles follow it here.",
                 a.username
             ),
             vec![],
@@ -163,7 +164,7 @@ async fn link_step(app: &App, user: &str, faction: Option<&str>) -> Res<Value> {
     )
 }
 fn birthday_step() -> Value {
-    json!({"content": "", "embeds": [step_embed(5, "🎂 When's your birthday?", "Set it for a shout-out and **2× XP** on your day, in your own time zone.\n\nYou can always set it later with `/birthday set` or on the role-select panel.".into(), 0xff_69b4)],
+    json!({"content": "", "embeds": [step_embed(5, "When's your birthday?", "Set it for a shout-out and **2× XP** on your day, in your own time zone.\n\nYou can always set it later with `/birthday set` or on the role-select panel.".into(), HOUSE)],
         "components": [row(vec![button("Set my birthday", 1, "bday:open:onb".into()), button("Skip", 2, "onb:skip".into())])]})
 }
 
@@ -209,8 +210,8 @@ pub(crate) async fn welcome(app: &App, user: &Value) -> Res<()> {
     // theirs to press.
     let mut body = json!({"allowed_mentions": {"parse": []}});
     if home::on(&settings, "welcome_post") {
-        let mut e = json!({"title": "Welcome to S.V.E.R! ⚔️", "color": 0x43_b581,
-            "description": format!("Hey <@{id}>, welcome to the community! 🎉")});
+        let mut e = json!({"title": "Welcome to S.V.E.R!", "color": HOUSE,
+            "description": format!("Hey <@{id}>, welcome to the community!")});
         if let Some(a) = user["avatar"].as_str() {
             e["thumbnail"] =
                 json!({"url": format!("https://cdn.discordapp.com/avatars/{id}/{a}.png")});
@@ -316,7 +317,7 @@ pub async fn left(app: &App, d: &Value) -> Res<()> {
     send(
         app,
         &channel,
-        json!({"embeds": [{"title": "👋 Member left", "description": text, "color": 0xed_4245}],
+        json!({"embeds": [{"title": "Member left", "description": text, "color": 0xed_4245}],
         "allowed_mentions": {"parse": []}}),
     )
     .await;
@@ -441,7 +442,7 @@ pub(super) async fn complete(app: &App, user: &str, name: &str) -> Res<Value> {
                 levels::emoji(Some(f)),
                 factions::title(f)
             ),
-            None => format!("⭐ {name} has joined the community!"),
+            None => format!("{name} has joined the community!"),
         };
         send(app, &channel, json!({"embeds": [{"title": title, "description": format!("Welcome to the community, <@{user}>!"),
             "color": levels::color(faction.as_deref())}], "allowed_mentions": {"parse": []}})).await;
@@ -449,10 +450,10 @@ pub(super) async fn complete(app: &App, user: &str, name: &str) -> Res<Value> {
     // Still undecided: the three buttons once more, to press whenever they like.
     Ok(update(
         if faction.is_none() && home::on(&settings, "factions_on") {
-            json!({"content": "🎉 You're all set! Welcome to S.V.E.R.\n\nWhen you're ready to pick a faction, press one here or use `/faction join`. It sets your rank names and the team your points count for.",
+            json!({"content": "You're all set! Welcome to S.V.E.R.\n\nWhen you're ready to pick a faction, press one here or use `/faction join`. It sets your rank names and the team your points count for.",
                 "embeds": [], "components": [faction_buttons()]})
         } else {
-            json!({"content": "🎉 You're all set! Welcome to S.V.E.R.", "embeds": [], "components": []})
+            json!({"content": "You're all set! Welcome to S.V.E.R.", "embeds": [], "components": []})
         },
     ))
 }
@@ -498,10 +499,10 @@ async fn panel(app: App, i: Interaction) -> Res<Value> {
     // The link buttons are the streamer panel's own (`str:link:`).
     let link = |p: &str, emoji: &str| json!({"type": 2, "style": 2, "label": format!("Link {}", platform_name(p)), "emoji": {"name": emoji}, "custom_id": format!("str:link:{p}")});
     let body = json!({"embeds": [
-            {"color": 0x9b_59b6, "title": "📺 Link your streaming accounts", "description": format!("Get go-live posts and streaming XP. Link your Discord to S.V.E.R first ({}/account, sign-in methods); for Twitch or Kick, connect it there too, so we know the channel is yours. Then press a button.", app.config.origin)},
-            {"color": 0xe7_4c3c, "title": "Choose your faction", "description": format!("Join the war! Earn points for your team and unlock your faction's ranks.\n\n{} **Myria**: strength and conquest\n{} **Aetheron**: knowledge and strategy\n{} **Glint**: creativity and energy", f("myria"), f("aetheron"), f("glint"))},
-            {"color": 0x34_98db, "title": "🔔 Notifications", "description": "🎁 **Free Games**: get pinged when free games are posted\n📺 **Stream alerts**: turn go-live posts for your linked accounts on or off"},
-            {"color": 0xff_69b4, "title": "🎂 Set your birthday", "description": "A shout-out and **2× XP** all day on your birthday."}],
+            {"color": HOUSE, "title": "Link your streaming accounts", "description": format!("Get go-live posts and streaming XP. Link your Discord to S.V.E.R first ({}/account, sign-in methods); for Twitch or Kick, connect it there too, so we know the channel is yours. Then press a button.", app.config.origin)},
+            {"color": HOUSE, "title": "Choose your faction", "description": format!("Join the war! Earn points for your team and unlock your faction's ranks.\n\n{} **Myria**: strength and conquest\n{} **Aetheron**: knowledge and strategy\n{} **Glint**: creativity and energy", f("myria"), f("aetheron"), f("glint"))},
+            {"color": HOUSE, "title": "Notifications", "description": "**Free Games**: get pinged when free games are posted\n**Stream alerts**: turn go-live posts for your linked accounts on or off"},
+            {"color": HOUSE, "title": "Set your birthday", "description": "A shout-out and **2× XP** all day on your birthday."}],
         "components": [
             row(vec![link("sver", "⚔️"), link("twitch", "💜"), link("kick", "💚")]),
             faction_buttons(),
@@ -533,9 +534,9 @@ async fn free_games_role(app: App, i: Interaction) -> Res<Value> {
         ));
     }
     Ok(private(if has {
-        "🎁 You won't be pinged for free games anymore."
+        "You won't be pinged for free games anymore."
     } else {
-        "🎁 You'll be pinged when free games are posted."
+        "You'll be pinged when free games are posted."
     }))
 }
 async fn alerts_toggle(app: &App, i: &Interaction) -> Res<Value> {
@@ -544,8 +545,8 @@ async fn alerts_toggle(app: &App, i: &Interaction) -> Res<Value> {
         .bind(&i.user).fetch_optional(&app.db).await?;
     Ok(private(match on {
         None => "You have no streaming accounts linked yet. Use the buttons above to link one.",
-        Some(true) => "📺 Go-live posts for your streams are on.",
-        Some(false) => "📺 Go-live posts for your streams are off.",
+        Some(true) => "Go-live posts for your streams are on.",
+        Some(false) => "Go-live posts for your streams are off.",
     }))
 }
 async fn panel_faction(app: App, i: Interaction) -> Res<Value> {
