@@ -97,6 +97,7 @@ async fn fake(
         ("GET", ["gamerpower"]) => {
             json!([{"title": "Steam Key (Steam) Giveaway", "status": "Active", "platforms": "PC, Steam", "open_giveaway_url": "https://gp.example/open/1", "worth": "$9.99", "end_date": "N/A"},
                 {"title": "Kept Game (Steam) Giveaway", "status": "Active", "platforms": "PC, Steam", "open_giveaway_url": "https://gp.example/open/2", "worth": "$4.99", "end_date": "N/A"},
+                {"title": "Epic Freebie! (Epic Games) Giveaway", "status": "Active", "platforms": "PC, Epic Games Store", "open_giveaway_url": "https://gp.example/open/4", "worth": "$24.99", "end_date": "N/A"},
                 {"title": "Uplay Gift (Ubisoft) Giveaway", "status": "Active", "platforms": "PC, Ubisoft", "open_giveaway_url": "https://gp.example/open/3", "worth": "N/A", "end_date": "N/A"}])
         }
         ("GET", ["steam", "search", "results", ..]) => {

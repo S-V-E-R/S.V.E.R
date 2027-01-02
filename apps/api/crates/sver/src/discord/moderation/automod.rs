@@ -233,8 +233,12 @@ fn wording(rule: &'static str, detail: String, restrict: bool, established: bool
 
 /// How long someone has to have been in the server to count as established, when staff haven't said.
 const TRUSTED_DAYS: i64 = 30;
-/// Here long enough that automod gives them the benefit of the doubt (Joe, January 2, 2027).
-fn established(s: &Map<String, Value>, d: &Value) -> bool {
+/// Here long enough, and through the welcome steps, so automod gives them the benefit of the doubt
+/// (Joe, January 2, 2027).
+fn established(s: &Map<String, Value>, d: &Value, roles: &[String]) -> bool {
+    if home::id(s, "community").is_some_and(|c| !roles.contains(&c)) {
+        return false;
+    }
     let days = home::number(s, "trusted_days").unwrap_or(TRUSTED_DAYS);
     joined(d).is_some_and(|at| Utc::now() - at > Duration::days(days))
 }
@@ -343,7 +347,7 @@ async fn check(
     }
     let lower = content.to_lowercase();
     let attached = d["attachments"].as_array().cloned().unwrap_or_default();
-    let established = established(s, d);
+    let established = established(s, d, &roles);
     // Chatting fast, loudly or twice is fine from them; a link or a file still counts, because that
     // is what a stolen account posts. Mass spam counts for everyone.
     let chatting = established && attached.is_empty() && urls(content).next().is_none();

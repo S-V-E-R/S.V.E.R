@@ -324,7 +324,7 @@ pub async fn restrictions(e: &Env) {
     };
     let nsfw = |id: &str| {
         json!({"id": id, "channel_id": "30", "guild_id": "900", "author": {"id": "962"},
-        "member": {"roles": ["252"], "joined_at": "2020-01-01T00:00:00Z"}, "content": "examplensfw", "attachments": []})
+        "member": {"roles": ["252"], "joined_at": (chrono::Utc::now() - chrono::Duration::days(5)).to_rfc3339()}, "content": "examplensfw", "attachments": []})
     };
     let restricted = "SELECT count(*) FROM discord_members WHERE discord_user='962' AND restricted_at IS NOT NULL";
 

@@ -143,8 +143,8 @@ fn plain_title(title: &str) -> &str {
         _ => t,
     }
 }
-/// GamerPower's active PC giveaways (games to keep). Epic's are read from Epic, and itch.io's are
-/// left out: there are too many small ones to ping people for.
+/// GamerPower's active PC giveaways (games to keep). Left out: itch.io's, too many small ones to ping
+/// people for, and small sites' standing freebies, which have no end.
 pub fn gamerpower(body: &Value) -> Vec<Game> {
     body.as_array()
         .into_iter()
@@ -152,10 +152,11 @@ pub fn gamerpower(body: &Value) -> Vec<Game> {
         .filter(|g| g["status"] == "Active")
         .filter_map(|g| {
             let on = g["platforms"].as_str().unwrap_or_default().to_lowercase();
-            if on.contains("epic") || on.contains("itch") {
+            if on.contains("itch") {
                 return None;
             }
             let store = [
+                ("epic", "epic"),
                 ("steam", "steam"),
                 ("gog", "gog"),
                 ("ubisoft", "ubisoft"),
@@ -169,6 +170,9 @@ pub fn gamerpower(body: &Value) -> Vec<Game> {
                 .as_str()
                 .and_then(|t| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").ok())
                 .map(|t| t.and_utc());
+            if store == "pc" && expires.is_none() {
+                return None;
+            }
             Some(Game {
                 store,
                 title: plain_title(g["title"].as_str()?).into(),
@@ -393,7 +397,7 @@ pub async fn free_games(app: &App) -> Res<()> {
             continue;
         }
         let new = sqlx::query("INSERT INTO discord_free_games(store,title,url,expires_at) SELECT $1,$2,$3,$4
-            WHERE NOT EXISTS(SELECT 1 FROM discord_free_games WHERE store=$1 AND (lower(title)=lower($2) OR (store<>'epic' AND url=$3))
+            WHERE NOT EXISTS(SELECT 1 FROM discord_free_games WHERE store=$1 AND (regexp_replace(lower(title),'[^[:alnum:]]','','g')=regexp_replace(lower($2),'[^[:alnum:]]','','g') OR (store<>'epic' AND url=$3))
                 AND (posted_at>now()-interval '30 days' OR coalesce(expires_at,posted_at+interval '180 days')>now()))
             ON CONFLICT(store,title) DO UPDATE SET url=$3,expires_at=$4,message_id=NULL,posted_at=now()")
             .bind(g.store).bind(&g.title).bind(&g.url).bind(g.expires).execute(&app.db).await?.rows_affected() == 1;
@@ -1195,10 +1199,11 @@ mod tests {
             giveaway("A (Ubisoft) Giveaway", "PC, Ubisoft"),
             giveaway("B (Epic Games) Giveaway", "PC, Epic Games Store"),
             giveaway("C (itch.io) Giveaway", "PC, Itch.io, DRM-Free"),
-            giveaway("D Giveaway", "PC, DRM-Free"),
+            giveaway("D (IndieGala) Giveaway", "PC, DRM-Free"),
+            json!({"title": "E Giveaway", "status": "Active", "platforms": "PC, DRM-Free", "open_giveaway_url": "https://x.test/2", "end_date": "2027-01-05 23:59:00"}),
         ]));
         let short: Vec<_> = found.iter().map(|g| (g.store, g.title.as_str())).collect();
-        assert_eq!(short, [("ubisoft", "A"), ("pc", "D")]);
+        assert_eq!(short, [("ubisoft", "A"), ("epic", "B"), ("pc", "E")]);
         let html = r#"<a data-ds-appid="12"></a><a data-ds-appid="12,13"></a><a data-ds-appid="12"></a><a data-ds-appid="9"></a>"#;
         assert_eq!(app_ids(html), ["12", "9"]);
     }
