@@ -1,0 +1,9 @@
+[Unit]
+Description=Tell the private Discord alerts channel that the nightly SVER database backup failed
+
+[Service]
+Type=oneshot
+# One line, root-only file: ALERT_WEBHOOK=<the channel's webhook address>
+EnvironmentFile=/opt/sver-rebuild/shared/alerts.env
+# The address is a secret, so curl reads it on stdin, not from its command line.
+ExecStart=/bin/sh -c 'printf "url = %%s\n" "$$ALERT_WEBHOOK" | curl -sSf -K - --retry 5 -o /dev/null --data-urlencode "content=The nightly database backup failed. See: journalctl -u sver-rebuild-backup"'

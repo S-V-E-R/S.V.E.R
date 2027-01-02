@@ -131,6 +131,13 @@ Except for sign-up alerts, staff alerts can't be turned off while someone holds 
 
 A browser has one push subscription, so staff push and viewer push share it and are saved separately. Turning off viewer push in settings keeps the browser's subscription while staff push still uses it, and that button shows whether this account saved viewer push for this browser. `/admin/take-it-down` shows how many of the signed-in admin's browsers get staff push, and says plainly when none do. When the push service reports a staff subscription gone (404/410), it is removed and the API logs `staff_push_event=subscription outcome=removed reason=gone`, with no account or endpoint.
 
+## Outage and backup alerts
+
+Joe, January 2, 2027: yes to both, but not as more GitHub email. They post to a private Discord channel through its webhook, because S.V.E.R's own push and email stop when the site is down.
+
+- **Site down:** `.github/workflows/site-check.yml` loads the home page and `/api/ready` from GitHub about every 15 minutes (GitHub can run it late). Three failed tries over about two minutes count as down. It posts once when the site goes down and once when it's back. The run itself never fails, so it sends no email. It needs the `ALERT_WEBHOOK` repository secret.
+- **Backup failed:** `sver-rebuild-backup.service` starts `infra/backup/sver-rebuild-backup-failed.service` when the nightly backup fails. It reads `ALERT_WEBHOOK` from a root-only file on the server. Not installed on the server yet. It doesn't notice a backup that never started, or a failed offsite copy.
+
 ## Data
 
 - **notifications:** recipient, type, grouping key, actors (up to a few, plus a count), target, read time, created time.

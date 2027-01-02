@@ -1,0 +1,67 @@
+name: Site check
+
+# Loads sver.tv from outside every 15 minutes and posts to a private Discord channel when it goes
+# down and when it's back. It never fails the run, so GitHub sends no email about it.
+# Needs the ALERT_WEBHOOK repository secret: that channel's webhook address.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+  # A change to this file tries the check, without posting.
+  pull_request:
+    paths: [.github/workflows/site-check.yml]
+
+permissions:
+  actions: read
+
+concurrency:
+  group: site-check-${{ github.ref }}
+
+jobs:
+  check:
+    name: sver.tv
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Three failed tries over about two minutes count as down, so a deploy's restart doesn't.
+      - name: Load the site
+        id: site
+        run: |
+          for try in 1 2 3; do
+            down=""
+            for path in / /api/ready; do
+              code=$(curl -sS -o /dev/null -m 20 -w '%{http_code}' "https://sver.tv$path") || true
+              echo "$path answered $code"
+              [ "$code" = 200 ] || down="$down $path answered $code."
+            done
+            [ -n "$down" ] || break
+            [ "$try" = 3 ] || sleep 50
+          done
+          echo "down=$down" >> "$GITHUB_OUTPUT"
+      - name: Post a change to Discord
+        id: post
+        if: github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          DOWN: ${{ steps.site.outputs.down }}
+          GH_TOKEN: ${{ github.token }}
+          WEBHOOK: ${{ secrets.ALERT_WEBHOOK }}
+        run: |
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/site-check.yml/runs?branch=main&status=success&per_page=1"
+          last=$(gh api "$runs" --jq '.workflow_runs[0].id // empty')
+          was=skipped
+          if [ -n "$last" ]; then
+            was=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$last/jobs" --jq '.jobs[0].steps[] | select(.name == "Site is down") | .conclusion')
+          fi
+          if [ -n "$DOWN" ] && [ "$was" != success ]; then text="sver.tv is down.$DOWN"
+          elif [ -z "$DOWN" ] && [ "$was" = success ]; then text="sver.tv is back."
+          else echo "Nothing changed."; exit 0; fi
+          if [ -z "$WEBHOOK" ]; then echo "::warning::ALERT_WEBHOOK is not set, so nobody was told: $text"; exit 0; fi
+          # The address is a secret, so it goes in on stdin, not on the command line.
+          jq -n --arg content "$text" '{content: $content}' > message.json
+          printf 'url = "%s"\n' "$WEBHOOK" | curl -sSf -K - --retry 3 -o /dev/null --json @message.json
+      # The next run reads whether this step ran, to post only when something changed. It is skipped
+      # when the post failed, so the next run tries again.
+      - name: Site is down
+        if: steps.site.outputs.down != '' && steps.post.outcome != 'failure'
+        run: echo "::warning::sver.tv is down."

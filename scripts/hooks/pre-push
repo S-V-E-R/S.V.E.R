@@ -1,0 +1,36 @@
+#!/bin/sh
+# Scans the commits about to be pushed for secrets and refuses the push if it finds one: pushing
+# publishes. Turn it on once per clone: git config core.hooksPath scripts/hooks
+set -eu
+version=8.30.1
+
+fetch() {
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) file=linux_x64.tar.gz sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+    MINGW*-x86_64 | MSYS*-x86_64) file=windows_x64.zip sum=d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e ;;
+    *) echo "Install gitleaks $version, then push again." >&2; exit 1 ;;
+  esac
+  mkdir -p "$dir"
+  curl -sSfL -o "$dir/$file" "https://github.com/gitleaks/gitleaks/releases/download/v$version/gitleaks_${version}_$file"
+  echo "$sum  $dir/$file" | sha256sum -c - >/dev/null
+  case "$file" in
+    *.zip) unzip -qo "$dir/$file" -d "$dir" ;;
+    *) tar -xzf "$dir/$file" -C "$dir" ;;
+  esac
+}
+
+gitleaks=gitleaks
+if ! command -v gitleaks >/dev/null; then
+  dir="$(git rev-parse --git-common-dir)/gitleaks-$version"
+  gitleaks="$dir/gitleaks"
+  [ -x "$gitleaks" ] || [ -x "$gitleaks.exe" ] || fetch
+fi
+
+# Git gives one line per ref: local ref, local commit, remote ref, remote commit. A deletion has no commit.
+while read -r _ commit _ _; do
+  case "$commit" in *[!0]*) ;; *) continue ;; esac
+  "$gitleaks" git --redact --no-banner --verbose --log-opts="$commit --not --remotes" . || {
+    echo "Push stopped: the secret scan failed or found something (see above). Nothing was published." >&2
+    exit 1
+  }
+done

@@ -3,6 +3,7 @@ Description=SVER rebuild PostgreSQL nightly backup (sver-rebuild-stage; the NAS 
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service
+OnFailure=sver-rebuild-backup-failed.service
 
 [Service]
 Type=oneshot

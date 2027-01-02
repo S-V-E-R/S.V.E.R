@@ -1,0 +1,61 @@
+name: Screenshots
+
+# Pictures of each public page a web pull request touches, at 1440 px and 390 px, taken again on
+# every push so they always show the latest version. They are one file on the run's page. This is
+# not a required check, so it never holds up a merge. Live data, signed out, read-only.
+on:
+  pull_request:
+    paths: [apps/web/**, "!apps/web/app/credits/credits.json", docs/design/mockups/**, scripts/screenshots.mjs, .github/workflows/screenshots.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screenshots-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pages:
+    name: Page pictures
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/web
+    env:
+      API_INTERNAL_ORIGIN: https://sver.tv
+      NEXT_TELEMETRY_DISABLED: "1"
+      PLAYWRIGHT: /tmp/playwright
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: apps/web/package.json
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      # Uses the Chrome that GitHub's runners come with; only the driver is installed.
+      - run: npm install --prefix "$PLAYWRIGHT" --ignore-scripts playwright-core@1.66.1
+      - name: Take the pictures
+        run: |
+          pnpm start --port 3000 > /tmp/web.log 2>&1 &
+          timeout 60 sh -c 'until curl -s -o /dev/null http://127.0.0.1:3000/about; do sleep 1; done'
+          node ../../scripts/screenshots.mjs "${{ github.event.pull_request.base.sha }}" /tmp/screenshots.html
+      - uses: actions/upload-artifact@v7
+        id: pictures
+        with:
+          path: /tmp/screenshots.html
+          archive: false
+          retention-days: 14
+          if-no-files-found: ignore
+      - if: steps.pictures.outputs.artifact-url != ''
+        run: echo "[Open the pictures]($URL)" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          URL: ${{ steps.pictures.outputs.artifact-url }}
