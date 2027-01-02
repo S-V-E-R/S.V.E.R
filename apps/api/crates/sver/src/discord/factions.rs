@@ -7,6 +7,7 @@ use super::{
     commands::{ANSWERED, Interaction, MANAGE_GUILD, defer, embed, finish, private, respond},
     home, levels, quests, role, send, sync,
 };
+use crate::discord::HOUSE;
 use crate::{App, profiles::Res};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
@@ -298,7 +299,7 @@ async fn stats(app: &App) -> Res<Value> {
         None => "All time (no season is running)".into(),
     };
     Ok(embed(
-        json!({"title": "Faction standings", "description": heading, "fields": fields, "color": 0x8b_9bb4}),
+        json!({"title": "Faction standings", "description": heading, "fields": fields, "color": HOUSE}),
         false,
     ))
 }
@@ -327,7 +328,7 @@ async fn leaderboard(app: &App) -> Res<Value> {
         format!("Top contributors · Season {}: {}", s.0, s.1)
     });
     Ok(embed(
-        json!({"title": heading, "description": lines.join("\n"), "color": 0x8b_9bb4}),
+        json!({"title": heading, "description": lines.join("\n"), "color": HOUSE}),
         false,
     ))
 }
@@ -348,7 +349,7 @@ async fn territories(app: &App) -> Res<Value> {
         })
         .collect();
     Ok(embed(
-        json!({"title": "Territories", "description": lines.join("\n"), "color": 0x8b_9bb4}),
+        json!({"title": "Territories", "description": lines.join("\n"), "color": HOUSE}),
         false,
     ))
 }
@@ -388,12 +389,12 @@ pub async fn end(app: &App, due_only: bool) -> Res<Option<(i32, String, Option<S
         let points = |f: &str| totals.iter().find(|t| t.0 == f).map_or(0, |t| t.1);
         let line = match &won {
             Some(f) => format!(
-                "🏆 **{name}** (Season {number}) has ended. {} **{}** wins with {} points, and earns ×1.5 XP for 14 days!",
+                "**{name}** (Season {number}) has ended. {} **{}** wins with {} points, and earns ×1.5 XP for 14 days!",
                 levels::emoji(Some(f)),
                 title(f),
                 card::thousands(points(f))
             ),
-            None => format!("🏆 **{name}** (Season {number}) has ended with no single winner."),
+            None => format!("**{name}** (Season {number}) has ended with no single winner."),
         };
         send(
             app,
@@ -496,7 +497,7 @@ async fn holiday(app: &App, i: &Interaction) -> Res<Value> {
                 })
                 .collect();
             Ok(embed(
-                json!({"title": "Faction holidays", "description": lines.join("\n"), "color": 0x8b_9bb4}),
+                json!({"title": "Faction holidays", "description": lines.join("\n"), "color": HOUSE}),
                 true,
             ))
         }

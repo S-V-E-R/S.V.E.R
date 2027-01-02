@@ -3,6 +3,7 @@
 //! from everyone else by default.
 use super::{call, home};
 use crate::App;
+use crate::discord::HOUSE;
 use reqwest::Method;
 use serde_json::{Value, json};
 
@@ -337,7 +338,10 @@ const HELP: &[(&str, &[&str])] = &[
             "wow",
         ],
     ),
-    ("Streamers", &["alerts", "streamer", "schedule", "collab"]),
+    (
+        "Streamers",
+        &["live", "alerts", "streamer", "schedule", "collab"],
+    ),
     ("Help and tools", &["ticket", "remind", "c", "help"]),
 ];
 fn help(i: &Interaction) -> Value {
@@ -381,7 +385,7 @@ fn help(i: &Interaction) -> Value {
     }
     embed(
         json!({"title": "S.V.E.R bot", "description": "New here? Start with `/faction join` and `/rank`. Need a person? `/ticket` reaches the moderators.",
-            "fields": fields, "color": 0x8b_9bb4}),
+            "fields": fields, "color": HOUSE}),
         true,
     )
 }

@@ -5,6 +5,7 @@ use super::{
     alert_team, button, created, dm, done, embed, field, form, log, minutes, missing, needs, note,
     post, row, update,
 };
+use crate::discord::HOUSE;
 use crate::{
     App,
     discord::{
@@ -302,15 +303,15 @@ pub(super) async fn act(
         .minutes()
         .map_or(String::new(), |m| format!(" for {}", span(m)));
     let told = match act {
-        Act::Warn => Some("⚠️ You've been warned on the S.V.E.R server.".to_string()),
-        Act::Mute(_) => Some(format!("🔇 You've been muted on the S.V.E.R server{length}.")),
-        Act::Kick => Some("👢 You've been kicked from the S.V.E.R server.".into()),
+        Act::Warn => Some("You've been warned on the S.V.E.R server.".to_string()),
+        Act::Mute(_) => Some(format!("You've been muted on the S.V.E.R server{length}.")),
+        Act::Kick => Some("You've been kicked from the S.V.E.R server.".into()),
         Act::Ban(m) => Some(format!(
-            "⛔ You've been banned from the S.V.E.R server{}.",
+            "You've been banned from the S.V.E.R server{}.",
             if m.is_some() { &length } else { " for good" }
         )),
         Act::Softban => Some(
-            "👢 You've been removed from the S.V.E.R server and your recent messages deleted. You may rejoin.".into(),
+            "You've been removed from the S.V.E.R server and your recent messages deleted. You may rejoin.".into(),
         ),
         Act::Unmute => None,
     };
@@ -1040,7 +1041,7 @@ pub(super) async fn component(
         }
         ("raid", "unlock") => match unlock(app, number, Some(by)).await? {
             Some(n) => update(
-                json!({"content": format!("🔓 Server unlocked by <@{by}> ({n} channel(s))."), "components": []}),
+                json!({"content": format!("Server unlocked by <@{by}> ({n} channel(s))."), "components": []}),
             ),
             None => private("The server is already unlocked."),
         },
@@ -1049,7 +1050,7 @@ pub(super) async fn component(
                 .bind(number).fetch_optional(&app.db).await?;
             match at {
                 Some(at) => update(
-                    json!({"content": format!("⏰ The server unlocks {}; set by <@{by}>.", ago(at)), "components": []}),
+                    json!({"content": format!("The server unlocks {}; set by <@{by}>.", ago(at)), "components": []}),
                 ),
                 None => private("The server is already unlocked, or an unlock is already set."),
             }
@@ -1089,7 +1090,7 @@ pub(super) async fn component(
                 .await;
             });
             update(
-                json!({"content": format!("🔨 Banning {count} recent join(s), started by <@{}>. The server stays locked until unlocked.", i.user),
+                json!({"content": format!("Banning {count} recent join(s), started by <@{}>. The server stays locked until unlocked.", i.user),
                 "components": [row(vec![
                     button("Unlock server", 3, format!("mod:raid:unlock:{number}")),
                     button("Unlock in 30 min", 2, format!("mod:raid:auto:{number}")),
@@ -1098,7 +1099,7 @@ pub(super) async fn component(
         }
         ("new", "approve") => match release(app, h, target, by).await? {
             Ok(()) => update(
-                json!({"content": format!("✅ <@{target}> approved by <@{by}>."), "components": []}),
+                json!({"content": format!("<@{target}> approved by <@{by}>."), "components": []}),
             ),
             Err(why) => private(why),
         },
@@ -1248,7 +1249,7 @@ pub(super) async fn panel(app: &App, h: &Home, i: &Interaction) -> Res<Value> {
         })
         .collect();
     Ok(
-        json!({"type": 4, "data": {"flags": 64, "embeds": [{"title": "Mod panel", "color": 0x58_65F2,
+        json!({"type": 4, "data": {"flags": 64, "embeds": [{"title": "Mod panel", "color": HOUSE,
         "description": format!("<@{user}>"), "fields": fields}], "components": [row(actions)], "allowed_mentions": {"parse": []}}}),
     )
 }
@@ -1300,7 +1301,7 @@ pub(super) async fn command(app: &App, h: &Home, i: &Interaction) -> Res<Value> 
         } else {
             lines.join("\n")
         };
-        json!({"type": 4, "data": {"flags": 64, "embeds": [embed(title, 0x58_65F2, description)], "allowed_mentions": {"parse": []}}})
+        json!({"type": 4, "data": {"flags": 64, "embeds": [embed(title, HOUSE, description)], "allowed_mentions": {"parse": []}}})
     };
     Ok(match (sub, user) {
         ("warnings", Some(user)) => list("Active strikes", cases(app, user, "warnings").await?),
@@ -1316,7 +1317,7 @@ pub(super) async fn command(app: &App, h: &Home, i: &Interaction) -> Res<Value> 
                 app,
                 h,
                 "Note added",
-                0x58_65F2,
+                HOUSE,
                 format!("<@{by}> added a note about <@{user}>."),
             )
             .await;
@@ -1408,7 +1409,7 @@ pub(super) async fn command(app: &App, h: &Home, i: &Interaction) -> Res<Value> 
                 app,
                 h,
                 "Protected roles",
-                0x58_65F2,
+                HOUSE,
                 format!("<@{by}>: {sub} <@&{role}>."),
             )
             .await;
@@ -1437,11 +1438,11 @@ pub(super) async fn command(app: &App, h: &Home, i: &Interaction) -> Res<Value> 
                         post(
                             app,
                             c,
-                            json!({"content": "🔒 This channel has been locked by a moderator."}),
+                            json!({"content": "This channel has been locked by a moderator."}),
                         )
                         .await;
                     }
-                    private(format!("🔒 Locked {n} channel(s){until}."))
+                    private(format!("Locked {n} channel(s){until}."))
                 }
                 Err(why) => private(why),
             }
@@ -1460,7 +1461,7 @@ pub(super) async fn command(app: &App, h: &Home, i: &Interaction) -> Res<Value> 
                         format!("<@{by}> unlocked {n} channel(s)."),
                     )
                     .await;
-                    private(format!("🔓 Unlocked {n} channel(s)."))
+                    private(format!("Unlocked {n} channel(s)."))
                 }
                 None => private("Nothing is locked there."),
             }
@@ -1579,7 +1580,7 @@ async fn bantrap(app: &App, h: &Home, i: &Interaction) -> Res<Value> {
                 )
                 .await;
                 private(format!(
-                    "⚠️ The ban trap is armed in <#{c}>. It applies to staff too."
+                    "The ban trap is armed in <#{c}>. It applies to staff too."
                 ))
             }
             None => private("Pick the channel."),
@@ -1596,7 +1597,7 @@ async fn bantrap(app: &App, h: &Home, i: &Interaction) -> Res<Value> {
                     "Discord refused. Check the bot can manage channels.",
                 ));
             };
-            post(app, &c, json!({"content": "⚠️ **Do not type in this channel.** Posting here means an immediate ban and removal of your recent messages."})).await;
+            post(app, &c, json!({"content": "**Do not type in this channel.** Posting here means an immediate ban and removal of your recent messages."})).await;
             set(Some(&c)).await?;
             note(
                 app,
@@ -1622,7 +1623,7 @@ async fn bantrap(app: &App, h: &Home, i: &Interaction) -> Res<Value> {
         }
         _ => private(match home::id(&h.s, "ban_trap") {
             Some(c) => format!(
-                "⚠️ The ban trap is armed in <#{c}>. Anyone but the server owner who posts there is banned."
+                "The ban trap is armed in <#{c}>. Anyone but the server owner who posts there is banned."
             ),
             None => "The ban trap is off.".into(),
         }),

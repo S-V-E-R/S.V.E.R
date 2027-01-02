@@ -3,6 +3,7 @@
 //! page, temporary voice rooms (deleted once empty: the legacy bot never deleted them), custom
 //! commands (`/command`, `/c`) and embeds (`/embed`).
 use super::{button, field, form, name_of, row, text, update};
+use crate::discord::HOUSE;
 use crate::discord::{
     call,
     commands::{ANSWERED, Interaction, MANAGE_GUILD, embed, private, say},
@@ -122,10 +123,10 @@ async fn suggest(
     };
     Ok(Some(
         // Only the text above an embed notifies anyone.
-        json!({"content": format!("<@{}>, can you help?", m.discord_user), "embeds": [{"title": "🎓 Mentor match!", "color": 0x34_98db,
+        json!({"content": format!("<@{}>, can you help?", m.discord_user), "embeds": [{"title": "Mentor match!", "color": HOUSE,
             "description": format!("<@{mentee}> is looking for help with: **{help_with}**\n\n**Suggested mentor:** <@{}>\n**Specialties:** {}\n**Platforms:** {}",
                 m.discord_user, m.specialties.join(", "), m.platforms.join(", ")),
-            "footer": {"text": format!("S.V.E.R bot • Match #{id} • only the mentor can answer")}}],
+            "footer": {"text": format!("S.V.E.R · Match #{id} · only the mentor can answer")}}],
         "components": [row(vec![button("Accept", 3, format!("mentor:accept:{id}")), button("Pass", 2, format!("mentor:pass:{id}"))])],
         "allowed_mentions": {"users": [m.discord_user]}}),
     ))
@@ -166,11 +167,11 @@ async fn mentor(app: App, i: Interaction) -> Res<Value> {
                 if let Some(a) = &availability {
                     text.push_str(&format!("\n**Available:** {a}"));
                 }
-                post_in(&app, help, &format!("🎓 New mentor: {}", name_of(&i)), json!({"embeds": [{"title": "🎓 New mentor available!", "description": text, "color": 0x2e_cc71}],
+                post_in(&app, help, &format!("New mentor: {}", name_of(&i)), json!({"embeds": [{"title": "New mentor available!", "description": text, "color": 0x2e_cc71}],
                     "allowed_mentions": {"parse": []}})).await;
             }
             Ok(private(format!(
-                "🎓 You're a mentor now. Specialties: **{}**",
+                "You're a mentor now. Specialties: **{}**",
                 specialties.join(", ")
             )))
         }
@@ -198,9 +199,9 @@ async fn mentor(app: App, i: Interaction) -> Res<Value> {
                     "No mentor matching that is free right now. Try wider words, or check back later.",
                 ));
             };
-            post_in(&app, &help, "🎓 Mentor match", body).await;
+            post_in(&app, &help, "Mentor match", body).await;
             Ok(private(
-                "🎓 We found a mentor and let them know. You'll be mentioned in <#{help}> when they answer.",
+                "We found a mentor and let them know. You'll be mentioned in <#{help}> when they answer.",
             ))
         }
         // A mentee out of an unanswered request or a mentorship that went quiet.
@@ -211,11 +212,11 @@ async fn mentor(app: App, i: Interaction) -> Res<Value> {
                 return Ok(private("You have no mentorship to leave."));
             };
             if let Some(t) = thread {
-                send(&app, &t, json!({"content": format!("🎓 <@{}> has ended this mentorship. Thanks for helping, <@{mentor}>.", i.user),
+                send(&app, &t, json!({"content": format!("<@{}> has ended this mentorship. Thanks for helping, <@{mentor}>.", i.user),
                     "allowed_mentions": {"users": [mentor]}})).await;
             }
             Ok(private(
-                "🎓 That's ended. Ask for someone else any time with `/mentor request`.",
+                "That's ended. Ask for someone else any time with `/mentor request`.",
             ))
         }
         Some("stepdown") => {
@@ -237,16 +238,16 @@ async fn mentor(app: App, i: Interaction) -> Res<Value> {
             let mentees: Vec<(String, Option<String>)> = sqlx::query_as("UPDATE discord_mentorships SET status='cancelled',completed_at=now() WHERE mentor=$1 AND status IN ('pending','active') RETURNING mentee,thread_id")
                 .bind(&i.user).fetch_all(&app.db).await?;
             for (mentee, thread) in mentees {
-                let body = json!({"content": format!("🎓 <@{mentee}>, <@{}> has stepped down as a mentor. Ask for someone else with `/mentor request`.", i.user),
+                let body = json!({"content": format!("<@{mentee}>, <@{}> has stepped down as a mentor. Ask for someone else with `/mentor request`.", i.user),
                     "allowed_mentions": {"users": [mentee]}});
                 match (&thread, &help) {
                     (Some(t), _) => send(&app, t, body).await,
-                    (None, Some(h)) => post_in(&app, h, "🎓 Mentor stepped down", body).await,
+                    (None, Some(h)) => post_in(&app, h, "Mentor stepped down", body).await,
                     _ => None,
                 };
             }
             Ok(private(
-                "🎓 You've stepped down as a mentor, and anyone you were helping has been told. Thank you! `/mentor signup` brings you back.",
+                "You've stepped down as a mentor, and anyone you were helping has been told. Thank you! `/mentor signup` brings you back.",
             ))
         }
         Some("complete") => {
@@ -255,7 +256,7 @@ async fn mentor(app: App, i: Interaction) -> Res<Value> {
                 .bind(&i.user).bind(mentee).execute(&app.db).await?.rows_affected();
             Ok(if done > 0 {
                 say(format!(
-                    "🎉 <@{}>'s mentorship of <@{mentee}> is complete. Great work!",
+                    "<@{}>'s mentorship of <@{mentee}> is complete. Great work!",
                     i.user
                 ))
             } else {
@@ -284,7 +285,7 @@ async fn mentor(app: App, i: Interaction) -> Res<Value> {
                     let games = if m.games.is_empty() {
                         String::new()
                     } else {
-                        format!(" · 🎮 {}", m.games.join(", "))
+                        format!(" · {}", m.games.join(", "))
                     };
                     let when = m
                         .availability
@@ -300,7 +301,7 @@ async fn mentor(app: App, i: Interaction) -> Res<Value> {
                 })
                 .collect();
             Ok(embed(
-                json!({"title": "🎓 Mentors", "description": lines.join("\n"), "color": 0x34_98db}),
+                json!({"title": "Mentors", "description": lines.join("\n"), "color": HOUSE}),
                 false,
             ))
         }
@@ -328,7 +329,7 @@ async fn mentor_answer(app: App, i: Interaction) -> Res<Value> {
         // A new post, because an edit notifies nobody.
         let next = suggest(&app, &mentee, &help_with, platform.as_deref()).await?;
         let body = next.unwrap_or_else(|| {
-            json!({"content": format!("🎓 <@{mentee}>, no mentor is free for **{help_with}** right now. Try `/mentor request` again later."),
+            json!({"content": format!("<@{mentee}>, no mentor is free for **{help_with}** right now. Try `/mentor request` again later."),
                 "allowed_mentions": {"users": [mentee]}})
         });
         if let Some(c) = &i.channel {
@@ -385,7 +386,7 @@ async fn mentor_answer(app: App, i: Interaction) -> Res<Value> {
     }
     let place = thread.map(|t| format!(" in <#{t}>")).unwrap_or_default();
     Ok(update(
-        json!({"content": format!("✅ <@{mentor}> is mentoring <@{mentee}>{place}."), "embeds": [], "components": [],
+        json!({"content": format!("<@{mentor}> is mentoring <@{mentee}>{place}."), "embeds": [], "components": [],
         "allowed_mentions": {"parse": []}}),
     ))
 }
@@ -416,7 +417,7 @@ async fn thread(app: App, i: Interaction) -> Res<Value> {
             format!("Threads can be made in {}.", names.join(", "))
         }));
     }
-    let hello = format!("Started by <@{}>. Welcome! 👋", i.user);
+    let hello = format!("Started by <@{}>. Welcome!", i.user);
     let forum = matches!(call(&app, Method::GET, &format!("/channels/{channel}"), None).await, Some((200, c)) if c["type"] == 15);
     let made = if forum {
         created(call(&app, Method::POST, &format!("/channels/{channel}/threads"),
@@ -940,7 +941,7 @@ async fn custom(app: &App, i: &Interaction) -> Res<Value> {
                 .map(|(n, u)| format!("`{n}` · used {u} times"))
                 .collect();
             Ok(embed(
-                json!({"title": "Custom commands", "description": lines.join("\n"), "color": 0x8b_9bb4}),
+                json!({"title": "Custom commands", "description": lines.join("\n"), "color": HOUSE}),
                 true,
             ))
         }
@@ -1117,7 +1118,7 @@ async fn embed_saved(app: App, i: Interaction) -> Res<Value> {
         _ => false,
     };
     Ok(private(if done {
-        "✅ Done."
+        "Done."
     } else {
         "Discord refused that embed. Check the channel, and that every part is a valid embed field."
     }))

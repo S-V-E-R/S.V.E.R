@@ -9,6 +9,7 @@
 //! - **WoW and Chromely** (`/wow`) against the Chromely API (`CHROMELY_API_URL`), and speedrun
 //!   record posts from a webhook signed with `CHROMELY_WEBHOOK_SECRET`.
 use super::{field, form};
+use crate::discord::HOUSE;
 use crate::discord::{
     call,
     commands::{ANSWERED, Interaction, embed, private},
@@ -407,18 +408,18 @@ pub async fn free_games(app: &App) -> Res<()> {
         let ends = g.expires.map_or("Limited time".into(), |t| {
             format!("<t:{}:f>", t.timestamp())
         });
-        let mut e = json!({"author": {"name": format!("🎮 Free on {}", store_name(g.store))}, "title": g.title, "url": g.url,
-            "color": match g.store { "epic" => 0x00_78f2, "steam" => 0x1b_2838, "gog" => 0x86_328a, _ => 0x2e_cc71 },
-            "fields": [{"name": "💰 Price", "value": g.price.as_ref().map_or("**FREE**".into(), |p| format!("~~{p}~~ → **FREE**")), "inline": true},
-                {"name": "⏰ Ends", "value": ends, "inline": true},
-                {"name": "🏪 Store", "value": store_name(g.store), "inline": true}],
-            "footer": {"text": "S.V.E.R bot • Free games"}});
+        let mut e = json!({"author": {"name": format!("Free on {}", store_name(g.store))}, "title": g.title, "url": g.url,
+            "color": HOUSE,
+            "fields": [{"name": "Price", "value": g.price.as_ref().map_or("**FREE**".into(), |p| format!("~~{p}~~ → **FREE**")), "inline": true},
+                {"name": "Ends", "value": ends, "inline": true},
+                {"name": "Store", "value": store_name(g.store), "inline": true}],
+            "footer": {"text": "S.V.E.R · Free games"}});
         if let Some(i) = &g.image {
             e["image"] = json!({"url": i});
         }
         let mut body = json!({"embeds": [e], "allowed_mentions": {"parse": []}});
         if let (true, Some(r)) = (first, &ping) {
-            body["content"] = json!(format!("<@&{r}> 🎉 Free game alert!"));
+            body["content"] = json!(format!("<@&{r}> Free game alert!"));
             body["allowed_mentions"] = json!({"roles": [r]});
         }
         match send(app, &channel, body).await {
@@ -467,7 +468,7 @@ async fn free_now(app: &App) -> Res<Value> {
         })
         .collect();
     Ok(embed(
-        json!({"title": "🎮 Free games right now", "color": 0x2e_cc71, "description": lines.join("\n")}),
+        json!({"title": "Free games right now", "color": HOUSE, "description": lines.join("\n")}),
         true,
     ))
 }
@@ -531,11 +532,11 @@ pub async fn github(State(app): State<App>, headers: HeaderMap, body: Bytes) -> 
     } else if lower.contains("chromely") {
         0x00_70dd
     } else {
-        0xe7_4c3c
+        HOUSE
     };
-    let post = json!({"embeds": [{"author": {"name": repo}, "title": format!("📦 {tag} — {name}"), "url": r["html_url"],
+    let post = json!({"embeds": [{"author": {"name": repo}, "title": format!("{tag} · {name}"), "url": r["html_url"],
         "description": if text.is_empty() { "No notes." } else { text.as_str() }, "color": color,
-        "timestamp": r["published_at"], "footer": {"text": "S.V.E.R bot • GitHub release"}}], "allowed_mentions": {"parse": []}});
+        "timestamp": r["published_at"], "footer": {"text": "S.V.E.R · GitHub release"}}], "allowed_mentions": {"parse": []}});
     match send(&app, &channel, post).await {
         Some(_) => StatusCode::NO_CONTENT,
         // GitHub retries a failed delivery.
@@ -578,7 +579,7 @@ fn class_color(class: &str) -> u32 {
         "druid" => 0xff_7d0a,
         "demon hunter" => 0xa3_30c9,
         "evoker" => 0x33_937f,
-        _ => 0x58_65f2,
+        _ => HOUSE,
     }
 }
 /// The first of `keys` that's a non-empty string (Chromely names some fields two ways).
@@ -598,26 +599,25 @@ fn character_card(c: &Value) -> Value {
     let class = s(c, &["class", "className"]).unwrap_or_default();
     let mut fields = Vec::new();
     if let (Some(race), false) = (s(c, &["race"]), class.is_empty()) {
-        fields.push(json!({"name": "🏰 Race and class", "value": format!("{race} {class}"), "inline": true}));
+        fields.push(
+            json!({"name": "Race and class", "value": format!("{race} {class}"), "inline": true}),
+        );
     }
     if let Some(l) = c["level"].as_i64() {
-        fields.push(json!({"name": "📊 Level", "value": l.to_string(), "inline": true}));
+        fields.push(json!({"name": "Level", "value": l.to_string(), "inline": true}));
     }
     if let Some(n) = c["totalRuns"].as_i64() {
-        fields.push(json!({"name": "🏆 Runs", "value": n.to_string(), "inline": true}));
+        fields.push(json!({"name": "Runs", "value": n.to_string(), "inline": true}));
     }
     if !c["bestTime"].is_null() {
-        fields.push(
-            json!({"name": "⚡ Best time", "value": seconds(&c["bestTime"]), "inline": true}),
-        );
+        fields.push(json!({"name": "Best time", "value": seconds(&c["bestTime"]), "inline": true}));
     }
     if !c["averageTime"].is_null() {
-        fields.push(
-            json!({"name": "📈 Average", "value": seconds(&c["averageTime"]), "inline": true}),
-        );
+        fields
+            .push(json!({"name": "Average", "value": seconds(&c["averageTime"]), "inline": true}));
     }
     let mut e = json!({"title": format!("{} — {}", s(c, &["name", "characterName"]).unwrap_or("Character"), s(c, &["realm"]).unwrap_or("")),
-        "color": class_color(class), "fields": fields, "footer": {"text": "S.V.E.R bot • Chromely"}});
+        "color": class_color(class), "fields": fields, "footer": {"text": "S.V.E.R · Chromely"}});
     if let Some(a) = s(c, &["avatarUrl", "avatar"]) {
         e["thumbnail"] = json!({"url": a});
     }
@@ -641,22 +641,22 @@ fn leaderboard_card(entries: &[Value], milestone: Option<i64>) -> Value {
                 .map(|c| format!(" — {c}"))
                 .unwrap_or_default();
             format!(
-                "{medal} ⚡ {}  {}{realm}{class}",
+                "{medal} {}  {}{realm}{class}",
                 seconds(time_of(e)),
                 s(e, &["name", "characterName"]).unwrap_or("Unknown")
             )
         })
         .collect();
     let title = match milestone {
-        Some(m) => format!("🏆 WoW speedrun leaderboard — level {m}"),
-        None => "🏆 WoW speedrun leaderboard".into(),
+        Some(m) => format!("WoW speedrun leaderboard · level {m}"),
+        None => "WoW speedrun leaderboard".into(),
     };
     let description = if lines.is_empty() {
         "*No entries yet.*".to_string()
     } else {
         lines.join("\n")
     };
-    json!({"title": title, "description": description, "color": 0xff_d700, "footer": {"text": "S.V.E.R bot • Chromely"}})
+    json!({"title": title, "description": description, "color": HOUSE, "footer": {"text": "S.V.E.R · Chromely"}})
 }
 async fn leaderboard(app: &App, api: &str, milestone: Option<i64>) -> Vec<Value> {
     let m = milestone.map(|m| m.to_string());
@@ -850,17 +850,17 @@ async fn wow(app: App, i: Interaction) -> Res<Value> {
                                 .map(|x| format!(" ({x})"))
                                 .unwrap_or_default()
                         ),
-                        format!("⚡ Time: **{}**", seconds(time_of(r))),
+                        format!("Time: **{}**", seconds(time_of(r))),
                     ];
                     if let Some(c) = s(r, &["class", "className"]) {
-                        d.push(format!("⚔️ Class: {c}"));
+                        d.push(format!("Class: {c}"));
                     }
                     d.join("\n")
                 }
                 None => "*No world record yet.*".into(),
             };
             Ok(embed(
-                json!({"title": format!("🏆 World record — level {m}"), "description": description, "color": 0xff_d700}),
+                json!({"title": format!("World record · level {m}"), "description": description, "color": HOUSE}),
                 false,
             ))
         }
@@ -884,7 +884,7 @@ async fn wow(app: App, i: Interaction) -> Res<Value> {
                 _ => "*No rival data yet.*".into(),
             };
             Ok(embed(
-                json!({"title": "⚔️ Rivals", "description": description, "color": 0xe7_4c3c}),
+                json!({"title": "Rivals", "description": description, "color": HOUSE}),
                 false,
             ))
         }
@@ -900,7 +900,7 @@ async fn submitted(app: App, i: Interaction) -> Res<Value> {
         Utc::now().timestamp(),
     ) {
         Ok(run) => run,
-        Err(why) => return Ok(private(format!("❌ {why}"))),
+        Err(why) => return Ok(private(why)),
     };
     let answer = app
         .http
@@ -916,7 +916,7 @@ async fn submitted(app: App, i: Interaction) -> Res<Value> {
             let message = body["message"]
                 .as_str()
                 .unwrap_or("Run submitted to the leaderboard!");
-            ("accepted", None, format!("✅ {message}"))
+            ("accepted", None, message.to_string())
         }
         Ok(r) => {
             let code = r.status().as_u16();
@@ -926,11 +926,7 @@ async fn submitted(app: App, i: Interaction) -> Res<Value> {
                 .or(body["error"].as_str())
                 .map(String::from)
                 .unwrap_or_else(|| format!("Chromely answered {code}."));
-            (
-                "rejected",
-                Some(why.clone()),
-                format!("❌ Run refused: {why}"),
-            )
+            ("rejected", Some(why.clone()), format!("Run refused: {why}"))
         }
         Err(_) => (
             "error",
@@ -962,7 +958,7 @@ async fn rival(app: App, i: Interaction) -> Res<Value> {
     let string = match answer {
         Ok(r) if r.status().as_u16() == 404 => {
             return Ok(private(format!(
-                "❌ **{name}** wasn't found, or has no finished runs."
+                "**{name}** wasn't found, or has no finished runs."
             )));
         }
         Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().and_then(|b| {
@@ -1043,7 +1039,7 @@ async fn record(app: &App, data: &Value) -> Res<()> {
         String::new(),
     ];
     if !data["time"].is_null() {
-        lines.push(format!("⚡ Time: **{}**", seconds(&data["time"])));
+        lines.push(format!("Time: **{}**", seconds(&data["time"])));
     }
     let previous = if data["previousTime"].is_null() {
         &data["previousRecord"]
@@ -1051,16 +1047,16 @@ async fn record(app: &App, data: &Value) -> Res<()> {
         &data["previousTime"]
     };
     if !previous.is_null() {
-        lines.push(format!("📉 Previous: {}", seconds(previous)));
+        lines.push(format!("Previous: {}", seconds(previous)));
     }
     if let Some(d) = s(data, &["dungeon"]) {
-        lines.push(format!("🏰 Dungeon: {d}"));
+        lines.push(format!("Dungeon: {d}"));
     }
     if let Some(c) = s(data, &["class", "className"]) {
-        lines.push(format!("⚔️ Class: {c}"));
+        lines.push(format!("Class: {c}"));
     }
-    let post = json!({"embeds": [{"title": "🏆 NEW SPEEDRUN RECORD!", "description": lines.join("\n"), "color": 0xff_d700,
-        "footer": {"text": "S.V.E.R bot • Chromely"}}], "allowed_mentions": {"parse": []}});
+    let post = json!({"embeds": [{"title": "New speedrun record", "description": lines.join("\n"), "color": HOUSE,
+        "footer": {"text": "S.V.E.R · Chromely"}}], "allowed_mentions": {"parse": []}});
     if let Some(chat) = home::id(&settings, "game_chat")
         && let Some((t, false)) = thread_for(app, &chat, "wow", "WoW Speedruns", &post).await
         && send(app, &t, post.clone()).await.is_none()
@@ -1077,7 +1073,7 @@ async fn record(app: &App, data: &Value) -> Res<()> {
             app,
             &forum,
             "wow_leaderboard",
-            "📊 WoW speedrun leaderboard",
+            "WoW speedrun leaderboard",
             &board,
         )
         .await

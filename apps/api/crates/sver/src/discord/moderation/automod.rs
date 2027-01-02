@@ -128,7 +128,7 @@ pub(super) async fn deleted(
             )
         };
         let text = format!(
-            "{text}\nThe bot keeps copies for a day, so it can't say who wrote it or what it said."
+            "{text}\nThe bot keeps copies for a week, so it can't say who wrote it or what it said."
         );
         let body = json!({"embeds": [super::embed("Old message deleted", 0x95_A5A6, text)]});
         super::log_in(app, h, "message_log", body).await;
@@ -948,7 +948,7 @@ async fn safety(
     Ok(())
 }
 
-/// Unanswered support questions, and what's past keeping: messages after a day (30 days once
+/// Unanswered support questions, and what's past keeping: messages after a week (30 days once
 /// deleted), joins after a day, signals and questions after 30 days.
 pub(super) async fn tick(app: &App, h: &Home) -> Res<()> {
     if home::opted(&h.s, "support_guard")
@@ -972,7 +972,7 @@ pub(super) async fn tick(app: &App, h: &Home) -> Res<()> {
     }
     // ponytail: a bounded delete each tick; a nightly job if these tables ever grow large.
     for sql in [
-        "DELETE FROM discord_messages WHERE id IN (SELECT id FROM discord_messages WHERE (deleted_at IS NULL AND created_at<now()-interval '1 day') OR deleted_at<now()-interval '30 days' LIMIT 1000)",
+        "DELETE FROM discord_messages WHERE id IN (SELECT id FROM discord_messages WHERE (deleted_at IS NULL AND created_at<now()-interval '7 days') OR deleted_at<now()-interval '30 days' LIMIT 1000)",
         "DELETE FROM discord_joins WHERE joined_at<now()-interval '1 day'",
         "DELETE FROM discord_signals WHERE created_at<now()-interval '30 days'",
         "DELETE FROM discord_questions WHERE asked_at<now()-interval '30 days'",

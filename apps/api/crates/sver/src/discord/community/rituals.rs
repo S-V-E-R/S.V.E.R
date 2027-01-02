@@ -3,6 +3,7 @@
 //! year and a post), seasonal events announced once at the start and once at the end, and
 //! spotlights and hero nominations (`/rituals`).
 use super::{field, form, name_of, text, updating};
+use crate::discord::HOUSE;
 use crate::discord::{
     call,
     commands::{ANSWERED, Interaction, embed, private},
@@ -151,7 +152,7 @@ async fn save_birthday(
     .await?;
     quests::unlock(app, user, "birthday_set").await?;
     Ok(Ok(format!(
-        "🎂 Your birthday is set to **{} {day}** ({}).",
+        "Your birthday is set to **{} {day}** ({}).",
         MONTHS[month as usize - 1],
         zone.name()
     )))
@@ -185,7 +186,7 @@ async fn birthday(app: &App, i: &Interaction) -> Res<Value> {
                 .await?
                 .rows_affected();
             Ok(private(if gone > 0 {
-                "🎂 Your birthday is removed."
+                "Your birthday is removed."
             } else {
                 "You haven't set a birthday."
             }))
@@ -219,7 +220,7 @@ async fn birthday(app: &App, i: &Interaction) -> Res<Value> {
             }
             let lines: Vec<String> = soon.into_iter().map(|s| s.1).collect();
             Ok(embed(
-                json!({"title": "🎂 Upcoming birthdays", "description": lines.join("\n"), "color": 0xff_69b4}),
+                json!({"title": "Upcoming birthdays", "description": lines.join("\n"), "color": HOUSE}),
                 false,
             ))
         }
@@ -242,7 +243,7 @@ async fn birthday(app: &App, i: &Interaction) -> Res<Value> {
             let today = local_today(&zone);
             let ahead = days_until(today, m as u32, d as u32);
             let next = match ahead {
-                0 => "🎉 **Today!**".to_string(),
+                0 => "**Today!**".to_string(),
                 n => format!("in **{n}** day{}", if n == 1 { "" } else { "s" }),
             };
             let mut fields = vec![json!({"name": "Next birthday", "value": next, "inline": true})];
@@ -255,8 +256,8 @@ async fn birthday(app: &App, i: &Interaction) -> Res<Value> {
                 }
             }
             Ok(embed(
-                json!({"title": format!("🎂 {name}'s birthday"), "description": format!("**{} {d}**", MONTHS[m as usize - 1]),
-                "color": 0xff_69b4, "fields": fields, "footer": {"text": format!("Time zone: {zone}")}}),
+                json!({"title": format!("{name}'s birthday"), "description": format!("**{} {d}**", MONTHS[m as usize - 1]),
+                "color": HOUSE, "fields": fields, "footer": {"text": format!("Time zone: {zone}")}}),
                 true,
             ))
         }
@@ -316,14 +317,14 @@ async fn birthdays(app: &App) -> Res<()> {
         if let (Some(g), Some(r)) = (&guild, home::id(&settings, "birthday_role")) {
             role(app, g, &user, &r, true).await;
         }
-        sqlx::query("INSERT INTO discord_multipliers(name,factor,kind,target,ends_at) VALUES('🎂 Birthday',2,'user',$1,$2)")
+        sqlx::query("INSERT INTO discord_multipliers(name,factor,kind,target,ends_at) VALUES('Birthday',2,'user',$1,$2)")
             .bind(&user).bind(until).execute(&app.db).await?;
         let Some(channel) = home::id(&settings, "birthdays") else {
             continue;
         };
         let faction = levels::faction(app, &user).await?;
         let mut fields =
-            vec![json!({"name": "🎁 Birthday bonus", "value": "2× XP all day!", "inline": true})];
+            vec![json!({"name": "Birthday bonus", "value": "2× XP all day!", "inline": true})];
         if let Some(f) = &faction {
             fields.push(
                 json!({"name": "Faction", "value": streamers::faction_line(f), "inline": true}),
@@ -334,7 +335,7 @@ async fn birthdays(app: &App) -> Res<()> {
             None => "Have an amazing day!".into(),
         };
         send(app, &channel, json!({"allowed_mentions": {"parse": []},
-            "embeds": [{"title": "🎂🎉 Happy birthday! 🎉🎂", "description": format!("Happy birthday <@{user}>! 🥳\n\n{line}"), "color": 0xff_69b4, "fields": fields}]})).await;
+            "embeds": [{"title": "Happy birthday!", "description": format!("Happy birthday <@{user}>!\n\n{line}"), "color": HOUSE, "fields": fields}]})).await;
     }
     let over: Vec<String> = sqlx::query_scalar("UPDATE discord_birthdays SET role_until=NULL WHERE role_until<=now() RETURNING discord_user")
         .fetch_all(&app.db).await?;
@@ -421,8 +422,8 @@ pub async fn anniversaries(app: &App, now: DateTime<Utc>) -> Res<()> {
             let given = levels::award(app, member, 100 * years, Source::Anniversary).await?;
             if let Some(channel) = &to {
                 send(app, channel, json!({"allowed_mentions": {"parse": []},
-                    "embeds": [{"title": "🎉 Server anniversary!", "color": 0x58_65f2,
-                        "description": format!("<@{user}> is celebrating their **{} server anniversary!**\n\nThank you for {years} year{} in the community! 🙌", ordinal(years), if years == 1 { "" } else { "s" }),
+                    "embeds": [{"title": "Server anniversary!", "color": HOUSE,
+                        "description": format!("<@{user}> is celebrating their **{} server anniversary!**\n\nThank you for {years} year{} in the community!", ordinal(years), if years == 1 { "" } else { "s" }),
                         "fields": [{"name": "XP bonus", "value": format!("+{given} XP"), "inline": true}]}]})).await;
             }
         }
@@ -468,7 +469,7 @@ async fn anniversary(app: App, i: Interaction) -> Res<Value> {
     let passed = on(today.year(), date.month(), date.day()).is_some_and(|d| d <= today);
     let years = (today.year() - date.year() - i32::from(!passed)).max(0);
     Ok(embed(
-        json!({"title": "🎉 Server anniversary", "description": format!("<@{user}>"), "color": 0x58_65f2, "fields": [
+        json!({"title": "Server anniversary", "description": format!("<@{user}>"), "color": HOUSE, "fields": [
             {"name": "Joined", "value": format!("<t:{}:D>", joined.timestamp()), "inline": true},
             {"name": "Years in the server", "value": years.to_string(), "inline": true},
             {"name": "Next anniversary", "value": format!("<t:{next}:R>"), "inline": true}]}),
@@ -484,7 +485,7 @@ fn theme(name: &str) -> (&'static str, u32) {
         "spring" => ("🌸", 0x7e_d17e),
         "summer" => ("☀️", 0xf5_b642),
         "fall" => ("🍂", 0xe0_7b39),
-        _ => ("🌟", 0x58_65f2),
+        _ => ("🌟", HOUSE),
     }
 }
 /// "2026-12-01 to 2026-12-31" in `zone`: from the first day's midnight to the end of the last.
@@ -674,7 +675,7 @@ async fn season_command(app: &App, sub: &str, options: &Value) -> Res<Value> {
         }
         "stats" => Ok(match season_stats(app, id).await? {
             Some((name, fields)) => embed(
-                json!({"title": format!("📊 {name}"), "color": 0x58_65f2, "fields": fields}),
+                json!({"title": name, "color": HOUSE, "fields": fields}),
                 false,
             ),
             None => private("No seasonal event has that number."),
@@ -698,7 +699,7 @@ async fn season_command(app: &App, sub: &str, options: &Value) -> Res<Value> {
                 })
                 .collect();
             Ok(embed(
-                json!({"title": "🌟 Seasonal events", "description": lines.join("\n"), "color": 0x58_65f2}),
+                json!({"title": "Seasonal events", "description": lines.join("\n"), "color": HOUSE}),
                 false,
             ))
         }
@@ -738,10 +739,10 @@ async fn nominate(app: &App, i: &Interaction, options: &Value) -> Res<Value> {
     let faction = levels::faction(app, target).await?;
     let settings = home::settings(app).await;
     let to = home::id(&settings, "go_live").or_else(|| home::id(&settings, "announcements"));
-    let id: i64 = sqlx::query_scalar("INSERT INTO discord_spotlights(kind,discord_user,title,reason,nominated_by,faction,channel_id) VALUES('hero',$1,'🦸 Community Hero',$2,$3,$4,$5) RETURNING id")
+    let id: i64 = sqlx::query_scalar("INSERT INTO discord_spotlights(kind,discord_user,title,reason,nominated_by,faction,channel_id) VALUES('hero',$1,'Community Hero',$2,$3,$4,$5) RETURNING id")
         .bind(target).bind(&reason).bind(&i.user).bind(&faction).bind(&to).fetch_one(&app.db).await?;
     quests::unlock(app, &i.user, "hero_nominated").await?;
-    let card = json!({"title": "🦸 Community Hero", "color": levels::color(faction.as_deref()),
+    let card = json!({"title": "Community Hero", "color": levels::color(faction.as_deref()),
         "description": format!("<@{target}> has been nominated as a community hero!\n\n**Why:** {reason}"),
         "footer": {"text": format!("Nominated by {}", name_of(i))}});
     if let Some(to) = &to
@@ -771,18 +772,15 @@ async fn history(app: &App, options: &Value) -> Res<Value> {
     );
     let rows: Vec<Row> = sqlx::query_as("SELECT kind,discord_user,title,reason,created_at FROM discord_spotlights WHERE $1::text IS NULL OR discord_user=$1 ORDER BY created_at DESC LIMIT 10")
         .bind(user).fetch_all(&app.db).await?;
-    let icon = |k: &str| match k {
-        "streamer" => "🎬",
-        "hero" => "🦸",
-        _ => "⭐",
-    };
     let lines: Vec<String> = rows
         .iter()
         .map(|(k, u, t, r, at)| {
             let mut line = format!(
-                "{} **{}**: <@{u}> · <t:{}:D>",
-                icon(k),
-                t.as_deref().unwrap_or(k),
+                "**{}**: <@{u}> · <t:{}:D>",
+                // Titles kept before January 2027 start with an emoji.
+                t.as_deref()
+                    .unwrap_or(k)
+                    .trim_start_matches(|c: char| !c.is_alphanumeric()),
                 at.timestamp()
             );
             if let (Some(r), true) = (r, user.is_some()) {
@@ -797,7 +795,7 @@ async fn history(app: &App, options: &Value) -> Res<Value> {
         lines.join("\n")
     };
     Ok(embed(
-        json!({"title": "🌟 Spotlights", "description": description, "color": 0x58_65f2}),
+        json!({"title": "Spotlights", "description": description, "color": HOUSE}),
         false,
     ))
 }

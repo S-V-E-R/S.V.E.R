@@ -90,6 +90,9 @@ use std::collections::{HashMap, HashSet};
 const PERMISSIONS: u64 = 1024 | 2048 | 16384 | 268_435_456;
 /// A full role sweep per server this often (plus right after Studio saves).
 const SWEEP_MINUTES: i32 = 15;
+/// The colour of every post that isn't about a faction, a season or a staff alert: the site's steel
+/// accent (docs/DISCORD_BOT.md "The bot's look").
+pub(crate) const HOUSE: u32 = 0xC9_CED6;
 const FACTIONS: [&str; 3] = ["myria", "aetheron", "glint"];
 
 pub(crate) fn api() -> String {

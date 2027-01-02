@@ -22,6 +22,8 @@ pub struct Card {
     pub members: i64,
     pub today: i64,
     pub cap: i64,
+    /// The linked S.V.E.R account's username and level.
+    pub sver: Option<(String, i64)>,
     /// A square avatar image, any size.
     pub avatar: Option<RgbaImage>,
 }
@@ -29,10 +31,10 @@ pub struct Card {
 /// Background from, to and accent per faction.
 fn palette(faction: Option<&str>) -> ([u8; 3], [u8; 3], [u8; 3]) {
     match faction {
-        Some("myria") => ([0x1a, 0, 0], [0x3d, 0, 0], [0xe7, 0x4c, 0x3c]),
-        Some("aetheron") => ([0, 0x0a, 0x1a], [0, 0x1a, 0x3d], [0x44, 0x88, 0xff]),
-        Some("glint") => ([0x1a, 0x15, 0], [0x3d, 0x30, 0], [0xff, 0xd7, 0]),
-        _ => ([0x1a, 0x1a, 0x1a], [0x2d, 0x2d, 0x2d], [0x88, 0x88, 0x88]),
+        Some("myria") => ([0x12, 0x0a, 0x04], [0x3a, 0x1e, 0x06], [0xff, 0x9a, 0x1f]),
+        Some("aetheron") => ([0x0e, 0x08, 0x1c], [0x28, 0x17, 0x50], [0xa6, 0x8b, 0xff]),
+        Some("glint") => ([0x07, 0x0c, 0x1c], [0x0a, 0x1a, 0x3c], [0xe9, 0xc3, 0x5a]),
+        _ => ([0x07, 0x08, 0x0b], [0x1e, 0x22, 0x2b], [0xc9, 0xce, 0xd6]),
     }
 }
 
@@ -287,6 +289,15 @@ pub fn render(card: &Card) -> Vec<u8> {
         &percent,
     );
 
+    // The linked S.V.E.R account's own level.
+    if let Some((username, level)) = &card.sver {
+        text(
+            &mut img,
+            line(&bold, 18.0, bx, 256.0, white, bw),
+            &format!("S.V.E.R level {level}  ·  {username}"),
+        );
+    }
+
     let mut out = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(img)
         .write_to(&mut out, image::ImageFormat::Png)
@@ -311,6 +322,7 @@ mod tests {
             members: 28,
             today: 340,
             cap: 2_000,
+            sver: Some(("warblade_kay".into(), 12)),
             avatar: Some(RgbaImage::from_pixel(64, 64, Rgba([10, 200, 30, 255]))),
         };
         let png = render(&card);
@@ -327,6 +339,7 @@ mod tests {
         let plain = Card {
             faction: None,
             to: None,
+            sver: None,
             avatar: None,
             ..card
         };

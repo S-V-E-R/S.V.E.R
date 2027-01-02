@@ -8,6 +8,7 @@ use super::{
     levels::{self, Member, Source},
     role, send, staff_roles,
 };
+use crate::discord::HOUSE;
 use crate::{App, profiles::Res};
 use chrono::{Datelike, Utc};
 use serde_json::{Map, Value, json};
@@ -296,7 +297,7 @@ async fn complete(app: &App, user: &str, q: &Quest) -> Res<()> {
         {
             levels::award(app, m(), 10 * total, Source::Milestone).await?;
             if let Some(channel) = home::id(&home::settings(app).await, "factions_channel") {
-                let line = format!("🏆 <@{user}> has completed **{total} quests**!");
+                let line = format!("<@{user}> has completed **{total} quests**!");
                 send(
                     app,
                     &channel,
@@ -376,13 +377,13 @@ async fn achievements(app: &App, i: &Interaction) -> Value {
             if keys.iter().any(|k| k == key) {
                 format!("{emoji} **{title}** · {description}")
             } else {
-                format!("🔒 {title}")
+                format!("{title} · locked")
             }
         })
         .collect();
     embed(
         json!({"title": format!("{name}'s achievements ({}/{})", ACHIEVEMENTS.iter().filter(|a| keys.iter().any(|k| k == a.0)).count(), ACHIEVEMENTS.len()),
-            "description": lines.join("\n"), "color": 0x8b_9bb4}),
+            "description": lines.join("\n"), "color": HOUSE}),
         false,
     )
 }
@@ -435,7 +436,7 @@ async fn quests(app: &App, i: &Interaction) -> Value {
                 return private("No quests are running.");
             }
             embed(
-                json!({"title": "Your quests", "description": lines.join("\n"), "color": 0x8b_9bb4}),
+                json!({"title": "Your quests", "description": lines.join("\n"), "color": HOUSE}),
                 true,
             )
         }
@@ -451,7 +452,7 @@ async fn quests(app: &App, i: &Interaction) -> Value {
                 .map(|(n, (user, count))| format!("**#{}** <@{user}> · {count}", n + 1))
                 .collect();
             embed(
-                json!({"title": "Quest board · this month", "description": lines.join("\n"), "color": 0x8b_9bb4}),
+                json!({"title": "Quest board · this month", "description": lines.join("\n"), "color": HOUSE}),
                 false,
             )
         }
@@ -498,7 +499,7 @@ async fn quests(app: &App, i: &Interaction) -> Value {
                 )
                 .collect();
             embed(
-                json!({"title": "Quests", "description": lines.join("\n"), "color": 0x8b_9bb4}),
+                json!({"title": "Quests", "description": lines.join("\n"), "color": HOUSE}),
                 false,
             )
         }
@@ -564,7 +565,7 @@ async fn admin(app: &App, i: &Interaction) -> Value {
                 })
                 .collect();
             embed(
-                json!({"title": "Quest stats", "description": if lines.is_empty() { "No quests yet.".to_string() } else { lines.join("\n") }, "color": 0x8b_9bb4}),
+                json!({"title": "Quest stats", "description": if lines.is_empty() { "No quests yet.".to_string() } else { lines.join("\n") }, "color": HOUSE}),
                 true,
             )
         }

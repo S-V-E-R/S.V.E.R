@@ -5,6 +5,7 @@
 use super::{
     Home, actions, button, dm, done, embed, field, files, form, note, post, row, update, upload,
 };
+use crate::discord::HOUSE;
 use crate::{
     App,
     discord::{
@@ -135,7 +136,7 @@ fn panel(t: &Ticket) -> Value {
         components.push(menu("priority", "Priority", &PRIORITIES, &t.priority));
         components.push(menu("category", "Category", &CATEGORIES, &t.category));
     }
-    json!({"embeds": [{"title": format!("Ticket #{id}"), "color": 0x58_65F2, "fields": [
+    json!({"embeds": [{"title": format!("Ticket #{id}"), "color": HOUSE, "fields": [
         {"name": "Member", "value": format!("<@{}>", t.user_id), "inline": true},
         {"name": "Status", "value": t.status, "inline": true},
         {"name": "Claimed by", "value": claimed, "inline": true},
@@ -215,7 +216,7 @@ async fn open(
         app,
         h,
         "Ticket opened",
-        0x58_65F2,
+        HOUSE,
         format!("<@{user}> opened ticket #{id} ({category}) in <#{thread}>."),
     )
     .await;
@@ -259,7 +260,7 @@ pub(super) async fn direct(app: &App, h: &Home, d: &Value) -> Res<()> {
             .any(|w| lower.contains(w));
     let category = if appeal { "appeal" } else { "support" };
     let answer = match open(app, h, user, content, &attached, category).await? {
-        Ok(id) => json!({"embeds": [embed(&format!("Ticket #{id} opened"), 0x58_65F2,
+        Ok(id) => json!({"embeds": [embed(&format!("Ticket #{id} opened"), HOUSE,
             "The moderators have your message. Reply here to add to it; their answers arrive here too.")]}),
         Err(why) => json!({"content": why}),
     };
@@ -540,7 +541,7 @@ pub(super) async fn component(
                     format!("**#{n}** {category}, {status} (<t:{}:R>)", at.timestamp())
                 })
                 .collect();
-            json!({"type": 4, "data": {"flags": 64, "embeds": [embed("Ticket history", 0x58_65F2,
+            json!({"type": 4, "data": {"flags": 64, "embeds": [embed("Ticket history", HOUSE,
                 format!("<@{}>\n{}", t.user_id, lines.join("\n")))], "allowed_mentions": {"parse": []}}})
         }
         _ => private("That button isn't in use anymore."),

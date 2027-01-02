@@ -174,8 +174,8 @@ pub async fn exercise(e: &Env) {
     e.sql("INSERT INTO identities(provider,subject,user_id) VALUES('discord','920','ds-streamer'),('discord','921','ds-outsider')").await;
     taken();
 
-    // S.V.E.R: the platform's go-live posts once for a member of the home server, with the Now
-    // Live role; a linked account that isn't in the server gets nothing.
+    // S.V.E.R: every streamer's go-live posts once. A member of the home server is mentioned and
+    // gets the Now Live role; someone who isn't there is only named.
     let broadcast = |id: &str, owner: &str, alert: &str| {
         sqlx::AssertSqlSafe(format!(
             "INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline,alert_state) VALUES('{id}','{owner}','{id}',1,'LIVE','s','v','c',now(),now(),now(),'{alert}')"
@@ -195,7 +195,24 @@ pub async fn exercise(e: &Env) {
             "/api/discovery/thumbnails/ds-b1",
         ],
     );
+    find(
+        &c,
+        &[
+            "dsstreamer is LIVE!",
+            "<@920> is live",
+            r#""users":["920"]"#,
+        ],
+    );
     find(&c, &["PUT /guilds/900/members/920/roles/41"]);
+    find(
+        &c,
+        &[
+            "POST /channels/40/messages",
+            "dsoutsider is LIVE!",
+            r#""parse":[]"#,
+        ],
+    );
+    none(&c, "<@921>");
     none(&c, "members/921/roles");
     assert_eq!(
         count("SELECT count(*) FROM discord_stream_accounts WHERE discord_user='921'").await,
@@ -203,6 +220,13 @@ pub async fn exercise(e: &Env) {
     );
     minute().await;
     none(&taken(), "POST /channels/40/messages");
+    // `/live` lists both, without mentioning or ranking anyone.
+    let listed = ask("live1", "922", false, 2, json!({"name": "live"})).await;
+    assert!(
+        listed.contains("/dsstreamer)") && listed.contains("/dsoutsider)"),
+        "{listed}"
+    );
+    taken();
     // The end: "was live" with its length, a session and stream XP, and the role goes.
     e.sql("UPDATE discord_stream_accounts SET live_since=now()-interval '61 minutes' WHERE discord_user='920'").await;
     e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now() WHERE id IN ('ds-b1','ds-b2')")
@@ -218,6 +242,30 @@ pub async fn exercise(e: &Env) {
         ],
     );
     find(&c, &["DELETE /guilds/900/members/920/roles/41"]);
+    find(
+        &c,
+        &[
+            "PATCH /channels/40/messages/",
+            "dsoutsider was live on S.V.E.R",
+        ],
+    );
+    // Back within 10 minutes: the same post turns live again. An erased account's post goes at once.
+    e.sql(broadcast("ds-back", "ds-outsider", "throttled"))
+        .await;
+    minute().await;
+    let c = taken();
+    find(&c, &["PATCH /channels/40/messages/", "dsoutsider is LIVE!"]);
+    none(&c, "POST /channels/40/messages");
+    e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now() WHERE id='ds-back'")
+        .await;
+    e.sql("UPDATE discord_sver_posts SET user_id=NULL").await;
+    minute().await;
+    find(&taken(), &["DELETE /channels/40/messages/"]);
+    assert_eq!(count("SELECT count(*) FROM discord_sver_posts").await, 0);
+    // With nobody live, `/live` names who was live lately.
+    let quiet = ask("live2", "922", false, 2, json!({"name": "live"})).await;
+    assert!(quiet.contains("Nobody is live"), "{quiet}");
+    taken();
     assert_eq!(
         count("SELECT minutes::int8 FROM discord_stream_sessions WHERE discord_user='920'").await,
         61
@@ -225,8 +273,8 @@ pub async fn exercise(e: &Env) {
     assert!(
         count("SELECT stream_minutes::int8 FROM discord_xp WHERE discord_user='920'").await >= 61
     );
-    // Someone who has left the home server isn't posted about, though their account stays linked.
-    e.sql("INSERT INTO discord_stream_accounts(discord_user,platform,handle,platform_id) VALUES('921','sver','dsoutsider','ds-outsider')").await;
+    // Someone who left with their posts off, or unlinked S.V.E.R, isn't posted about.
+    e.sql("INSERT INTO discord_stream_accounts(discord_user,platform,handle,platform_id,alerts) VALUES('921','sver','dsoutsider','ds-outsider',false)").await;
     e.sql(broadcast("ds-left", "ds-outsider", "sent")).await;
     minute().await;
     let c = taken();

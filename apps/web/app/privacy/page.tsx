@@ -64,11 +64,12 @@ export default function PrivacyPage() {
       <ul>
         <li><strong>Activity:</strong> when you joined, your XP, rank, faction, points, quests and achievements, and totals such as messages sent and minutes in voice. While you&apos;re in a voice channel, which one.</li>
         <li><strong>What you give it:</strong> your birthday and time zone, streamer profile, linked channels, schedule, World of Warcraft character and runs, reminders and mentoring, and your part in events, polls, giveaways and collabs.</li>
-        <li><strong>Messages:</strong> a copy of each message for 1 day, or for 30 days if it&apos;s deleted, so staff can act on abuse. If you edit or delete it, or the bot removes it, its text also goes in the staff log below. Signs of spam or abuse, and which messages were support questions, are kept 30 days.</li>
+        <li><strong>Messages:</strong> a copy of each message for 7 days, or for 30 days if it&apos;s deleted, so staff can act on abuse. If you edit or delete it, or the bot removes it, its text also goes in the staff log below. Signs of spam or abuse, and which messages were support questions, are kept 30 days.</li>
         <li><strong>Tickets:</strong> the messages for 30 days after the ticket closes. A record of the ticket and a transcript in a private staff channel stay after that.</li>
         <li><strong>Moderation records:</strong> warnings, mutes, kicks, bans, open restrictions and staff notes, with no set end date.</li>
         <li><strong>Staff log:</strong> a private channel only staff can see. With your user ID, the bot posts the text of messages you edit or delete and of posts it removes, when you join or leave, when a ticket opens or closes, and moderation actions and alerts. These posts have no set end date.</li>
       </ul>
+      <p>When you go live on S.V.E.R, the bot posts your channel name, stream title and category in the server with a link, whether or not you&apos;re in it, and removes the post 4 hours after you end. If your linked Discord account is in the server, the post mentions you; <code>/alerts off</code> there stops these posts.</p>
       <p>In other streamers&apos; servers that use our bot, it keeps which roles it gave you. If you add it to a server, it keeps that you did. A World of Warcraft run you submit also goes to Chromely&apos;s leaderboard, without your Discord ID. Deleting your account here doesn&apos;t remove it there.</p>
       <p>If your Discord account is linked when your S.V.E.R account is erased, we delete what the bot keeps about you, including your tickets and their transcripts. It can&apos;t be brought back: if you return, you start at zero XP. These stay:</p>
       <ul>
