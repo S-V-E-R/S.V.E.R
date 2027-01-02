@@ -323,7 +323,7 @@
   {
    "kind": "npm",
    "name": "framer-motion",
-   "version": "15.0.3",
+   "version": "15.0.4",
    "license": "MIT",
    "url": "https://github.com/motiondivision/motion#readme",
    "text": "aac842346e3368e0"
@@ -379,7 +379,7 @@
   {
    "kind": "npm",
    "name": "motion-dom",
-   "version": "15.0.3",
+   "version": "15.0.4",
    "license": "MIT",
    "url": "https://github.com/motiondivision/motion#readme",
    "text": "bb59eb35f694a158"
@@ -387,7 +387,7 @@
   {
    "kind": "npm",
    "name": "motion-utils",
-   "version": "15.0.0",
+   "version": "15.0.4",
    "license": "MIT",
    "url": "https://github.com/motiondivision/motion#readme",
    "text": "bb59eb35f694a158"
@@ -395,7 +395,7 @@
   {
    "kind": "npm",
    "name": "motion",
-   "version": "15.0.3",
+   "version": "15.0.4",
    "license": "MIT",
    "url": "https://github.com/motiondivision/motion#readme",
    "text": "bb59eb35f694a158"
