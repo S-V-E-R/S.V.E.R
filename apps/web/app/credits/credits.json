@@ -3291,7 +3291,7 @@
   {
    "kind": "rust",
    "name": "tokio",
-   "version": "1.55.0",
+   "version": "1.55.1",
    "license": "MIT",
    "url": "https://github.com/tokio-rs/tokio",
    "text": "3e1bef82aa0dfee4"
