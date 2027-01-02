@@ -135,8 +135,8 @@ A browser has one push subscription, so staff push and viewer push share it and 
 
 Joe, January 2, 2027: yes to both, but not as more GitHub email. They post to a private Discord channel through its webhook, because S.V.E.R's own push and email stop when the site is down.
 
-- **Site down:** `.github/workflows/site-check.yml` loads the home page and `/api/ready` from GitHub about every 15 minutes (GitHub can run it late). Three failed tries over about two minutes count as down. It posts once when the site goes down and once when it's back. The run itself never fails, so it sends no email. It needs the `ALERT_WEBHOOK` repository secret.
-- **Backup failed:** `sver-rebuild-backup.service` starts `infra/backup/sver-rebuild-backup-failed.service` when the nightly backup fails. It reads `ALERT_WEBHOOK` from a root-only file on the server. Not installed on the server yet. It doesn't notice a backup that never started, or a failed offsite copy.
+- **Site down:** `.github/workflows/site-check.yml` loads the home page and `/api/ready` from GitHub about every 15 minutes (GitHub can run it late). Three failed tries over about two minutes count as down. It posts once when the site goes down and once when it's back. The run itself never fails, so it sends no email. It needs the `ALERT_WEBHOOK` repository secret; running it by hand with "test" ticked posts a test message.
+- **Backup failed:** `sver-rebuild-backup.service` starts `infra/backup/sver-rebuild-backup-failed.service` when the nightly backup fails. It reads `ALERT_WEBHOOK` from a root-only file on the server. Installed on the server January 2, 2027. It doesn't notice a backup that never started, or a failed offsite copy.
 
 ## Data
 
