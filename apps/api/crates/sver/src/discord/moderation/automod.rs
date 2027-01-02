@@ -4,20 +4,20 @@
 //! removed, with a note telling the member why (Joe, December 23, 2026). Each rate check counts its
 //! own window over the stored messages, so the duplicate window no longer collapses to the spam
 //! window.
-use super::{Home, actions, clip, created, dm, done, files, note, post, tickets, upload};
+use super::{Home, actions, ago, clip, created, done, files, note, post, tickets, upload};
 use crate::{
     App,
     discord::{community, home, personal},
     profiles::Res,
 };
-use chrono::{Duration, Utc};
+use chrono::{DateTime, Duration, Utc};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
 
 const WARN: u32 = 0xE6_7E22;
 const SAFETY: u32 = 0xF3_9C12;
 
-/// How long the note to a newcomer whose DMs are closed stays in the channel.
+/// How long a note about a removed message stays in the channel.
 const NOTE_SECONDS: i32 = 30;
 
 /// A message someone wrote (a plain message or a reply), not a system notice such as "pinned a
@@ -82,9 +82,14 @@ pub(super) async fn edited(app: &App, h: &Home, d: &Value) -> Res<()> {
         return Ok(());
     }
     let channel = d["channel_id"].as_str().unwrap_or_default();
-    note(app, h, "Message edited", 0x34_98DB, format!(
-        "**Member:** <@{author}>\n**Channel:** <#{channel}>\n**Before:**\n```{}```\n**After:**\n```{}```",
-        before.map_or("[not kept]".into(), |b| clip(&b.0, 900)), clip(content, 900))).await;
+    let text = format!(
+        "**Member:** <@{author}>\n**Channel:** <#{channel}>\n**Before:**\n```{}```\n**After:**\n```{}```\n[Jump to message](https://discord.com/channels/{}/{channel}/{id})",
+        before.map_or("[not kept]".into(), |b| clip(&b.0, 900)),
+        clip(content, 900),
+        h.guild
+    );
+    let body = json!({"embeds": [super::embed("Message edited", 0x34_98DB, text)]});
+    super::log_in(app, h, "message_log", body).await;
     if let Some(hit) = check(app, h, d, &author, content, true).await? {
         punish(app, h, d, &author, hit).await?;
     }
@@ -92,10 +97,43 @@ pub(super) async fn edited(app: &App, h: &Home, d: &Value) -> Res<()> {
 }
 
 /// Deleted messages: kept 30 days as evidence and logged, unless the bot deleted them itself
-/// (automod, purge), which logged them already.
-pub(super) async fn deleted(app: &App, h: &Home, ids: &[Value], bulk: bool) -> Res<()> {
+/// (automod, purge), which logged them already. One from before the day of copies the bot keeps is
+/// logged without its text.
+pub(super) async fn deleted(
+    app: &App,
+    h: &Home,
+    channel: &str,
+    ids: &[Value],
+    bulk: bool,
+) -> Res<()> {
     let ids: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
-    let rows: Vec<(String, String, String, Value)> = sqlx::query_as("UPDATE discord_messages SET deleted_at=now() WHERE id=ANY($1) AND deleted_at IS NULL RETURNING author_id,channel_id,content,attachments")
+    let known: Vec<String> = sqlx::query_scalar("SELECT id FROM discord_messages WHERE id=ANY($1)")
+        .bind(&ids)
+        .fetch_all(&app.db)
+        .await?;
+    let old: Vec<_> = ids
+        .iter()
+        .filter(|id| !known.iter().any(|k| k == *id))
+        .filter_map(|id| created(id))
+        .filter(|at| Utc::now() - *at > Duration::days(1))
+        .collect();
+    if let Some(first) = old.iter().min() {
+        let text = if let [at] = old.as_slice() {
+            format!("A message sent {} was deleted in <#{channel}>.", ago(*at))
+        } else {
+            format!(
+                "**{}** older messages were deleted in <#{channel}>, the oldest sent {}.",
+                old.len(),
+                ago(*first)
+            )
+        };
+        let text = format!(
+            "{text}\nThe bot keeps copies for a day, so it can't say who wrote it or what it said."
+        );
+        let body = json!({"embeds": [super::embed("Old message deleted", 0x95_A5A6, text)]});
+        super::log_in(app, h, "message_log", body).await;
+    }
+    let rows: Vec<(String, String, String, Value, String)> = sqlx::query_as("UPDATE discord_messages SET deleted_at=now() WHERE id=ANY($1) AND deleted_at IS NULL RETURNING author_id,channel_id,content,attachments,id")
         .bind(&ids).fetch_all(&app.db).await?;
     let list = |a: &Value| -> Vec<String> {
         a.as_array()
@@ -108,24 +146,20 @@ pub(super) async fn deleted(app: &App, h: &Home, ids: &[Value], bulk: bool) -> R
     };
     match rows.as_slice() {
         [] => {}
-        [(author, channel, content, attachments)] if !bulk => {
+        [(author, channel, content, attachments, id)] if !bulk => {
             let files = list(attachments);
             let files = if files.is_empty() {
                 String::new()
             } else {
                 format!("\n**Attachments:**\n{}", files.join("\n"))
             };
-            note(
-                app,
-                h,
-                "Message deleted",
-                0x95_A5A6,
-                format!(
-                    "**Member:** <@{author}>\n**Channel:** <#{channel}>\n```{}```{files}",
-                    clip(content, 1500)
-                ),
-            )
-            .await;
+            let sent = created(id).map_or(String::new(), |t| format!("\n**Sent:** {}", ago(t)));
+            let text = format!(
+                "**Member:** <@{author}>\n**Channel:** <#{channel}>{sent}\n```{}```{files}",
+                clip(content, 1500)
+            );
+            let body = json!({"embeds": [super::embed("Message deleted", 0x95_A5A6, text)]});
+            super::log_in(app, h, "message_log", body).await;
         }
         _ => {
             let mut people: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
@@ -134,7 +168,7 @@ pub(super) async fn deleted(app: &App, h: &Home, ids: &[Value], bulk: bool) -> R
             let transcript: Vec<String> = rows
                 .iter()
                 .enumerate()
-                .map(|(n, (author, channel, content, attachments))| {
+                .map(|(n, (author, channel, content, attachments, _))| {
                     format!(
                         "[{}] {author} in {channel}\n{content}\nAttachments: {}\n",
                         n + 1,
@@ -142,7 +176,7 @@ pub(super) async fn deleted(app: &App, h: &Home, ids: &[Value], bulk: bool) -> R
                     )
                 })
                 .collect();
-            if let Some(to) = home::id(&h.s, "mod_log") {
+            if let Some(to) = home::id(&h.s, "message_log").or_else(|| home::id(&h.s, "mod_log")) {
                 let body = json!({"embeds": [super::embed("Messages deleted", 0x95_A5A6, format!(
                     "**Messages:** {}\n**Members:** {}\nThe deleted messages are attached.", rows.len(), people.len()))]});
                 upload(
@@ -165,6 +199,8 @@ enum Hit {
         rule: &'static str,
         detail: String,
         restrict: bool,
+        /// An established member's words: the first in a week is only removed.
+        gentle: bool,
     },
     MassSpam(i64),
     /// Files from someone who can't post them yet: removed, no strike.
@@ -182,7 +218,35 @@ fn rule(rule: &'static str, detail: impl Into<String>, restrict: bool) -> Option
         rule,
         detail: detail.into(),
         restrict,
+        gentle: false,
     })
+}
+/// A hit on what someone wrote. An established member isn't restricted for it.
+fn wording(rule: &'static str, detail: String, restrict: bool, established: bool) -> Option<Hit> {
+    Some(Hit::Rule {
+        rule,
+        detail,
+        restrict: restrict && !established,
+        gentle: established,
+    })
+}
+
+/// How long someone has to have been in the server to count as established, when staff haven't said.
+const TRUSTED_DAYS: i64 = 30;
+/// Here long enough, and through the welcome steps, so automod gives them the benefit of the doubt
+/// (Joe, January 2, 2027).
+fn established(s: &Map<String, Value>, d: &Value, roles: &[String]) -> bool {
+    if home::id(s, "community").is_some_and(|c| !roles.contains(&c)) {
+        return false;
+    }
+    let days = home::number(s, "trusted_days").unwrap_or(TRUSTED_DAYS);
+    joined(d).is_some_and(|at| Utc::now() - at > Duration::days(days))
+}
+fn joined(d: &Value) -> Option<DateTime<Utc>> {
+    d["member"]["joined_at"]
+        .as_str()
+        .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+        .map(|t| t.to_utc())
 }
 
 /// Messages by `author` in the last `seconds` (the new one included), optionally only this text; then
@@ -199,6 +263,23 @@ fn has_word(text: &str, word: &str) -> bool {
         let after = text[at + word.len()..].chars().next();
         !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
     })
+}
+/// A banned word or phrase in `text` (both lowercase), on its own or as a plural, never inside a
+/// longer word. A `*` at either end of the entry lets it match there too.
+fn banned(text: &str, entry: &str) -> bool {
+    let word = entry.trim_matches('*');
+    let inner = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    !word.is_empty()
+        && text.match_indices(word).any(|(at, _)| {
+            let rest = &text[at + word.len()..];
+            let ends = |r: &str| !inner(r.chars().next());
+            (entry.starts_with('*') || !inner(text[..at].chars().next_back()))
+                && (entry.ends_with('*')
+                    || ends(rest)
+                    || ["s", "es"]
+                        .iter()
+                        .any(|p| rest.strip_prefix(p).is_some_and(ends)))
+        })
 }
 fn urls(text: &str) -> impl Iterator<Item = &str> {
     text.split_whitespace()
@@ -266,6 +347,10 @@ async fn check(
     }
     let lower = content.to_lowercase();
     let attached = d["attachments"].as_array().cloned().unwrap_or_default();
+    let established = established(s, d, &roles);
+    // Chatting fast, loudly or twice is fine from them; a link or a file still counts, because that
+    // is what a stolen account posts. Mass spam counts for everyone.
+    let chatting = established && attached.is_empty() && urls(content).next().is_none();
 
     if home::on(s, "nsfw") {
         let words = home::words(s, "nsfw_words");
@@ -279,7 +364,12 @@ async fn check(
             sites.iter().any(|s| url.contains(s.as_str()))
         };
         if explicit(content) {
-            return Ok(rule("NSFW content", "Explicit language", true));
+            return Ok(wording(
+                "NSFW content",
+                "Explicit language".into(),
+                true,
+                established,
+            ));
         }
         if let Some(url) = urls(content).find(|u| explicit_site(u)) {
             return Ok(rule("NSFW link", format!("Explicit site: {url}"), true));
@@ -328,10 +418,12 @@ async fn check(
                 return Ok(Some(Hit::MassSpam(sent)));
             }
         }
-        if let (Some(count), Some(seconds)) = (
-            home::number(s, "spam_count"),
-            home::number(s, "spam_seconds"),
-        ) {
+        if !chatting
+            && let (Some(count), Some(seconds)) = (
+                home::number(s, "spam_count"),
+                home::number(s, "spam_seconds"),
+            )
+        {
             let sent = recent(app, author, seconds, None).await?;
             if sent >= count {
                 return Ok(rule(
@@ -360,6 +452,7 @@ async fn check(
 
     // The first all-caps message in five minutes is allowed.
     if newcomer.is_none()
+        && !chatting
         && let (Some(percent), Some(length)) = (
             home::number(s, "caps_percent"),
             home::number(s, "caps_length"),
@@ -384,6 +477,7 @@ async fn check(
 
     if !edit
         && newcomer.is_none()
+        && !chatting
         && !content.is_empty()
         && let (Some(count), Some(seconds)) = (
             home::number(s, "dupes_count"),
@@ -402,9 +496,14 @@ async fn check(
 
     if let Some(word) = home::words(s, "banned_words")
         .into_iter()
-        .find(|w| lower.contains(w.as_str()))
+        .find(|w| banned(&lower, w))
     {
-        return Ok(rule("Banned word", format!("Matched \"{word}\""), false));
+        return Ok(wording(
+            "Banned word",
+            format!("Matched \"{word}\""),
+            false,
+            established,
+        ));
     }
     Ok(newcomer)
 }
@@ -418,13 +517,10 @@ fn newcomer(s: &Map<String, Value>, d: &Value, author: &str, roles: &[String]) -
         .zip(created(author))
         .is_some_and(|(days, at)| now - at < Duration::days(days));
     let unverified = home::id(s, "community").is_some_and(|c| !roles.contains(&c));
-    let joined = d["member"]["joined_at"]
-        .as_str()
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
     let quarantined = attached.iter().any(media)
         && home::number(s, "quarantine_hours")
-            .zip(joined)
-            .is_some_and(|(hours, at)| now - at.to_utc() < Duration::hours(hours));
+            .zip(joined(d))
+            .is_some_and(|(hours, at)| now - at < Duration::hours(hours));
     if new || unverified {
         return Some(Hit::Newcomer {
             rule: "Unverified media",
@@ -454,9 +550,19 @@ async fn first(app: &App, kind: &str, user: &str, seconds: i32) -> Res<bool> {
         .bind(kind).bind(user).bind(f64::from(seconds)).fetch_optional(&app.db).await?.unwrap_or(false))
 }
 
-/// Tells a newcomer why their files went, with the welcome step they're on when they haven't
-/// finished: by DM, once a minute at most, so several pictures at once bring one. When their DMs are
-/// closed it's a note in the channel for half a minute, and the next picture tries the DM again.
+/// A note to a member in the channel for half a minute, so nobody gets a DM from automod (Joe,
+/// January 2, 2027).
+async fn brief(app: &App, channel: &str, user: &str, text: &str, buttons: Value) -> Res<()> {
+    let body = json!({"content": format!("<@{user}> {text}"), "components": buttons,
+        "allowed_mentions": {"users": [user]}});
+    if let Some(id) = post(app, channel, body).await {
+        personal::delete_later(app, channel, &id, NOTE_SECONDS).await?;
+    }
+    Ok(())
+}
+
+/// Tells a newcomer why their files went, with a button to the welcome steps when they haven't
+/// finished. One note while it's up, so several pictures at once bring one.
 async fn explain(
     app: &App,
     h: &Home,
@@ -465,7 +571,7 @@ async fn explain(
     unverified: bool,
     waiting: bool,
 ) -> Res<()> {
-    if !first(app, "media-dm", author, 60).await? {
+    if !first(app, "media-note", author, NOTE_SECONDS).await? {
         return Ok(());
     }
     let step = if unverified {
@@ -492,43 +598,50 @@ async fn explain(
             "",
         )
     };
-    let told = format!("I removed what you posted in <#{channel}>: {why}. It's not a strike.");
-    let mut body = step.clone().unwrap_or_else(|| json!({}));
-    body["content"] = json!(if step.is_some() {
-        format!("{told} Finish the steps here:")
+    let (ask, buttons) = if step.is_some() {
+        (" Finish them here:", community::start_button())
     } else {
-        // A reply opens a ticket, once tickets are set up.
-        let ask = if home::id(&h.s, "tickets").is_some() {
-            "Reply here to ask a moderator."
-        } else {
-            "A moderator can help."
-        };
-        format!("{told}{later} {ask}")
-    });
-    if dm(app, author, body).await {
-        return Ok(());
-    }
-    sqlx::query("DELETE FROM discord_signals WHERE kind='media-dm' AND user_id=$1")
-        .bind(author)
-        .execute(&app.db)
-        .await?;
-    if !first(app, "media-note", author, NOTE_SECONDS).await? {
-        return Ok(());
-    }
-    let next = if step.is_some() {
-        "Turn on direct messages from this server and post it again: I'll send you the steps."
-            .to_string()
-    } else {
-        format!("{later} A moderator can help.")
-            .trim_start()
-            .to_string()
+        (ask(h), json!([]))
     };
-    let body = json!({"content": format!("<@{author}> I removed that: {why}. It's not a strike. {next}"),
-        "allowed_mentions": {"users": [author]}});
-    if let Some(id) = post(app, channel, body).await {
-        personal::delete_later(app, channel, &id, NOTE_SECONDS).await?;
+    let text = format!("I removed that: {why}. It's not a strike.{later}{ask}");
+    brief(app, channel, author, &text, buttons).await
+}
+/// How to reach a moderator.
+fn ask(h: &Home) -> &'static str {
+    if home::id(&h.s, "tickets").is_some() {
+        " `/ticket` reaches a moderator."
+    } else {
+        " A moderator can help."
     }
-    Ok(())
+}
+
+/// Tells a member why automod removed their message, once while the note is up. It names the rule,
+/// never the word or number behind it.
+async fn tell(
+    app: &App,
+    h: &Home,
+    author: &str,
+    channel: &str,
+    rule: &str,
+    strike: bool,
+) -> Res<()> {
+    if !first(app, "automod-note", author, NOTE_SECONDS).await? {
+        return Ok(());
+    }
+    let why = match rule {
+        "Banned word" => "it has a word we don't allow here",
+        "Blocked link" => "that link isn't allowed here",
+        "Excessive caps" => "it was mostly capitals",
+        "Spam" | "Duplicate messages" => "it looked like spam",
+        _ => "it looked like adult content",
+    };
+    let count = if strike {
+        "It counts as a strike, and strikes wear off with time."
+    } else {
+        "It's not a strike, just a heads-up."
+    };
+    let text = format!("I removed your message: {why}. {count}{}", ask(h));
+    brief(app, channel, author, &text, json!([])).await
 }
 
 /// Deletes a message the bot removes itself, marking it so its delete event isn't logged twice.
@@ -558,8 +671,15 @@ async fn punish(app: &App, h: &Home, d: &Value, author: &str, hit: Hit) -> Res<(
             rule,
             detail,
             restrict,
+            gentle,
         } => {
             remove(app, channel, id).await?;
+            if gentle && first(app, "automod-slip", author, 7 * 86_400).await? {
+                note(app, h, "Automod", WARN, format!(
+                    "**Member:** <@{author}>\n**Rule:** {rule}\n**Detail:** {detail}\n**Action:** removed, no strike (an established member's first in a week)\n**Message:**\n```{}```",
+                    clip(content, 1000))).await;
+                return tell(app, h, author, channel, rule, false).await;
+            }
             let reason = format!("Automod: {rule} ({detail})");
             let strikes = actions::warn_case(app, author, None, &reason).await?;
             note(
@@ -573,6 +693,7 @@ async fn punish(app: &App, h: &Home, d: &Value, author: &str, hit: Hit) -> Res<(
                 ),
             )
             .await;
+            tell(app, h, author, channel, rule, true).await?;
             if restrict {
                 actions::restrict_for(app, h, author, strikes, rule).await?;
             } else {
@@ -870,6 +991,14 @@ mod tests {
         assert!(has_word("that is badword here", "badword"));
         assert!(has_word("badword!", "badword"));
         assert!(!has_word("notbadwordy", "badword"));
+        for hit in ["a badword.", "badwords", "badwordes!"] {
+            assert!(banned(hit, "badword"), "{hit}");
+        }
+        for fine in ["notbadword", "badwordy", "badwordsmith"] {
+            assert!(!banned(fine, "badword"), "{fine}");
+        }
+        assert!(banned("badwordy", "badword*") && banned("notbadword", "*badword"));
+        assert!(!banned("anything", "*"));
         assert!(has_word("a two words b", "two words"));
         let sites = vec!["example.com".to_string()];
         assert!(allowed("https://example.com/x", &sites));

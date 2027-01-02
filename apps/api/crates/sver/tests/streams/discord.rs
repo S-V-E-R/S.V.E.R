@@ -348,6 +348,19 @@ pub async fn exercise(e: &Env) {
         "{problem}"
     );
     taken(&calls);
+    // A go-live post still goes out: that problem is about a role.
+    e.sql("INSERT INTO broadcasts(id,owner_id,public_id,generation,state,server_id,service_id,client_id,started_at,publisher_started_at,startup_deadline) VALUES('dc-role','stream-owner','dc-role',3,'LIVE','s','v','c3',now(),now(),now())").await;
+    e.sql("INSERT INTO discord_posts(channel_id,broadcast_id) VALUES('stream-owner','dc-role')")
+        .await;
+    sver::discord::tick(&e.app).await.unwrap();
+    assert!(
+        taken(&calls)
+            .iter()
+            .any(|c| c.contains("is live on S.V.E.R"))
+    );
+    e.sql("DELETE FROM discord_posts WHERE broadcast_id='dc-role'")
+        .await;
+    e.sql("DELETE FROM broadcasts WHERE id='dc-role'").await;
 
     // Taken out of the server in Discord: one refused call per look, not one per list, and looks
     // are limited.

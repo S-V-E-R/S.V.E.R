@@ -7,7 +7,7 @@
 //! - **Polls** (`/poll`): 2–4 options, one vote each (a new vote replaces the old), closed at their
 //!   time (the legacy bot never closed them).
 //! - **Giveaways** (`/giveaway`): members submit for staff review, staff create, end, reroll or
-//!   cancel; entry by button or 🎉; the draw is uniform over the entries and runs within seconds of
+//!   cancel; entry by button or 🎉; the draw is uniform over the entrants still in the server and runs within seconds of
 //!   the end (the legacy one could be up to a day late).
 //! - **Reminders** (`/remind`), which the legacy bot never fired.
 //!
@@ -17,7 +17,7 @@ use super::{button, field, form, row, text, update};
 use crate::discord::{
     call,
     commands::{Interaction, embed, private},
-    dm, factions, home, levels,
+    dm, factions, home, left, levels,
     moderation::minutes,
     quests, send,
     streamers::{self, answer},
@@ -685,17 +685,35 @@ async fn start_giveaway(app: &App, id: i64, by: &str) -> Res<Result<String, Stri
     Ok(Ok(channel))
 }
 /// A fair draw: winners picked uniformly from the entries, without repeats, leaving out anyone in
-/// `skip` (earlier winners on a reroll).
+/// `skip` (earlier winners on a reroll) and anyone who has left the server.
 async fn draw(app: &App, id: i64, count: i16, skip: &[String]) -> Res<Vec<String>> {
-    Ok(sqlx::query_scalar("SELECT discord_user FROM discord_giveaway_entries WHERE giveaway_id=$1 AND NOT discord_user=ANY($2) ORDER BY random() LIMIT $3")
-        .bind(id).bind(skip).bind(i64::from(count)).fetch_all(&app.db).await?)
+    let entries: Vec<String> = sqlx::query_scalar("SELECT discord_user FROM discord_giveaway_entries WHERE giveaway_id=$1 AND NOT discord_user=ANY($2) ORDER BY random()")
+        .bind(id).bind(skip).fetch_all(&app.db).await?;
+    let guild = home::guild(app).await;
+    let mut winners = Vec::new();
+    // One look at Discord per pick, so only as many as it takes to fill the places.
+    for user in entries {
+        if winners.len() >= count.max(0) as usize {
+            break;
+        }
+        if let Some(g) = &guild
+            && left(app, g, &user).await
+        {
+            continue;
+        }
+        winners.push(user);
+    }
+    Ok(winners)
 }
 async fn announce_winners(app: &App, g: &Giveaway, winners: &[String], reroll: bool) {
     let Some(channel) = &g.channel_id else {
         return;
     };
     let content = if winners.is_empty() {
-        format!("Nobody entered the giveaway for **{}**.", g.prize)
+        format!(
+            "No winner for **{}**: nobody in the server entered.",
+            g.prize
+        )
     } else {
         let names: Vec<String> = winners.iter().map(|w| format!("<@{w}>")).collect();
         format!(
@@ -843,7 +861,7 @@ async fn giveaway_command(app: &App, i: &Interaction) -> Res<Value> {
                 send(app, &review, review_post(&g)).await;
             }
             Ok(private(format!(
-                "🎁 Your giveaway for **{prize}** is with staff for review. You'll get a DM when they decide."
+                "🎁 Your giveaway for **{prize}** is with staff for review. It starts once they approve it; if they don't, you'll get a DM saying why."
             )))
         }
         "end" => Ok(private(if end_giveaway(app, id).await? {
@@ -862,7 +880,7 @@ async fn giveaway_command(app: &App, i: &Interaction) -> Res<Value> {
                 .clamp(1, 20) as i16;
             let winners = draw(app, id, count, &g.winner_ids).await?;
             if winners.is_empty() {
-                return Ok(private("Nobody else entered."));
+                return Ok(private("Nobody else in the server entered."));
             }
             sqlx::query(
                 "UPDATE discord_giveaways SET winner_ids=winner_ids||$2::text[] WHERE id=$1",
@@ -906,8 +924,8 @@ async fn review(app: &App, i: &Interaction, id: i64, approve: bool) -> Res<Value
         Ok(c) => c,
         Err(why) => return Ok(private(why)),
     };
-    dm(app, &g.created_by, json!({"content": format!("🎉 Your giveaway for **{}** was approved and is running in the server.", g.prize),
-        "allowed_mentions": {"parse": []}})).await;
+    send(app, &channel, json!({"content": format!("🎉 <@{}>, your giveaway for **{}** is running.", g.created_by, g.prize),
+        "allowed_mentions": {"users": [g.created_by]}})).await;
     Ok(update(
         json!({"content": format!("✅ Approved by <@{}>, running in <#{channel}>.", i.user), "components": [], "allowed_mentions": {"parse": []}}),
     ))
@@ -924,6 +942,7 @@ async fn denied(app: &App, i: &Interaction, id: i64) -> Res<Value> {
             json!({"content": "This giveaway was already reviewed.", "components": []}),
         ));
     };
+    // By DM: the reason is for them alone.
     dm(app, &member, json!({"content": format!("Your giveaway for **{prize}** wasn't approved.\n**Why:** {reason}"),
         "allowed_mentions": {"parse": []}})).await;
     Ok(update(

@@ -16,12 +16,10 @@ struct Fake {
     stuck: bool,
     /// Discord refuses posts in the mod log.
     silent: bool,
-    /// 961 opened their DMs.
-    open: bool,
 }
 type Shared = Arc<Mutex<Fake>>;
 
-/// Every call is logged as "METHOD path?query body". 961 keeps DMs closed; 962 holds Community Member.
+/// Every call is logged as "METHOD path?query body". 962 holds Community Member.
 async fn fake(
     State(state): State<Shared>,
     method: Method,
@@ -44,9 +42,6 @@ async fn fake(
         }
         ("POST", ["users", "@me", "channels"]) => {
             let to: Value = serde_json::from_str(&body).unwrap();
-            if to["recipient_id"] == "961" && !s.open {
-                return (StatusCode::FORBIDDEN, Json(json!({"code": 50007})));
-            }
             json!({"id": format!("dm-{}", to["recipient_id"].as_str().unwrap())})
         }
         ("POST", ["channels", to, "messages"]) => json!({"id": format!("sent-{to}")}),
@@ -156,7 +151,8 @@ pub async fn newcomers(e: &Env) {
     let (state, _reset) = start(e).await;
     const LONG_AGO: &str = "2020-01-01T00:00:00Z";
 
-    // Halfway through the welcome steps: the picture goes, and a DM says why with the step they're on.
+    // Halfway through the welcome steps: the picture goes, and a short note says why, with a button
+    // to the steps. Nobody gets a DM.
     e.sql("INSERT INTO discord_members(discord_user,joined_at,onboarding) VALUES('960',now(),'faction')").await;
     dispatch(
         &e.app,
@@ -170,15 +166,16 @@ pub async fn newcomers(e: &Env) {
     find(
         &c,
         &[
-            "POST /channels/dm-960/messages",
+            "POST /channels/30/messages",
+            "<@960>",
             "finish the welcome steps",
             "not a strike",
-            "Choose your faction",
-            "onb:faction:myria",
+            "onb:start",
         ],
     );
     find(&c, &["POST /channels/10/messages", "removed, no strike"]);
-    none(&c, "POST /channels/30/messages");
+    none(&c, "/channels/dm-");
+    e.sql("DELETE FROM discord_cleanup").await;
     // Another right behind it goes too, without a second note.
     dispatch(
         &e.app,
@@ -188,11 +185,10 @@ pub async fn newcomers(e: &Env) {
     .await;
     let c = taken(&state);
     find(&c, &["DELETE /channels/30/messages/8002"]);
-    none(&c, "dm-960");
+    none(&c, "POST /channels/30/messages");
     untouched(e, &c, "960").await;
 
-    // DMs closed: a note in the channel instead, taken down again soon after, even when Discord
-    // refuses the first try.
+    // The note is taken down again soon after, even when Discord refuses the first try.
     dispatch(
         &e.app,
         "MESSAGE_CREATE",
@@ -200,14 +196,7 @@ pub async fn newcomers(e: &Env) {
     )
     .await;
     let c = taken(&state);
-    find(
-        &c,
-        &[
-            "POST /channels/30/messages",
-            "<@961>",
-            "Turn on direct messages",
-        ],
-    );
+    find(&c, &["POST /channels/30/messages", "<@961>", "onb:start"]);
     untouched(e, &c, "961").await;
     tick(&e.app).await.unwrap();
     none(&taken(&state), "sent-30");
@@ -234,7 +223,7 @@ pub async fn newcomers(e: &Env) {
     .await;
     let c = taken(&state);
     find(&c, &["DELETE /channels/30/messages/8004"]);
-    let told = find(&c, &["POST /channels/dm-962/messages", "right away"]);
+    let told = find(&c, &["POST /channels/30/messages", "<@962>", "right away"]);
     assert!(!told.contains("onb:"), "{told}");
     untouched(e, &c, "962").await;
     let fresh = (((now.timestamp_millis() as u64 - 1_420_070_400_000) << 22) | 5).to_string();
@@ -248,8 +237,8 @@ pub async fn newcomers(e: &Env) {
     find(&c, &["DELETE /channels/30/messages/8005"]);
     untouched(e, &c, &fresh).await;
 
-    // Doing what the note says works, however soon and however often: with their DMs on, the same
-    // picture brings the steps, and once they have the role it stays up. None of it is a strike, not
+    // Doing what the note says works, however soon and however often: once they have the role the same
+    // picture stays up. None of it is a strike, not
     // for repeating the caption nor for its capitals.
     e.sql(r#"UPDATE discord_home SET settings=settings||'{"dupes_count": 3, "dupes_seconds": 600, "caps_percent": 70, "caps_length": 8}'"#)
         .await;
@@ -265,13 +254,6 @@ pub async fn newcomers(e: &Env) {
     let c = post("8011", "961", json!([]), "MY NEW SETUP").await;
     find(&c, &["DELETE /channels/30/messages/8011"]);
     none(&c, "POST /channels/30/messages");
-    state.lock().unwrap().open = true;
-    let c = post("8012", "961", json!([]), "MY NEW SETUP").await;
-    find(&c, &["DELETE /channels/30/messages/8012"]);
-    find(&c, &["POST /channels/dm-961/messages", "onb:rules"]);
-    let c = post("8013", "961", json!([]), "MY NEW SETUP").await;
-    find(&c, &["DELETE /channels/30/messages/8013"]);
-    none(&c, "dm-961");
     let c = post("8014", "961", json!(["252"]), "MY NEW SETUP").await;
     none(&c, "DELETE");
     untouched(e, &c, "961").await;
@@ -288,29 +270,29 @@ pub async fn newcomers(e: &Env) {
     let c = post("8026", "964", json!(["252"]), "my dog").await;
     find(&c, &["Duplicate messages", "**Strikes:** 1"]);
 
-    // Done with the steps but without the role: waiting won't help, so the DM doesn't say it will.
+    // Done with the steps but without the role: waiting won't help, so the note doesn't say it will.
     e.sql("INSERT INTO discord_members(discord_user,onboarded_at) VALUES('967',now())")
         .await;
     let c = post("8027", "967", json!([]), "").await;
     let told = find(
         &c,
-        &["dm-967", "need the Community Member role", "Reply here"],
+        &["<@967>", "need the Community Member role", "`/ticket`"],
     );
     assert!(!told.contains("again later"), "{told}");
-    // Without tickets a reply goes nowhere, so it isn't offered.
+    // Without tickets `/ticket` does nothing, so it isn't offered.
     e.sql("UPDATE discord_home SET settings=settings-'tickets'")
         .await;
     e.sql("INSERT INTO discord_members(discord_user,onboarded_at) VALUES('968',now())")
         .await;
     let c = post("8028", "968", json!([]), "").await;
-    let told = find(&c, &["dm-968", "A moderator can help"]);
-    assert!(!told.contains("Reply here"), "{told}");
+    let told = find(&c, &["<@968>", "A moderator can help"]);
+    assert!(!told.contains("/ticket"), "{told}");
 
     // Held until staff decide: no welcome steps to walk in by.
     e.sql("INSERT INTO discord_members(discord_user,restricted_at) VALUES('965',now())")
         .await;
     let c = post("8029", "965", json!([]), "").await;
-    let told = find(&c, &["dm-965", "still reviewing your access"]);
+    let told = find(&c, &["<@965>", "still reviewing your access"]);
     assert!(!told.contains("onb:"), "{told}");
     assert_eq!(
         count(
@@ -342,7 +324,7 @@ pub async fn restrictions(e: &Env) {
     };
     let nsfw = |id: &str| {
         json!({"id": id, "channel_id": "30", "guild_id": "900", "author": {"id": "962"},
-        "member": {"roles": ["252"], "joined_at": "2020-01-01T00:00:00Z"}, "content": "examplensfw", "attachments": []})
+        "member": {"roles": ["252"], "joined_at": (chrono::Utc::now() - chrono::Duration::days(5)).to_rfc3339()}, "content": "examplensfw", "attachments": []})
     };
     let restricted = "SELECT count(*) FROM discord_members WHERE discord_user='962' AND restricted_at IS NOT NULL";
 

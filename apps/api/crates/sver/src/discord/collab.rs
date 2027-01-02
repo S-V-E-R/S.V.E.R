@@ -4,7 +4,7 @@
 use super::{
     call,
     commands::{ANSWERED, Interaction, embed, private},
-    dm, home, quests, send,
+    home, quests, send,
     streamers::{PLATFORMS, answer, later, platform_name},
 };
 use crate::{App, profiles::Res};
@@ -265,16 +265,19 @@ async fn interested(app: App, i: Interaction) -> Res<Value> {
     } else {
         ""
     };
-    let told = dm(&app, &poster, json!({"content": format!("💼 **{name}** (<@{}>) is interested in your collab request #{id}.{note}", i.user),
-        "allowed_mentions": {"parse": []}})).await;
+    // Where the request is posted, not by DM (Joe, January 2, 2027).
+    let body = json!({"content": format!("💼 <@{poster}>, **{name}** (<@{}>) is interested in your collab request #{id}.{note}", i.user),
+        "allowed_mentions": {"users": [poster]}});
+    let told = match &i.channel {
+        Some(c) => send(&app, c, body).await.is_some(),
+        None => false,
+    };
     Ok(private(format!(
         "{}{}",
         if told {
             format!("<@{poster}> has been told you're interested.")
         } else {
-            format!(
-                "<@{poster}> has DMs closed, so the bot couldn't tell them. Message them yourself."
-            )
+            format!("The bot couldn't post here to tell <@{poster}>. Message them yourself.")
         },
         if full {
             " Their request is now full."

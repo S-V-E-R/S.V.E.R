@@ -211,8 +211,6 @@ async fn open(
         post(app, &thread, json!({"content": part})).await;
     }
     record(app, id, user, "user", content, attached).await?;
-    dm(app, user, json!({"embeds": [embed(&format!("Ticket #{id} opened"), 0x58_65F2,
-        "The moderators have your message. Reply here to add to it; their answers arrive here too.")]})).await;
     note(
         app,
         h,
@@ -260,9 +258,12 @@ pub(super) async fn direct(app: &App, h: &Home, d: &Value) -> Res<()> {
             .iter()
             .any(|w| lower.contains(w));
     let category = if appeal { "appeal" } else { "support" };
-    if let Err(why) = open(app, h, user, content, &attached, category).await? {
-        dm(app, user, json!({"content": why})).await;
-    }
+    let answer = match open(app, h, user, content, &attached, category).await? {
+        Ok(id) => json!({"embeds": [embed(&format!("Ticket #{id} opened"), 0x58_65F2,
+            "The moderators have your message. Reply here to add to it; their answers arrive here too.")]}),
+        Err(why) => json!({"content": why}),
+    };
+    dm(app, user, answer).await;
     Ok(())
 }
 

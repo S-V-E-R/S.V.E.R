@@ -687,7 +687,6 @@ type Due = (
     String,
     String,
     Option<String>,
-    bool,
 );
 async fn deliver(app: &App) -> Res<()> {
     // A delivered post whose stream ended is removed, so the go-live channel shows only who is live.
@@ -706,19 +705,16 @@ async fn deliver(app: &App) -> Res<()> {
     // A go-live post older than two hours, or for a stream that already ended, is dropped.
     sqlx::query("UPDATE discord_posts p SET available_at='infinity',error='The stream ended before the post went out.' FROM broadcasts b WHERE b.id=p.broadcast_id AND p.delivered_at IS NULL AND p.available_at<>'infinity' AND (b.state='ENDED' OR p.created_at<now()-interval '2 hours')")
         .execute(&app.db).await?;
-    let due: Vec<Due> = sqlx::query_as("SELECT p.id,p.channel_id,p.attempts,s.post_channel,u.username,u.display_name,coalesce(st.title,''),c.name,s.problem IS NOT NULL
+    let due: Vec<Due> = sqlx::query_as("SELECT p.id,p.channel_id,p.attempts,s.post_channel,u.username,u.display_name,coalesce(st.title,''),c.name
         FROM discord_posts p JOIN discord_servers s ON s.channel_id=p.channel_id JOIN channel_users u ON u.id=p.channel_id
         LEFT JOIN stream_settings st ON st.owner_id=p.channel_id LEFT JOIN stream_categories c ON c.id=st.category_id
         WHERE p.delivered_at IS NULL AND p.available_at<=now() ORDER BY p.id LIMIT 10")
         .fetch_all(&app.db).await?;
-    for (id, channel, attempts, to, username, display, title, category, broken) in due {
-        let Some(to) = to.filter(|_| !broken) else {
-            give_up(
-                app,
-                id,
-                "No go-live channel is set, or the bot needs attention in Studio.",
-            )
-            .await?;
+    for (id, channel, attempts, to, username, display, title, category) in due {
+        // A recorded problem doesn't hold the post: it may be about a role. What would stop the post
+        // itself is asked again below.
+        let Some(to) = to else {
+            give_up(app, id, "No go-live channel is set.").await?;
             continue;
         };
         let Some(s) = server(app, &channel).await? else {

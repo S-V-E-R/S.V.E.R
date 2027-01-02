@@ -39,12 +39,9 @@ async fn fake(
         Utc::now().day()
     );
     let answer = match (method.as_str(), parts.as_slice()) {
-        // Discord. Member 951 keeps DMs closed.
+        // Discord.
         ("POST", ["users", "@me", "channels"]) => {
             let to: Value = serde_json::from_str(&body).unwrap();
-            if to["recipient_id"] == "951" {
-                return (StatusCode::FORBIDDEN, Json(json!({"code": 50007})));
-            }
             json!({"id": format!("dm-{}", to["recipient_id"].as_str().unwrap())})
         }
         // A channel the bot can't post in.
@@ -98,13 +95,21 @@ async fn fake(
             {"title": "Epic Freebie", "productSlug": "epic-freebie", "keyImages": [], "price": {"totalPrice": {"fmtPrice": {"originalPrice": "$24.99"}}},
              "promotions": {"promotionalOffers": [{"promotionalOffers": [{"startDate": two_years, "endDate": (Utc::now() + Duration::days(3)).to_rfc3339(), "discountSetting": {"discountPercentage": 0}}]}]}}]}}}}),
         ("GET", ["gamerpower"]) => {
-            json!([{"title": "Steam Key", "status": "Active", "open_giveaway_url": "https://gp.example/open/1", "worth": "$9.99", "end_date": "N/A"}])
+            json!([{"title": "Steam Key (Steam) Giveaway", "status": "Active", "platforms": "PC, Steam", "open_giveaway_url": "https://gp.example/open/1", "worth": "$9.99", "end_date": "N/A"},
+                {"title": "Kept Game (Steam) Giveaway", "status": "Active", "platforms": "PC, Steam", "open_giveaway_url": "https://gp.example/open/2", "worth": "$4.99", "end_date": "N/A"},
+                {"title": "Epic Freebie! (Epic Games) Giveaway", "status": "Active", "platforms": "PC, Epic Games Store", "open_giveaway_url": "https://gp.example/open/4", "worth": "$24.99", "end_date": "N/A"},
+                {"title": "Uplay Gift (Ubisoft) Giveaway", "status": "Active", "platforms": "PC, Ubisoft", "open_giveaway_url": "https://gp.example/open/3", "worth": "N/A", "end_date": "N/A"}])
+        }
+        ("GET", ["steam", "search", "results", ..]) => {
+            json!({"results_html": r#"<a data-ds-appid="77"></a><a data-ds-appid="78"></a>"#})
         }
         ("GET", ["steam", "api", "featuredcategories"]) => {
             json!({"specials": {"items": [{"name": "Free Weekend", "url": "https://store.steampowered.com/app/123/Weekend/"}]}})
         }
         ("GET", ["steam", "api", "appdetails"]) => {
-            json!({"123": {"success": true, "data": {"name": "Weekend Game", "price_overview": {"initial_formatted": "$29.99"}}}})
+            json!({"123": {"success": true, "data": {"name": "Weekend Game", "price_overview": {"initial_formatted": "$29.99"}}},
+                "77": {"success": true, "data": {"type": "game", "name": "Kept Game", "price_overview": {"initial_formatted": "$4.99", "discount_percent": 100}}},
+                "78": {"success": true, "data": {"type": "music", "name": "A Soundtrack", "price_overview": {"initial_formatted": "$2.99", "discount_percent": 100}}}})
         }
         ("GET", ["gog"]) => {
             json!({"products": [{"title": "GOG Gift", "storeLink": "https://www.gog.com/en/game/gog_gift", "price": {"base": "$5.99", "finalMoney": {"amount": "0.00"}}}]})
@@ -282,16 +287,21 @@ pub async fn exercise(e: &Env) {
     .await;
     let c = taken();
     find(&c, &["PUT /guilds/900/members/950/roles/253"]);
+    // One post: the welcome and a button to the steps, and no DM.
     find(
         &c,
         &[
             "POST /channels/150/messages",
             "Welcome to S.V.E.R!",
             "<@950>",
+            "onb:start",
         ],
     );
-    find(&c, &["POST /channels/dm-950/messages", "onb:rules"]);
-    // Each step moves the same DM along, once.
+    none(&c, "dm-950");
+    let first = ask("ob0", "950", MEMBER, 3, button("onb:start"), true).await;
+    assert!(first.contains("onb:rules"), "{first}");
+    taken();
+    // Each step moves the same message along, once.
     let step = ask("ob1", "950", MEMBER, 3, button("onb:rules"), false).await;
     assert!(step.contains("Choose your faction"), "{step}");
     let again = ask("ob2", "950", MEMBER, 3, button("onb:rules"), false).await;
@@ -372,7 +382,7 @@ pub async fn exercise(e: &Env) {
     .await;
     let c = taken();
     find(&c, &["PUT /guilds/900/members/950/roles/252"]);
-    none(&c, "POST /channels/dm-950/messages");
+    none(&c, "onb:start");
     // Leaving while restricted and coming back: restricted again, no Community Member until staff
     // approve.
     let back = json!({"guild_id": "900", "user": {"id": "950", "username": "newbie"}});
@@ -393,7 +403,6 @@ pub async fn exercise(e: &Env) {
     find(&c, &["PUT /guilds/900/members/950/roles/252"]);
     dispatch(&e.app, "GUILD_MEMBER_ADD", back).await;
     none(&taken(), "/members/950/roles/51");
-    // DMs closed: a note in the welcome channel instead.
     dispatch(
         &e.app,
         "GUILD_MEMBER_ADD",
@@ -402,12 +411,34 @@ pub async fn exercise(e: &Env) {
     .await;
     find(
         &taken(),
-        &[
-            "POST /channels/150/messages",
-            "<@951>",
-            "couldn't send you a DM",
-        ],
+        &["POST /channels/150/messages", "<@951>", "onb:start"],
     );
+    // The faction can wait for later.
+    let step = ask("oc1", "951", MEMBER, 3, button("onb:start"), true).await;
+    assert!(step.contains("onb:rules"), "{step}");
+    let step = ask("oc2", "951", MEMBER, 3, button("onb:rules"), true).await;
+    assert!(step.contains("onb:faction:later"), "{step}");
+    let step = ask("oc3", "951", MEMBER, 3, button("onb:faction:later"), true).await;
+    assert!(step.contains("Where do you stream"), "{step}");
+    for (id, press) in [("oc4", "onb:platforms:none"), ("oc5", "onb:link")] {
+        ask(id, "951", MEMBER, 3, button(press), true).await;
+    }
+    taken();
+    let done = ask("oc6", "951", MEMBER, 3, button("onb:skip"), true).await;
+    assert!(
+        done.contains("all set") && done.contains("panel:faction:glint"),
+        "{done}"
+    );
+    let c = taken();
+    find(&c, &["PUT /guilds/900/members/951/roles/252"]);
+    find(&c, &["has joined the community"]);
+    assert_eq!(
+        count("SELECT count(*) FROM discord_members WHERE discord_user='951' AND faction IS NULL")
+            .await,
+        1
+    );
+    let over = ask("oc7", "951", MEMBER, 3, button("onb:start"), true).await;
+    assert!(over.contains("no welcome steps left"), "{over}");
     // A brand-new account is held, and welcomed once a moderator approves it.
     let fresh = {
         let ms = Utc::now().timestamp_millis() as u64 - 1_420_070_400_000;
@@ -422,21 +453,21 @@ pub async fn exercise(e: &Env) {
     // Moderation tells them they're held; onboarding waits.
     let c = taken();
     none(&c, "onb:rules");
-    none(&c, "POST /channels/150/messages");
+    find(
+        &c,
+        &["POST /channels/150/messages", "will review your access"],
+    );
     let raw = json!({"id": "ap1", "token": "ap1", "type": 3, "guild_id": "900", "channel_id": "159",
         "member": {"user": {"id": "42"}, "permissions": MODERATOR, "roles": ["55"]}, "data": button(&format!("mod:new:approve:{fresh}"))});
     interaction(&e.app, raw).await;
     let c = taken();
     find(
         &c,
-        &[&format!("POST /channels/dm-{fresh}/messages"), "onb:rules"],
-    );
-    find(
-        &c,
         &[
             "POST /channels/150/messages",
             &format!("<@{fresh}>"),
             "Welcome to S.V.E.R!",
+            "onb:start",
         ],
     );
     // ---- Goodbye: one post ----
@@ -517,6 +548,20 @@ pub async fn exercise(e: &Env) {
         ],
     );
     assert_eq!(count("SELECT count(*) FROM discord_multipliers WHERE kind='user' AND target='952' AND factor=2 AND ends_at>now()").await, 1);
+    // An age under 18 is never shown, in the post or on `/birthday view`.
+    e.sql(sqlx::AssertSqlSafe(format!("INSERT INTO discord_birthdays(discord_user,month,day,year,zone) SELECT '978',month,day,{},zone FROM discord_birthdays WHERE discord_user='952'", local.year() - 15))).await;
+    rituals::minute(&e.app).await.unwrap();
+    let c = taken();
+    find(&c, &["Happy birthday <@978>"]);
+    none(&c, "turning");
+    let view = sub("birthday", "view", json!([opt("user", json!("978"))]));
+    let seen = ask("bd-young", "960", MEMBER, 2, view, true).await;
+    assert!(
+        seen.contains("Next birthday") && !seen.contains("Age"),
+        "{seen}"
+    );
+    e.sql("DELETE FROM discord_birthdays WHERE discord_user='978'")
+        .await;
     // Once a year, however often the minute runs or the date is set again.
     rituals::minute(&e.app).await.unwrap();
     ask("bd3", "952", MEMBER, 2, birthday(false), true).await;
@@ -910,7 +955,10 @@ pub async fn exercise(e: &Env) {
         &c,
         &["PUT /channels/158/messages/", "/reactions/%F0%9F%8E%89/@me"],
     );
-    find(&c, &["POST /channels/dm-964/messages", "approved"]);
+    find(
+        &c,
+        &["POST /channels/158/messages", "<@964>, your giveaway"],
+    );
     let enter = button(&format!("give:enter:{g}"));
     let entered = ask("ge1", "961", MEMBER, 3, enter.clone(), true).await;
     assert!(entered.contains("You're in"), "{entered}");
@@ -958,6 +1006,11 @@ pub async fn exercise(e: &Env) {
             .await
             .unwrap()
     };
+    // Someone who entered and then left the server never wins.
+    e.sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO discord_giveaway_entries(giveaway_id,discord_user) VALUES({g},'979')"
+    )))
+    .await;
     let first = winners().await;
     assert!(
         first.len() == 1 && ["961", "965"].contains(&first[0].as_str()),
@@ -1069,6 +1122,52 @@ pub async fn exercise(e: &Env) {
     )
     .await;
     assert!(complete.contains("complete"), "{complete}");
+    // A mentee can drop a request nobody answered, and isn't sent back to the same mentor.
+    e.sql("UPDATE discord_mentorships SET created_at=now()-interval '8 days'")
+        .await;
+    let request = || {
+        sub(
+            "mentor",
+            "request",
+            json!([opt("help_with", json!("audio"))]),
+        )
+    };
+    let leave = || sub("mentor", "leave", json!([]));
+    ask("mt6", "968", MEMBER, 2, request(), true).await;
+    let waiting = ask("mt7", "968", MEMBER, 2, request(), true).await;
+    assert!(waiting.contains("/mentor leave"), "{waiting}");
+    taken();
+    let left = ask("mt8", "968", MEMBER, 2, leave(), true).await;
+    assert!(left.contains("That's ended"), "{left}");
+    none(&taken(), "dm-");
+    let again = ask("mt9", "968", MEMBER, 2, request(), true).await;
+    assert!(again.contains("No mentor matching"), "{again}");
+    let none_left = ask("mt10", "968", MEMBER, 2, leave(), true).await;
+    assert!(none_left.contains("no mentorship to leave"), "{none_left}");
+    // A mentor steps down: the role goes and whoever they were helping is told.
+    ask("mt11", "966", MEMBER, 2, request(), true).await;
+    taken();
+    let down = ask(
+        "mt12",
+        "967",
+        MEMBER,
+        2,
+        sub("mentor", "stepdown", json!([])),
+        true,
+    )
+    .await;
+    assert!(down.contains("stepped down"), "{down}");
+    let c = taken();
+    find(&c, &["DELETE /guilds/900/members/967/roles/267"]);
+    find(
+        &c,
+        &["POST /channels/165/messages", "<@966>", "stepped down"],
+    );
+    assert_eq!(
+        count("SELECT count(*) FROM discord_mentorships WHERE status IN ('pending','active')")
+            .await,
+        0
+    );
 
     // ---- The role-select panel ----
     let posted = ask(
@@ -1304,7 +1403,10 @@ pub async fn exercise(e: &Env) {
         .iter()
         .filter(|l| l.starts_with("POST /channels/160/messages"))
         .collect();
-    assert_eq!(posts.len(), 4, "{c:#?}");
+    // The game Steam and GamerPower both list is posted once, with Steam's own link.
+    assert_eq!(posts.len(), 6, "{c:#?}");
+    find(&c, &["Kept Game", "store.steampowered.com/app/77"]);
+    find(&c, &["Uplay Gift", "Ubisoft Connect"]);
     assert!(posts[0].contains("<@&261>"), "{}", posts[0]);
     assert_eq!(posts.iter().filter(|p| p.contains("<@&261>")).count(), 1);
     for title in [
@@ -1317,6 +1419,19 @@ pub async fn exercise(e: &Env) {
     }
     feeds::free_games(&e.app).await.unwrap();
     none(&taken(), "POST /channels/160/messages");
+    let free = json!({"name": "freegames"});
+    let listed = ask("fg1", "960", MEMBER, 2, free, true).await;
+    assert!(
+        listed.contains("[Epic Freebie](") && listed.contains("on Ubisoft Connect"),
+        "{listed}"
+    );
+    // Given away again after the last time ended: posted again.
+    taken();
+    e.sql("UPDATE discord_free_games SET posted_at=now()-interval '300 days',expires_at=now()-interval '290 days' WHERE title='Epic Freebie'").await;
+    feeds::free_games(&e.app).await.unwrap();
+    let c = taken();
+    find(&c, &["POST /channels/160/messages", "Epic Freebie"]);
+    none(&c, "Kept Game");
 
     // ---- The GitHub changelog: signed releases of S.V.E.R repositories ----
     let release = |repo: &str| {
@@ -1393,18 +1508,14 @@ pub async fn exercise(e: &Env) {
         board.contains("1:02:05.0") && board.contains("Joe"),
         "{board}"
     );
-    // The rival string goes by DM; an unknown character is said so.
+    // The rival string is in the private answer; an unknown character is said so.
     let rival = |c: &str| sub("wow", "rival", json!([opt("character", json!(c))]));
     let sent = ask("ww4", "976", MEMBER, 2, rival("Joe"), true).await;
-    assert!(sent.contains("in your DMs"), "{sent}");
-    find(
-        &taken(),
-        &[
-            "POST /channels/dm-976/messages",
-            "CR1|Joe|Rogue",
-            "/cl import",
-        ],
+    assert!(
+        sent.contains("CR1|Joe|Rogue") && sent.contains("/cl import"),
+        "{sent}"
     );
+    none(&taken(), "dm-976");
     let unknown = ask("ww5", "976", MEMBER, 2, rival("Nobody"), true).await;
     assert!(unknown.contains("wasn't found"), "{unknown}");
     // A submitted run goes to Chromely and is recorded with its answer.

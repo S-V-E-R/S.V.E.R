@@ -250,7 +250,9 @@ async fn birthday(app: &App, i: &Interaction) -> Res<Value> {
                 // Not yet this year: still the age from last year's birthday.
                 let passed = on(today.year(), m as u32, d as u32).is_some_and(|b| b <= today);
                 let age = today.year() - i32::from(y) - i32::from(!passed);
-                fields.push(json!({"name": "Age", "value": age.to_string(), "inline": true}));
+                if let Some(age) = shown_age(age) {
+                    fields.push(json!({"name": "Age", "value": age.to_string(), "inline": true}));
+                }
             }
             Ok(embed(
                 json!({"title": format!("🎂 {name}'s birthday"), "description": format!("**{} {d}**", MONTHS[m as usize - 1]),
@@ -285,6 +287,11 @@ async fn birthday_saved(app: App, i: Interaction) -> Res<Value> {
         return Ok(done);
     }
     Ok(private(note))
+}
+
+/// An age the bot may show: never one under 18.
+fn shown_age(years: i32) -> Option<i32> {
+    (years >= 18).then_some(years)
 }
 
 type Today = (String, i16, Option<i16>, DateTime<Utc>);
@@ -322,8 +329,8 @@ async fn birthdays(app: &App) -> Res<()> {
                 json!({"name": "Faction", "value": streamers::faction_line(f), "inline": true}),
             );
         }
-        let line = match born {
-            Some(y) => format!("They're turning **{}** today!", this_year - y),
+        let line = match born.and_then(|y| shown_age(i32::from(this_year - y))) {
+            Some(age) => format!("They're turning **{age}** today!"),
             None => "Have an amazing day!".into(),
         };
         send(app, &channel, json!({"allowed_mentions": {"parse": []},
