@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
+    inputs:
+      test:
+        description: Post a test message to the alerts channel
+        type: boolean
+        default: false
   # A change to this file tries the check, without posting.
   pull_request:
     paths: [.github/workflows/site-check.yml]
@@ -44,6 +49,7 @@ jobs:
         continue-on-error: true
         env:
           DOWN: ${{ steps.site.outputs.down }}
+          TEST: ${{ inputs.test }}
           GH_TOKEN: ${{ github.token }}
           WEBHOOK: ${{ secrets.ALERT_WEBHOOK }}
         run: |
@@ -55,6 +61,7 @@ jobs:
           fi
           if [ -n "$DOWN" ] && [ "$was" != success ]; then text="sver.tv is down.$DOWN"
           elif [ -z "$DOWN" ] && [ "$was" = success ]; then text="sver.tv is back."
+          elif [ "$TEST" = true ]; then text="Test message: the sver.tv check can reach this channel."
           else echo "Nothing changed."; exit 0; fi
           if [ -z "$WEBHOOK" ]; then echo "::warning::ALERT_WEBHOOK is not set, so nobody was told: $text"; exit 0; fi
           # The address is a secret, so it goes in on stdin, not on the command line.
