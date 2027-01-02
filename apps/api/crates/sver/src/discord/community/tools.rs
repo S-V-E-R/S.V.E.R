@@ -760,11 +760,30 @@ pub async fn voice(app: &App, d: &Value) -> Res<()> {
                     .chars()
                     .take(80)
                     .collect();
-                let room = created(call(app, Method::POST, &format!("/guilds/{guild}/channels"), Some(json!({
+                // Denying Connect to everyone also takes the bot's own hold on the room (moving its
+                // owner in, deleting it after) unless the bot is allowed in by name.
+                let bot: Option<String> = sqlx::query_scalar("SELECT bot_id FROM discord_gateway")
+                    .fetch_optional(&app.db)
+                    .await?
+                    .flatten();
+                let mut access = vec![
+                    json!({"id": guild, "type": 0, "allow": VIEW.to_string(), "deny": CONNECT.to_string()}),
+                    json!({"id": user, "type": 1, "allow": OWNER.to_string(), "deny": "0"}),
+                ];
+                if let Some(bot) = bot {
+                    access.push(json!({"id": bot, "type": 1, "allow": (VIEW | CONNECT).to_string(), "deny": "0"}));
+                }
+                let room = created(
+                    call(
+                        app,
+                        Method::POST,
+                        &format!("/guilds/{guild}/channels"),
+                        Some(json!({
                     "name": format!("🔒 {name}'s Room"), "type": 2, "parent_id": parent,
-                    "permission_overwrites": [
-                        {"id": guild, "type": 0, "allow": VIEW.to_string(), "deny": CONNECT.to_string()},
-                        {"id": user, "type": 1, "allow": OWNER.to_string(), "deny": "0"}]}))).await);
+                    "permission_overwrites": access})),
+                    )
+                    .await,
+                );
                 if let Some(r) = &room {
                     sqlx::query("INSERT INTO discord_temp_rooms(channel_id,owner) VALUES($1,$2)")
                         .bind(r)

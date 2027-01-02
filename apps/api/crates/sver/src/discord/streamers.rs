@@ -11,7 +11,7 @@
 use super::{
     call,
     commands::{ANSWERED, Interaction, MANAGE_GUILD, defer, embed, finish, private, respond},
-    home, levels, role, send, sync,
+    home, left, levels, role, send, sync,
 };
 use crate::{App, profiles::Res};
 use chrono::{DateTime, Datelike, Duration, NaiveTime, Timelike, Utc, Weekday};
@@ -184,6 +184,9 @@ pub async fn online(app: &App, platform: &str, id: &str, live: Live, may_post: b
     let settings = home::settings(app).await;
     let to = home::id(&settings, "go_live").filter(|_| home::on(&settings, "alerts_on"));
     for (user, handle, alerts, old, old_channel, offline_at, posted_at) in started {
+        if left(app, &guild, &user).await {
+            continue;
+        }
         if let Some(r) = home::id(&settings, "now_live") {
             role(app, &guild, &user, &r, true).await;
         }
@@ -252,8 +255,6 @@ pub async fn offline(app: &App, platform: &str, id: &str) -> Res<()> {
         UPDATE discord_stream_accounts a SET live_since=NULL,live_key=NULL,offline_at=now() FROM old WHERE a.discord_user=old.discord_user AND a.platform=$1
         RETURNING a.discord_user,a.handle,old.live_since,old.live_key,a.title,a.game,a.message_id,a.post_channel")
         .bind(platform).bind(id).fetch_all(&app.db).await?;
-    let guild = home::guild(app).await;
-    let settings = home::settings(app).await;
     for (user, handle, since, key, title, game, message_id, channel) in ended {
         let minutes = (Utc::now() - since).num_minutes().max(0);
         if minutes > 0 {
@@ -285,11 +286,22 @@ pub async fn offline(app: &App, platform: &str, id: &str) -> Res<()> {
             )
             .await;
         }
-        let still: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM discord_stream_accounts WHERE discord_user=$1 AND live_since IS NOT NULL)")
-            .bind(&user).fetch_one(&app.db).await?;
-        if let (false, Some(g), Some(r)) = (still, &guild, home::id(&settings, "now_live")) {
-            role(app, g, &user, &r, false).await;
-        }
+        not_live(app, &user).await?;
+    }
+    Ok(())
+}
+/// Takes the Now Live role back once none of a member's accounts is live.
+async fn not_live(app: &App, user: &str) -> Res<()> {
+    let still: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM discord_stream_accounts WHERE discord_user=$1 AND live_since IS NOT NULL)")
+        .bind(user).fetch_one(&app.db).await?;
+    if still {
+        return Ok(());
+    }
+    if let (Some(g), Some(r)) = (
+        home::guild(app).await,
+        home::id(&home::settings(app).await, "now_live"),
+    ) {
+        role(app, &g, user, &r, false).await;
     }
     Ok(())
 }
@@ -336,20 +348,30 @@ async fn tidy(app: &App) -> Res<()> {
 
 // ---- S.V.E.R ----
 
-type SverLive = (String, String, String, String, bool, String, Option<String>);
+type SverLive = (
+    String,
+    String,
+    String,
+    String,
+    bool,
+    String,
+    Option<String>,
+    bool,
+);
 /// Each minute: linked S.V.E.R accounts that are live, as the platform decided (`alert_state`).
 async fn sver(app: &App) -> Res<()> {
     let Some(guild) = home::guild(app).await else {
         return Ok(());
     };
-    let live: Vec<SverLive> = sqlx::query_as("SELECT i.subject,u.id,u.username,b.id,b.alert_state='sent',coalesce(st.title,''),c.name
+    let live: Vec<SverLive> = sqlx::query_as("SELECT i.subject,u.id,u.username,b.id,b.alert_state='sent',coalesce(st.title,''),c.name,
+            b.thumbnail_key IS NOT NULL AND b.thumbnail_at>now()-interval '3 minutes' AND NOT coalesce(st.mature,false)
         FROM broadcasts b JOIN channel_users u ON u.id=b.owner_id AND u.eligible AND u.deleted_at IS NULL
         JOIN identities i ON i.user_id=u.id AND i.provider='discord'
         LEFT JOIN stream_settings st ON st.owner_id=u.id LEFT JOIN stream_categories c ON c.id=st.category_id
         WHERE b.state IN ('LIVE','RECONNECTING') AND b.alert_state IN ('sent','throttled')
             AND NOT EXISTS(SELECT 1 FROM discord_autolink_optouts o WHERE o.discord_user=i.subject AND o.platform='sver')")
         .fetch_all(&app.db).await?;
-    for (discord, user, username, broadcast, sent, title, game) in live {
+    for (discord, user, username, broadcast, sent, title, game, still) in live {
         let known: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM discord_stream_accounts WHERE discord_user=$1 AND platform='sver')")
             .bind(&discord).fetch_one(&app.db).await?;
         if !known {
@@ -388,10 +410,13 @@ async fn sver(app: &App) -> Res<()> {
         sqlx::query("INSERT INTO discord_stream_accounts(discord_user,platform,handle,platform_id) VALUES($1,'sver',$2,$3) ON CONFLICT(discord_user,platform) DO UPDATE SET handle=$2,platform_id=$3")
             .bind(&discord).bind(&username).bind(&user).execute(&app.db).await?;
         let live = Live {
+            // The discovery card's still, once there is one (never a mature stream's).
+            thumb: still
+                .then(|| format!("{}/api/discovery/thumbnails/{broadcast}", app.config.origin)),
             key: broadcast,
             title,
             game,
-            ..Live::default()
+            viewers: None,
         };
         reconcile(app, "sver", &user, Some(live), sent).await?;
     }
@@ -902,8 +927,8 @@ async fn proven_kick(app: &App, discord: &str) -> Res<Result<Option<(String, Str
         .map(|slug| (slug.to_owned(), slug.to_owned()))))
 }
 async fn save(app: &App, user: &str, platform: &str, handle: &str, id: &str) -> Res<()> {
-    let old: Option<(Option<String>, Vec<String>)> = sqlx::query_as(
-        "SELECT platform_id,eventsub FROM discord_stream_accounts WHERE discord_user=$1 AND platform=$2",
+    let old: Option<(Option<String>, Vec<String>, bool)> = sqlx::query_as(
+        "SELECT platform_id,eventsub,live_since IS NOT NULL FROM discord_stream_accounts WHERE discord_user=$1 AND platform=$2",
     )
     .bind(user)
     .bind(platform)
@@ -920,9 +945,12 @@ async fn save(app: &App, user: &str, platform: &str, handle: &str, id: &str) -> 
     .bind(user)
     .execute(&app.db)
     .await?;
-    if let Some((Some(was), subs)) = old
+    if let Some((Some(was), subs, live)) = old
         && was != id
     {
+        if live {
+            not_live(app, user).await?;
+        }
         drop_subscriptions(app, platform, &was, &subs).await?;
     }
     Ok(())
@@ -981,10 +1009,15 @@ async fn link(app: &App, user: &str, platform: &str) -> Res<Value> {
         )));
     };
     // The proven owner takes the channel from anyone who linked it without proof.
-    let others: Vec<(String, Vec<String>)> = sqlx::query_as("DELETE FROM discord_stream_accounts WHERE platform=$1 AND platform_id=$2 AND discord_user<>$3 RETURNING discord_user,eventsub")
+    let others: Vec<(String, Vec<String>, bool)> = sqlx::query_as("DELETE FROM discord_stream_accounts WHERE platform=$1 AND platform_id=$2 AND discord_user<>$3 RETURNING discord_user,eventsub,live_since IS NOT NULL")
         .bind(platform).bind(&id).bind(user).fetch_all(&app.db).await?;
     save(app, user, platform, &handle, &id).await?;
-    if let Some((_, subs)) = others.into_iter().find(|o| !o.1.is_empty()) {
+    for (other, _, live) in &others {
+        if *live {
+            not_live(app, other).await?;
+        }
+    }
+    if let Some((_, subs, _)) = others.into_iter().find(|o| !o.1.is_empty()) {
         // Ours now carries the subscriptions, so the next pass doesn't make them twice.
         sqlx::query("UPDATE discord_stream_accounts SET eventsub=$3 WHERE discord_user=$1 AND platform=$2 AND cardinality(eventsub)=0")
             .bind(user).bind(platform).bind(&subs).execute(&app.db).await?;
@@ -1020,11 +1053,12 @@ type Gone = (
     Vec<String>,
     Option<String>,
     Option<String>,
+    bool,
 );
 async fn unlink(app: &App, user: &str, platform: &str) -> Res<Value> {
-    let gone: Option<Gone> = sqlx::query_as("DELETE FROM discord_stream_accounts WHERE discord_user=$1 AND platform=$2 RETURNING handle,platform_id,eventsub,message_id,post_channel")
+    let gone: Option<Gone> = sqlx::query_as("DELETE FROM discord_stream_accounts WHERE discord_user=$1 AND platform=$2 RETURNING handle,platform_id,eventsub,message_id,post_channel,live_since IS NOT NULL")
         .bind(user).bind(platform).fetch_optional(&app.db).await?;
-    let Some((handle, id, subs, m, c)) = gone else {
+    let Some((handle, id, subs, m, c, live)) = gone else {
         return Ok(private(format!(
             "You have no {} account linked.",
             platform_name(platform)
@@ -1041,6 +1075,9 @@ async fn unlink(app: &App, user: &str, platform: &str) -> Res<Value> {
             None,
         )
         .await;
+    }
+    if live {
+        not_live(app, user).await?;
     }
     if let Some(id) = id {
         drop_subscriptions(app, platform, &id, &subs).await?;
@@ -1766,14 +1803,23 @@ pub(super) async fn streamer_spotlight(app: &App) -> Res<Option<String>> {
     if recent {
         return Ok(None);
     }
-    let top: Option<(String, f64)> = sqlx::query_as("SELECT discord_user,sum(extract(epoch FROM upper(r)-lower(r)))::float8/60 FROM (
+    let top: Vec<(String, f64)> = sqlx::query_as("SELECT discord_user,sum(extract(epoch FROM upper(r)-lower(r)))::float8/60 FROM (
             SELECT discord_user,unnest(range_agg(tstzrange(greatest(started_at,now()-interval '7 days'),least(ended_at,now())))) r FROM (
                 SELECT discord_user,started_at,ended_at FROM discord_stream_sessions WHERE ended_at>now()-interval '7 days'
                 UNION ALL SELECT discord_user,live_since,now() FROM discord_stream_accounts WHERE live_since IS NOT NULL) s
             WHERE least(ended_at,now())>greatest(started_at,now()-interval '7 days') GROUP BY discord_user) m
-        GROUP BY discord_user ORDER BY 2 DESC LIMIT 1")
-        .fetch_optional(&app.db).await?;
-    let Some((user, minutes)) = top.filter(|t| t.1 >= 1.0) else {
+        GROUP BY discord_user ORDER BY 2 DESC LIMIT 10")
+        .fetch_all(&app.db).await?;
+    // Someone who has left the server isn't its Streamer of the Week.
+    let guild = home::guild(app).await.unwrap_or_default();
+    let mut winner = None;
+    for t in top.into_iter().filter(|t| t.1 >= 1.0) {
+        if !left(app, &guild, &t.0).await {
+            winner = Some(t);
+            break;
+        }
+    }
+    let Some((user, minutes)) = winner else {
         return Ok(None);
     };
     let faction = levels::faction(app, &user).await?;

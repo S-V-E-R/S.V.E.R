@@ -115,6 +115,10 @@ async fn lead(app: &App) -> Result<(), sqlx::Error> {
             }
             Err(()) => {
                 failures += 1;
+                // The saved resume address may be what's down: start afresh from the main one.
+                if failures >= 3 {
+                    session = Session::default();
+                }
                 ((1u64 << failures.min(6)).min(60), None)
             }
         };
@@ -269,6 +273,12 @@ async fn connect(
                         // "connected" could land after a fatal close and wipe its problem.
                         if kind == "READY" || kind == "RESUMED" {
                             status(app, true, None).await;
+                        }
+                        // Straight to its own task: Discord wants an answer within 3 seconds, and
+                        // the event queue can be waiting on a slow or rate-limited call.
+                        if kind == "INTERACTION_CREATE" {
+                            dispatch(app, &kind, v["d"].clone()).await;
+                            continue;
                         }
                         if events.send((kind, v["d"].clone())).await.is_err() {
                             return Err(());

@@ -31,6 +31,11 @@ pub(crate) async fn role(app: &App, guild: &str, user: &str, role: &str, give: b
     let path = format!("/guilds/{guild}/members/{user}/roles/{role}");
     matches!(call(app, method, &path, None).await, Some((status, _)) if status < 300)
 }
+/// True when Discord says someone isn't on the server (any other answer isn't proof).
+pub(crate) async fn left(app: &App, guild: &str, user: &str) -> bool {
+    let path = format!("/guilds/{guild}/members/{user}");
+    matches!(call(app, Method::GET, &path, None).await, Some((404, b)) if b["code"] == 10007)
+}
 /// Sends a direct message; false when the member's DMs are closed to the bot.
 pub(crate) async fn dm(app: &App, user: &str, message: Value) -> bool {
     let Some((200, channel)) = call(

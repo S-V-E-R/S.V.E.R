@@ -47,6 +47,10 @@ async fn fake(
             }
             json!({"id": format!("dm-{}", to["recipient_id"].as_str().unwrap())})
         }
+        // A channel the bot can't post in.
+        ("POST", ["channels", "403", "messages"]) => {
+            return (StatusCode::FORBIDDEN, Json(json!({"code": 50013})));
+        }
         ("POST", ["channels", _, "messages"]) => {
             s.sent += 1;
             json!({"id": format!("m{}", s.sent)})
@@ -77,6 +81,10 @@ async fn fake(
             {"user": {"id": "953", "username": "veteran"}, "roles": [], "joined_at": today_two_years},
             {"user": {"id": "954", "username": "other"}, "roles": [], "joined_at": two_years},
             {"user": {"id": "999", "bot": true}, "roles": [], "joined_at": today_two_years}]),
+        // Left the server.
+        ("GET", ["guilds", "900", "members", "979"]) => {
+            return (StatusCode::NOT_FOUND, Json(json!({"code": 10007})));
+        }
         ("GET", ["guilds", "900", "members", user]) => {
             json!({"user": {"id": user, "username": format!("u{user}")}, "roles": [], "joined_at": two_years})
         }
@@ -491,8 +499,14 @@ pub async fn exercise(e: &Env) {
     assert!(count("SELECT total FROM discord_xp WHERE discord_user='953'").await >= 200);
     rituals::anniversaries(&e.app, Utc::now()).await.unwrap();
     none(&taken(), "anniversary");
+    // Someone who has left the server isn't celebrated.
+    e.sql("INSERT INTO discord_birthdays(discord_user,month,day,zone) SELECT '979',month,day,zone FROM discord_birthdays WHERE discord_user='952'").await;
     rituals::minute(&e.app).await.unwrap();
     let c = taken();
+    none(&c, "979/roles");
+    none(&c, "<@979>");
+    e.sql("DELETE FROM discord_birthdays WHERE discord_user='979'")
+        .await;
     find(&c, &["PUT /guilds/900/members/952/roles/256"]);
     find(
         &c,
@@ -704,7 +718,7 @@ pub async fn exercise(e: &Env) {
             minutes + 120
         ))
     };
-    e.sql(starts_in(30)).await;
+    e.sql(starts_in(60)).await;
     events::minute(&e.app).await.unwrap();
     events::minute(&e.app).await.unwrap();
     find(
@@ -715,7 +729,7 @@ pub async fn exercise(e: &Env) {
     events::minute(&e.app).await.unwrap();
     find(
         &taken(),
-        &["POST /channels/157/messages", "starts in 15 minutes"],
+        &["POST /channels/157/messages", "starts in 10 minutes"],
     );
     e.sql(starts_in(-1)).await;
     events::minute(&e.app).await.unwrap();
@@ -733,6 +747,58 @@ pub async fn exercise(e: &Env) {
         &["POST /channels/157/messages", "Game night", "Repeats"],
     );
     assert_eq!(count(&format!("SELECT count(*) FROM discord_events WHERE parent_id={event} AND status='scheduled' AND starts_at>now()")).await, 1);
+    // A daily event with no end closes in time for tomorrow's to be up before it starts.
+    e.sql("INSERT INTO discord_events(title,zone,starts_at,repeat,status,channel_id,created_by) VALUES('Daily run','UTC',now()-interval '13 hours','daily','active','157','960')").await;
+    events::minute(&e.app).await.unwrap();
+    assert_eq!(count("SELECT count(*) FROM discord_events WHERE title='Daily run' AND status='scheduled' AND starts_at BETWEEN now()+interval '10 hours' AND now()+interval '12 hours'").await, 1);
+    e.sql("DELETE FROM discord_events WHERE title='Daily run'")
+        .await;
+    // One that can't be posted isn't kept, and says so.
+    e.sql(r#"UPDATE discord_home SET settings=settings||'{"events": "403", "giveaways": "403"}'"#)
+        .await;
+    let stuck = sub(
+        "event",
+        "create",
+        json!([
+            opt("title", json!("Nowhere")),
+            opt("date", json!(day.to_string())),
+            opt("time", json!("9:00 PM"))
+        ]),
+    );
+    let stuck = ask("ev-403", "960", MEMBER, 2, stuck, true).await;
+    assert!(stuck.contains("couldn't be posted in <#403>"), "{stuck}");
+    assert_eq!(
+        count("SELECT count(*) FROM discord_events WHERE title='Nowhere'").await,
+        0
+    );
+    // A giveaway too: one under review stays there for another try.
+    let prize = |which: &str| {
+        sub(
+            "giveaway",
+            which,
+            json!([
+                opt("prize", json!("Lost prize")),
+                opt("duration", json!("1h"))
+            ]),
+        )
+    };
+    let stuck = ask("gv-403", "940", STAFF, 2, prize("create"), true).await;
+    assert!(stuck.contains("couldn't be posted in <#403>"), "{stuck}");
+    assert_eq!(
+        count("SELECT count(*) FROM discord_giveaways WHERE prize='Lost prize'").await,
+        0
+    );
+    ask("gv-403s", "964", MEMBER, 2, prize("submit"), true).await;
+    let lost = count("SELECT id FROM discord_giveaways WHERE prize='Lost prize'").await;
+    let approve = button(&format!("give:approve:{lost}"));
+    let stuck = ask("gv-403a", "940", STAFF, 3, approve, true).await;
+    assert!(stuck.contains("couldn't be posted in <#403>"), "{stuck}");
+    assert_eq!(count("SELECT count(*) FROM discord_giveaways WHERE prize='Lost prize' AND status='pending' AND ends_at IS NULL AND reviewed_by IS NULL").await, 1);
+    e.sql("DELETE FROM discord_giveaways WHERE prize='Lost prize'")
+        .await;
+    e.sql(r#"UPDATE discord_home SET settings=settings||'{"events": "157", "giveaways": "158"}'"#)
+        .await;
+    taken();
     // An event with no end closes after 24 hours.
     e.sql("INSERT INTO discord_events(title,zone,starts_at,status,channel_id,created_by) VALUES('Open end','UTC',now()-interval '25 hours','active','157','960')").await;
     events::minute(&e.app).await.unwrap();
@@ -1020,6 +1086,7 @@ pub async fn exercise(e: &Env) {
         &[
             "POST /channels/171/messages",
             "panel:faction:myria",
+            "str:link:sver",
             "str:link:twitch",
             "bday:open:panel",
             "panel:freegames",
@@ -1122,7 +1189,16 @@ pub async fn exercise(e: &Env) {
     };
     dispatch(&e.app, "VOICE_STATE_UPDATE", voice(json!("166"))).await;
     let c = taken();
-    find(&c, &["POST /guilds/900/channels", "roomer's Room", "cat-1"]);
+    // The bot is let in by name, or it couldn't move the owner in or delete the room.
+    find(
+        &c,
+        &[
+            "POST /guilds/900/channels",
+            "roomer's Room",
+            "cat-1",
+            r#"{"allow":"1049600","deny":"0","id":"500","type":1}"#,
+        ],
+    );
     find(&c, &["PATCH /guilds/900/members/975", "room-1"]);
     dispatch(&e.app, "VOICE_STATE_UPDATE", voice(json!("room-1"))).await;
     dispatch(&e.app, "VOICE_STATE_UPDATE", voice(Value::Null)).await;

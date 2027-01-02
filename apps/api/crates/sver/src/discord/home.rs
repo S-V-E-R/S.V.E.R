@@ -264,25 +264,6 @@ pub const FIELDS: &[(&str, Kind, &str, &str)] = &[
         "Community",
         "Changelog repositories (owner/name; all S.V.E.R ones when empty)",
     ),
-    (
-        "free_games_role",
-        Kind::Given,
-        "Community",
-        "Free Games ping role",
-    ),
-    (
-        "temp_room",
-        Kind::Voice,
-        "Community",
-        "Create-a-room voice channel",
-    ),
-    ("changelog", Kind::Text, "Community", "GitHub changelog"),
-    (
-        "github_repos",
-        Kind::Words,
-        "Community",
-        "Changelog repositories (owner/name; all S.V.E.R ones when empty)",
-    ),
     ("game_chat", Kind::Forum, "Community", "Game chat"),
     ("stream_help", Kind::Forum, "Community", "Stream help"),
     ("clips", Kind::Forum, "Community", "Clips and highlights"),
@@ -414,19 +395,26 @@ const NEEDED: &[(u64, &str)] = &[
     (1 << 2, "Ban Members"),
     (1 << 4, "Manage Channels"),
     (1 << 6, "Add Reactions"),
+    (1 << 9, "Video"),
     (1 << 10, "View Channels"),
     (1 << 11, "Send Messages"),
     (1 << 13, "Manage Messages"),
     (1 << 14, "Embed Links"),
     (1 << 15, "Attach Files"),
     (1 << 16, "Read Message History"),
+    // Private rooms: the bot can only hand their owner permissions it has itself.
+    (1 << 20, "Connect"),
+    (1 << 22, "Mute Members"),
+    (1 << 23, "Deafen Members"),
     (1 << 24, "Move Members"),
     (1 << 27, "Manage Nicknames"),
     (1 << 28, "Manage Roles"),
     (1 << 34, "Manage Threads"),
+    (1 << 35, "Create Public Threads"),
     (1 << 36, "Create Private Threads"),
     (1 << 38, "Send Messages in Threads"),
     (1 << 40, "Timeout Members"),
+    (1 << 51, "Pin Messages"),
 ];
 const ADMINISTRATOR: u64 = 1 << 3;
 pub fn needed() -> u64 {
@@ -613,4 +601,17 @@ async fn save(State(app): State<App>, jar: CookieJar, Json(input): Json<Save>) -
 
 pub fn routes() -> Router<App> {
     Router::new().route("/api/admin/discord", get(get_home).put(save))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_setting_is_listed_once() {
+        let mut keys: Vec<&str> = FIELDS.iter().map(|f| f.0).collect();
+        keys.sort_unstable();
+        let before = keys.len();
+        keys.dedup();
+        assert_eq!(keys.len(), before);
+    }
 }

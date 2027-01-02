@@ -2,7 +2,8 @@
 //!
 //! - **Events** (`/event`): RSVP buttons, reminders 60 and 15 minutes before, repeating daily,
 //!   weekly, biweekly or monthly on the event's own wall clock (daylight saving included). An event
-//!   without an end closes after 24 hours, so a repeating one always comes round again.
+//!   without an end closes after 24 hours (a daily one after 12), so a repeating one always comes
+//!   round again.
 //! - **Polls** (`/poll`): 2–4 options, one vote each (a new vote replaces the old), closed at their
 //!   time (the legacy bot never closed them).
 //! - **Giveaways** (`/giveaway`): members submit for staff review, staff create, end, reroll or
@@ -231,27 +232,37 @@ async fn create_event(app: &App, i: &Interaction) -> Res<Value> {
         .bind(text(i, "title", 100).unwrap_or_else(|| "Event".into())).bind(text(i, "description", 1000)).bind(kind).bind(faction)
         .bind(zone.name()).bind(starts).bind(ends).bind(repeat).bind(&channel).bind(i.staff()).bind(&i.user)
         .fetch_one(&app.db).await?;
-    post_event(app, id).await?;
+    if !post_event(app, id).await? {
+        sqlx::query("DELETE FROM discord_events WHERE id=$1")
+            .bind(id)
+            .execute(&app.db)
+            .await?;
+        return Ok(private(format!(
+            "The event couldn't be posted in <#{channel}>. Check the bot can send messages there."
+        )));
+    }
     Ok(private(format!(
         "📅 Event **#{id}** is up in <#{channel}>: <t:{}:f>.",
         starts.timestamp()
     )))
 }
-async fn post_event(app: &App, id: i64) -> Res<()> {
+/// Posts an event's card; false when Discord refused it.
+async fn post_event(app: &App, id: i64) -> Res<bool> {
     let Some(e) = event(app, id).await? else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(channel) = &e.channel_id else {
-        return Ok(());
+        return Ok(false);
     };
-    if let Some(m) = send(app, channel, event_post(app, &e).await?).await {
-        sqlx::query("UPDATE discord_events SET message_id=$2 WHERE id=$1")
-            .bind(id)
-            .bind(m)
-            .execute(&app.db)
-            .await?;
-    }
-    Ok(())
+    let Some(m) = send(app, channel, event_post(app, &e).await?).await else {
+        return Ok(false);
+    };
+    sqlx::query("UPDATE discord_events SET message_id=$2 WHERE id=$1")
+        .bind(id)
+        .bind(m)
+        .execute(&app.db)
+        .await?;
+    Ok(true)
 }
 async fn rsvp(app: &App, i: &Interaction, id: i64, status: &str) -> Res<Value> {
     let Some(e) = event(app, id)
@@ -338,14 +349,22 @@ async fn events_command(app: &App, i: &Interaction) -> Res<Value> {
     }
 }
 
-/// Each minute: reminders, starts, ends (after 24 hours when there's no end), and the next
+/// "1 hour", or the minutes left for an event made less than an hour ahead.
+fn until(starts: DateTime<Utc>, now: DateTime<Utc>) -> String {
+    match ((starts - now).num_seconds() + 59) / 60 {
+        // The minute tick can land a little late.
+        58.. => "1 hour".into(),
+        ..=1 => "1 minute".into(),
+        n => format!("{n} minutes"),
+    }
+}
+
+/// Each minute: reminders, starts, ends (after 24 hours when there's no end, 12 for a daily event:
+/// its next one has to be up before it starts), and the next
 /// occurrence of a repeating event.
 async fn event_minute(app: &App) -> Res<()> {
     let settings = home::settings(app).await;
-    for (column, from, to, words) in [
-        ("reminded_60", 15, 60, "in 1 hour"),
-        ("reminded_15", 0, 15, "in 15 minutes"),
-    ] {
+    for (column, from, to) in [("reminded_60", 15, 60), ("reminded_15", 0, 15)] {
         // The column is one of two fixed names.
         let due: Vec<Event> = sqlx::query_as(sqlx::AssertSqlSafe(format!("WITH due AS (UPDATE discord_events SET {column}=true WHERE status='scheduled' AND NOT {column}
                 AND starts_at>now()+make_interval(mins=>$1) AND starts_at<=now()+make_interval(mins=>$2) RETURNING id)
@@ -367,7 +386,7 @@ async fn event_minute(app: &App) -> Res<()> {
                 .as_ref()
                 .map(|r| format!("<@&{r}> "))
                 .unwrap_or_default();
-            send(app, channel, json!({"content": format!("⏰ {ping}**{}** starts {words}! {}", e.title, mentions.join(" ")),
+            send(app, channel, json!({"content": format!("⏰ {ping}**{}** starts in {}! {}", e.title, until(e.starts_at, Utc::now()), mentions.join(" ")),
                 "allowed_mentions": {"users": going, "roles": role.into_iter().collect::<Vec<_>>()}})).await;
         }
     }
@@ -376,7 +395,7 @@ async fn event_minute(app: &App) -> Res<()> {
     for id in started {
         refresh_event(app, id).await?;
     }
-    let ended: Vec<i64> = sqlx::query_scalar("UPDATE discord_events SET status='completed' WHERE status='active' AND coalesce(ends_at,starts_at+interval '24 hours')<=now() RETURNING id")
+    let ended: Vec<i64> = sqlx::query_scalar("UPDATE discord_events SET status='completed' WHERE status='active' AND coalesce(ends_at,starts_at+CASE WHEN repeat='daily' THEN interval '12 hours' ELSE interval '24 hours' END)<=now() RETURNING id")
         .fetch_all(&app.db).await?;
     for id in ended {
         refresh_event(app, id).await?;
@@ -633,31 +652,37 @@ async fn refresh_giveaway(app: &App, id: i64) -> Res<()> {
     Ok(())
 }
 /// Starts a pending giveaway: its end is set from now, and it's posted with the entry button and a
-/// 🎉. Its channel, when it started.
-async fn start_giveaway(app: &App, id: i64, by: &str) -> Res<Option<String>> {
+/// 🎉. Its channel, or why it didn't start; one Discord wouldn't post goes back to pending.
+async fn start_giveaway(app: &App, id: i64, by: &str) -> Res<Result<String, String>> {
+    let reviewed = || Ok(Err("This giveaway was already reviewed.".into()));
     let started: Option<String> = sqlx::query_scalar("UPDATE discord_giveaways SET status='active',reviewed_by=$2,starts_at=now(),ends_at=now()+make_interval(mins=>minutes) WHERE id=$1 AND status='pending' RETURNING channel_id")
         .bind(id).bind(by).fetch_optional(&app.db).await?.flatten();
     let Some(channel) = started else {
-        return Ok(None);
+        return reviewed();
     };
     let Some(g) = giveaway(app, id).await? else {
-        return Ok(None);
+        return reviewed();
     };
-    if let Some(m) = send(app, &channel, giveaway_post(app, &g).await?).await {
-        sqlx::query("UPDATE discord_giveaways SET message_id=$2 WHERE id=$1")
-            .bind(id)
-            .bind(&m)
-            .execute(&app.db)
-            .await?;
-        call(
-            app,
-            Method::PUT,
-            &format!("/channels/{channel}/messages/{m}/reactions/%F0%9F%8E%89/@me"),
-            None,
-        )
-        .await;
-    }
-    Ok(Some(channel))
+    let Some(m) = send(app, &channel, giveaway_post(app, &g).await?).await else {
+        sqlx::query("UPDATE discord_giveaways SET status='pending',reviewed_by=NULL,starts_at=NULL,ends_at=NULL WHERE id=$1 AND status='active'")
+            .bind(id).execute(&app.db).await?;
+        return Ok(Err(format!(
+            "The giveaway couldn't be posted in <#{channel}>. Check the bot can send messages there, then try again."
+        )));
+    };
+    sqlx::query("UPDATE discord_giveaways SET message_id=$2 WHERE id=$1")
+        .bind(id)
+        .bind(&m)
+        .execute(&app.db)
+        .await?;
+    call(
+        app,
+        Method::PUT,
+        &format!("/channels/{channel}/messages/{m}/reactions/%F0%9F%8E%89/@me"),
+        None,
+    )
+    .await;
+    Ok(Ok(channel))
 }
 /// A fair draw: winners picked uniformly from the entries, without repeats, leaving out anyone in
 /// `skip` (earlier winners on a reroll).
@@ -802,8 +827,16 @@ async fn giveaway_command(app: &App, i: &Interaction) -> Res<Value> {
                 .fetch_one(&app.db).await?;
             if sub == "create" {
                 return Ok(private(match start_giveaway(app, id, &i.user).await? {
-                    Some(c) => format!("🎉 Giveaway #{id} is running in <#{c}>."),
-                    None => "The giveaway couldn't be started.".into(),
+                    Ok(c) => format!("🎉 Giveaway #{id} is running in <#{c}>."),
+                    Err(why) => {
+                        sqlx::query(
+                            "DELETE FROM discord_giveaways WHERE id=$1 AND status='pending'",
+                        )
+                        .bind(id)
+                        .execute(&app.db)
+                        .await?;
+                        why
+                    }
                 }));
             }
             if let (Some(review), Some(g)) = (review, giveaway(app, id).await?) {
@@ -869,8 +902,9 @@ async fn review(app: &App, i: &Interaction, id: i64, approve: bool) -> Res<Value
             &[("reason", "Why (the member sees this)", true, true, 500, "")],
         ));
     }
-    let Some(channel) = start_giveaway(app, id, &i.user).await? else {
-        return Ok(private("This giveaway was already reviewed."));
+    let channel = match start_giveaway(app, id, &i.user).await? {
+        Ok(c) => c,
+        Err(why) => return Ok(private(why)),
     };
     dm(app, &g.created_by, json!({"content": format!("🎉 Your giveaway for **{}** was approved and is running in the server.", g.prize),
         "allowed_mentions": {"parse": []}})).await;
@@ -1090,6 +1124,17 @@ pub async fn minute(app: &App) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_reminder_says_the_time_left() {
+        let now = Utc::now();
+        let left = |seconds: i64| until(now + Duration::seconds(seconds), now);
+        assert_eq!(left(3600), "1 hour");
+        assert_eq!(left(3545), "1 hour");
+        assert_eq!(left(1200), "20 minutes");
+        assert_eq!(left(900), "15 minutes");
+        assert_eq!(left(845), "15 minutes");
+        assert_eq!(left(20), "1 minute");
+    }
     #[test]
     fn repeats_keep_the_wall_clock() {
         let ny: Tz = "America/New_York".parse().unwrap();

@@ -462,12 +462,12 @@ async fn panel(app: App, i: Interaction) -> Res<Value> {
     let link = |p: &str, emoji: &str| json!({"type": 2, "style": 2, "label": format!("Link {}", platform_name(p)), "emoji": {"name": emoji}, "custom_id": format!("str:link:{p}")});
     let faction = |x: &str, style: u8| json!({"type": 2, "style": style, "label": factions::title(x), "emoji": {"name": f(x)}, "custom_id": format!("panel:faction:{x}")});
     let body = json!({"embeds": [
-            {"color": 0x9b_59b6, "title": "📺 Link your streaming accounts", "description": "Get go-live posts and streaming XP. Press a button and enter your name there."},
+            {"color": 0x9b_59b6, "title": "📺 Link your streaming accounts", "description": format!("Get go-live posts and streaming XP. Link your Discord to S.V.E.R first ({}/account, sign-in methods); for Twitch or Kick, connect it there too, so we know the channel is yours. Then press a button.", app.config.origin)},
             {"color": 0xe7_4c3c, "title": "Choose your faction", "description": format!("Join the war! Earn points for your team and unlock your faction's ranks.\n\n{} **Myria**: strength and conquest\n{} **Aetheron**: knowledge and strategy\n{} **Glint**: creativity and energy", f("myria"), f("aetheron"), f("glint"))},
             {"color": 0x34_98db, "title": "🔔 Notifications", "description": "🎁 **Free Games**: get pinged when free games are posted\n📺 **Stream alerts**: turn go-live posts for your linked accounts on or off"},
             {"color": 0xff_69b4, "title": "🎂 Set your birthday", "description": "A shout-out and **2× XP** all day on your birthday."}],
         "components": [
-            row(vec![link("twitch", "💜"), link("youtube", "▶️"), link("kick", "💚")]),
+            row(vec![link("sver", "⚔️"), link("twitch", "💜"), link("kick", "💚")]),
             row(vec![faction("myria", 4), faction("aetheron", 1), faction("glint", 2)]),
             row(vec![json!({"type": 2, "style": 2, "label": "Free Games", "emoji": {"name": "🎁"}, "custom_id": "panel:freegames"}),
                 json!({"type": 2, "style": 2, "label": "Stream alerts on/off", "emoji": {"name": "📺"}, "custom_id": "panel:alerts"})]),
