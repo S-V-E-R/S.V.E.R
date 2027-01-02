@@ -61,6 +61,9 @@ fn fake(calls: Calls) -> Router {
             "/applications/{app}/guilds/{guild}/commands",
             axum::routing::put(
                 move |Path((app, guild)): Path<(String, String)>, Json(body): Json<Value>| async move {
+                    if app == "slow-app" {
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    }
                     f(format!("COMMANDS {app} {guild} {}", body.as_array().map_or(0, Vec::len)));
                     Json(json!([]))
                 },
@@ -735,9 +738,9 @@ async fn levels(e: &Env, calls: &Calls) {
     }
     let log = taken();
     assert!(finished, "{log:?}");
+    // "Thinking…" always goes first: an edit that overtakes it is lost.
     assert!(
-        log.iter()
-            .any(|c| c.starts_with("REPLY r1") && c.contains(r#""type":5"#)),
+        log[0].starts_with("REPLY r1") && log[0].contains(r#""type":5"#),
         "{log:?}"
     );
     dispatch(
@@ -1289,6 +1292,8 @@ async fn factions(e: &Env) {
     let c = taken();
     assert!(has(&c, "PUT /guilds/900/members/910/roles/64"), "{c:#?}");
     assert!(!has(&c, "/members/910/roles/66"), "already held: {c:#?}");
+    // In the faction already, but without its role (Discord refused it once): given again.
+    assert!(has(&c, "PUT /guilds/900/members/910/roles/63"), "{c:#?}");
     assert!(
         has(&c, r#"PATCH /guilds/900/members/910 {"nick":"fx-linked"}"#),
         "{c:#?}"
@@ -1345,6 +1350,7 @@ async fn factions(e: &Env) {
         0
     );
     taken();
+    let again = member.clone();
     dispatch(&e.app, "GUILD_MEMBER_ADD", member).await;
     // The rejoin sync runs in the background and records each grant after its PUT: wait for
     // both, up to 10 seconds, rather than a fixed sleep a slow runner can outlast.
@@ -1362,6 +1368,16 @@ async fn factions(e: &Env) {
         assert!(has(&c, put), "{put} in {c:#?}");
     }
     assert_eq!(count(grant).await, 1);
+    // Someone who left while the bot was disconnected has grants from before: rejoining clears
+    // them, so the roles are really given again.
+    dispatch(&e.app, "GUILD_MEMBER_ADD", again).await;
+    for _ in 0..400 {
+        if has(&calls.lock().unwrap(), &puts[2]) && count(grant).await == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(has(&taken(), &puts[2]), "the synced role came back");
     // Unlinked: everything the sync gave is taken back.
     e.sql("DELETE FROM identities WHERE subject='910'").await;
     sync::all(&e.app).await.unwrap();
@@ -1614,6 +1630,35 @@ async fn gateway(e: &Env, calls: &Calls) {
     to_bot
         .send(json!({"op": 0, "s": 7, "t": "RESUMED", "d": {}}))
         .unwrap();
+
+    // A command is answered while the event queue waits on a slow Discord call (registering the
+    // commands here).
+    taken();
+    to_bot
+        .send(dispatch(8, "READY", json!({"session_id": "s2", "resume_gateway_url": "ws://127.0.0.1:9",
+            "application": {"id": "slow-app"}, "user": {"id": "500", "username": "S.V.E.R"}, "guilds": [{"id": "900"}]})))
+        .unwrap();
+    to_bot.send(ask(9, "i5", "900", "0", "help")).unwrap();
+    wait_for("REPLY i5").await;
+    assert!(
+        !calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.starts_with("COMMANDS")),
+        "the queue was still busy"
+    );
+    wait_for("COMMANDS slow-app").await;
+    // The later tests use the first application again.
+    e.sql("UPDATE discord_gateway SET application_id='app1'")
+        .await;
+    // A resume address that stays down is given up: the bot identifies afresh at the main one.
+    to_bot.send(json!({"op": 7})).unwrap();
+    let fresh = tokio::time::timeout(std::time::Duration::from_secs(40), from_bot.recv())
+        .await
+        .expect("the bot never came back")
+        .unwrap();
+    assert_eq!(fresh["op"], 2);
 
     // Refused intents stop the bot with the fix shown to staff.
     to_bot.send(json!({"close": 4014})).unwrap();

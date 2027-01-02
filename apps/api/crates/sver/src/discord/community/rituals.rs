@@ -6,7 +6,7 @@ use super::{field, form, name_of, text, updating};
 use crate::discord::{
     call,
     commands::{ANSWERED, Interaction, embed, private},
-    factions, home,
+    factions, home, left,
     levels::{self, Member, Source},
     quests, role, send,
     streamers::{self, answer, later},
@@ -301,6 +301,11 @@ async fn birthdays(app: &App) -> Res<()> {
     let guild = home::guild(app).await;
     let settings = home::settings(app).await;
     for (user, this_year, born, until) in due {
+        if let Some(g) = &guild
+            && left(app, g, &user).await
+        {
+            continue;
+        }
         if let (Some(g), Some(r)) = (&guild, home::id(&settings, "birthday_role")) {
             role(app, g, &user, &r, true).await;
         }

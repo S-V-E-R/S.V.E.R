@@ -391,13 +391,30 @@ fn label(kind: &str) -> &str {
     KINDS.iter().find(|k| k.0 == kind).map_or(kind, |k| k.1)
 }
 
+type Listed = (
+    i64,
+    String,
+    String,
+    String,
+    Value,
+    i32,
+    i32,
+    Option<String>,
+    Option<String>,
+);
+/// Which faction a quest is for, when it's for one only.
+fn only_for(faction: &Option<String>) -> String {
+    faction.as_deref().map_or(String::new(), |f| {
+        format!(" · {} only", super::streamers::faction_line(f))
+    })
+}
 async fn quests(app: &App, i: &Interaction) -> Value {
-    let all: Vec<(i64, String, String, String, Value, i32, i32)> = sqlx::query_as("SELECT id,name,description,period,needs,xp,points FROM discord_quests WHERE active AND (ends_at IS NULL OR ends_at>now()) ORDER BY id")
+    let all: Vec<Listed> = sqlx::query_as("SELECT id,name,description,period,needs,xp,points,faction,role FROM discord_quests WHERE active AND (ends_at IS NULL OR ends_at>now()) ORDER BY id")
         .fetch_all(&app.db).await.unwrap_or_default();
     match i.sub() {
         Some("progress") => {
             let mut lines = Vec::new();
-            for (id, name, _, period, needs, ..) in &all {
+            for (id, name, _, period, needs, _, _, faction, _) in &all {
                 let progress: Option<(Value, bool)> = sqlx::query_as("SELECT progress,completed_at IS NOT NULL FROM discord_quest_progress WHERE quest_id=$1 AND discord_user=$2 AND period_key=$3")
                     .bind(id).bind(&i.user).bind(period_key(period)).fetch_optional(&app.db).await.ok().flatten();
                 let (have, done) = progress.unwrap_or((json!({}), false));
@@ -408,9 +425,10 @@ async fn quests(app: &App, i: &Interaction) -> Value {
                     .map(|(k, t)| format!("{} {}/{}", label(k), have[k].as_i64().unwrap_or(0), t))
                     .collect();
                 lines.push(format!(
-                    "{} **{name}** · {}",
+                    "{} **{name}** · {}{}",
                     if done { "✅" } else { "▫️" },
-                    parts.join(", ")
+                    parts.join(", "),
+                    only_for(faction)
                 ));
             }
             if lines.is_empty() {
@@ -443,35 +461,41 @@ async fn quests(app: &App, i: &Interaction) -> Value {
             }
             let lines: Vec<String> = all
                 .iter()
-                .map(|(id, name, description, period, needs, xp, points)| {
-                    let what: Vec<String> = needs
-                        .as_object()
-                        .into_iter()
-                        .flatten()
-                        .map(|(k, t)| format!("{t} {}", label(k).to_lowercase()))
-                        .collect();
-                    let mut reward = vec![];
-                    if *xp > 0 {
-                        reward.push(format!("{xp} XP"));
-                    }
-                    if *points > 0 {
-                        reward.push(format!("{points} faction points"));
-                    }
-                    format!(
-                        "**#{id} {name}** ({period}) · {}{}{}",
-                        what.join(" and "),
-                        if reward.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" → {}", reward.join(", "))
-                        },
-                        if description.is_empty() {
-                            String::new()
-                        } else {
-                            format!("\n{description}")
+                .map(
+                    |(id, name, description, period, needs, xp, points, faction, role)| {
+                        let what: Vec<String> = needs
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .map(|(k, t)| format!("{t} {}", label(k).to_lowercase()))
+                            .collect();
+                        let mut reward = vec![];
+                        if *xp > 0 {
+                            reward.push(format!("{xp} XP"));
                         }
-                    )
-                })
+                        if *points > 0 {
+                            reward.push(format!("{points} faction points"));
+                        }
+                        if let Some(r) = role {
+                            reward.push(format!("<@&{r}>"));
+                        }
+                        format!(
+                            "**#{id} {name}** ({period}) · {}{}{}{}",
+                            what.join(" and "),
+                            if reward.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" → {}", reward.join(", "))
+                            },
+                            only_for(faction),
+                            if description.is_empty() {
+                                String::new()
+                            } else {
+                                format!("\n{description}")
+                            }
+                        )
+                    },
+                )
                 .collect();
             embed(
                 json!({"title": "Quests", "description": lines.join("\n"), "color": 0x8b_9bb4}),

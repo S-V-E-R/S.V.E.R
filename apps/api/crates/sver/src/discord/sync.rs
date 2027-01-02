@@ -125,8 +125,20 @@ async fn member(
     let Some((200, current)) = call(app, Method::GET, &path, None).await else {
         return Ok(());
     };
+    let have: Vec<String> = current["roles"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .filter_map(|r| r.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
     if let Some(f) = &m.faction {
-        factions::set(app, &m.discord, f).await?;
+        let changed = factions::set(app, &m.discord, f).await?;
+        // Already in it, but without its role (Discord refused it earlier): given again.
+        if !changed && let Some(r) = home::id(settings, f).filter(|r| !have.contains(r)) {
+            super::role(app, guild, &m.discord, &r, true).await;
+        }
     }
     let level = crate::progression::level(
         crate::progression::total(&mut *app.db.acquire().await?, &m.id).await?,
@@ -142,14 +154,6 @@ async fn member(
     .filter_map(|w| home::id(settings, w.1))
     .collect();
     wanted.extend(band(bands, level));
-    let have: Vec<String> = current["roles"]
-        .as_array()
-        .map(|r| {
-            r.iter()
-                .filter_map(|r| r.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
     reconcile(app, guild, &m.discord, &wanted, &have).await?;
     if m.tier.is_some() {
         quests::unlock(app, &m.discord, "sver_subscriber").await?;
@@ -224,7 +228,8 @@ async fn reconcile(
 }
 
 /// GUILD_MEMBER_ADD / GUILD_MEMBER_REMOVE on the home server. Leaving strips every role, so the
-/// sync's grants end with it; rejoining brings back the faction and rank roles and syncs the rest.
+/// sync's grants end with it (cleared on a join too, for someone who left while the bot was
+/// disconnected); rejoining brings back the faction and rank roles and syncs the rest.
 pub async fn membership(app: &App, kind: &str, d: &Value) -> Res<()> {
     let Some(user) = d["user"]["id"].as_str() else {
         return Ok(());
@@ -232,11 +237,11 @@ pub async fn membership(app: &App, kind: &str, d: &Value) -> Res<()> {
     if d["user"]["bot"] == true || d["guild_id"].as_str() != home::guild(app).await.as_deref() {
         return Ok(());
     }
+    sqlx::query("DELETE FROM discord_home_grants WHERE discord_user=$1")
+        .bind(user)
+        .execute(&app.db)
+        .await?;
     if kind == "GUILD_MEMBER_REMOVE" {
-        sqlx::query("DELETE FROM discord_home_grants WHERE discord_user=$1")
-            .bind(user)
-            .execute(&app.db)
-            .await?;
         return Ok(());
     }
     factions::rejoined(app, user).await?;

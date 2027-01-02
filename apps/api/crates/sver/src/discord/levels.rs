@@ -542,8 +542,11 @@ pub async fn command(app: &App, i: &Interaction) -> Option<Value> {
         "rank" => {
             let app = app.clone();
             let i = Interaction::parse(&i.raw)?;
-            tokio::spawn(async move { rank_card(&app, &i).await });
-            defer(false)
+            tokio::spawn(async move {
+                respond(&app, &i, defer(false)).await;
+                rank_card(&app, &i).await
+            });
+            ANSWERED
         }
         "leaderboard" => leaderboard(app, i).await,
         "profile" => profile(app, i).await,
@@ -733,11 +736,12 @@ async fn profile(app: &App, i: &Interaction) -> Value {
         json!({"name": "Voice", "value": hours(voice), "inline": true}),
         json!({"name": "Streamed", "value": hours(stream), "inline": true}),
     ];
-    // The linked S.V.E.R account: username, level and faction.
-    let linked: Option<(String, String, Option<String>)> = sqlx::query_as("SELECT u.id,u.username,f.faction FROM identities i JOIN users u ON u.id=i.user_id AND u.deleted_at IS NULL
+    // The linked S.V.E.R account: username, level, faction and supporter tier.
+    let linked: Option<(String, String, Option<String>, Option<i16>)> = sqlx::query_as("SELECT u.id,u.username,f.faction,
+            (SELECT p.tier FROM platform_subscriptions p WHERE p.user_id=u.id AND p.paid_through>now()) FROM identities i JOIN users u ON u.id=i.user_id AND u.deleted_at IS NULL
         LEFT JOIN faction_members f ON f.user_id=u.id WHERE i.provider='discord' AND i.subject=$1")
         .bind(&user).fetch_optional(&app.db).await.ok().flatten();
-    if let Some((id, username, sver_faction)) = linked {
+    if let Some((id, username, sver_faction, tier)) = linked {
         let sver_level = match app.db.acquire().await {
             Ok(mut db) => crate::progression::total(&mut db, &id)
                 .await
@@ -753,7 +757,12 @@ async fn profile(app: &App, i: &Interaction) -> Value {
                     first.to_uppercase().chain(c).collect()
                 })
             });
-        fields.push(json!({"name": "S.V.E.R", "value": format!("[{username}]({}/{username}) · Level {sver_level} · {faction_name}", app.config.origin)}));
+        let supporter = match tier {
+            Some(1) => " · Wolfsworn",
+            Some(2) => " · Greycloak",
+            _ => "",
+        };
+        fields.push(json!({"name": "S.V.E.R", "value": format!("[{username}]({}/{username}) · Level {sver_level} · {faction_name}{supporter}", app.config.origin)}));
     }
     let (name, _) = i.profile(&user);
     embed(

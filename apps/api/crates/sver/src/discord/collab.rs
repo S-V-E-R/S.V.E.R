@@ -224,7 +224,13 @@ async fn posted(app: &App, i: &Interaction) -> Res<Value> {
     )
 }
 
-async fn interested(app: &App, i: &Interaction, id: i64) -> Res<Value> {
+async fn interested(app: App, i: Interaction) -> Res<Value> {
+    let id: i64 = i
+        .custom_id()
+        .rsplit(':')
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
     let mut tx = app.db.begin().await?;
     // The request row is locked, so the last place can't be taken twice.
     let r: Option<(String, i16)> = sqlx::query_as("SELECT discord_user,max_responses FROM discord_collabs WHERE id=$1 AND status='open' AND expires_at>now() FOR UPDATE")
@@ -259,10 +265,17 @@ async fn interested(app: &App, i: &Interaction, id: i64) -> Res<Value> {
     } else {
         ""
     };
-    dm(app, &poster, json!({"content": format!("💼 **{name}** (<@{}>) is interested in your collab request #{id}.{note}", i.user),
+    let told = dm(&app, &poster, json!({"content": format!("💼 **{name}** (<@{}>) is interested in your collab request #{id}.{note}", i.user),
         "allowed_mentions": {"parse": []}})).await;
     Ok(private(format!(
-        "<@{poster}> has been told you're interested.{}",
+        "{}{}",
+        if told {
+            format!("<@{poster}> has been told you're interested.")
+        } else {
+            format!(
+                "<@{poster}> has DMs closed, so the bot couldn't tell them. Message them yourself."
+            )
+        },
         if full {
             " Their request is now full."
         } else {
@@ -423,7 +436,10 @@ pub async fn component(app: &App, i: &Interaction) -> Option<Value> {
     let parts: Vec<&str> = id.split(':').collect();
     Some(match parts.as_slice() {
         ["collab", "modal", _] => answer(posted(app, i).await),
-        ["collab", "respond", n] => answer(interested(app, i, n.parse().ok()?).await),
+        ["collab", "respond", _] => {
+            later(app, i, true, interested);
+            ANSWERED
+        }
         ["collab", "close", n] => {
             let closed = sqlx::query("UPDATE discord_collabs SET status='cancelled' WHERE id=$1 AND discord_user=$2 AND status='open'")
                 .bind(n.parse::<i64>().ok()?).bind(&i.user).execute(&app.db).await;

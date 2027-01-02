@@ -115,8 +115,30 @@ pub fn say(content: impl Into<String>) -> Value {
 pub fn private(content: impl Into<String>) -> Value {
     json!({"type": 4, "data": {"content": content.into(), "flags": EPHEMERAL, "allowed_mentions": {"parse": []}}})
 }
-/// An embed reply, private or not.
-pub fn embed(embed: Value, only_you: bool) -> Value {
+/// Cuts text to `max` characters, at the end of a line when it has one.
+fn clip(text: Option<&mut Value>, max: usize) {
+    let Some(text) = text else {
+        return;
+    };
+    let Some(s) = text.as_str().filter(|s| s.chars().count() > max) else {
+        return;
+    };
+    let cut: String = s.chars().take(max - 2).collect();
+    let end = cut.rfind('\n').unwrap_or(cut.len());
+    *text = json!(format!("{}\n…", &cut[..end]));
+}
+/// An embed reply, private or not. Discord refuses a whole reply when one part is over its limit,
+/// so a long list is cut short instead.
+pub fn embed(mut embed: Value, only_you: bool) -> Value {
+    clip(embed.get_mut("description"), 4096);
+    for f in embed
+        .get_mut("fields")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        clip(f.get_mut("value"), 1024);
+    }
     json!({"type": 4, "data": {"embeds": [embed], "flags": if only_you { EPHEMERAL } else { 0 }, "allowed_mentions": {"parse": []}}})
 }
 
@@ -230,7 +252,7 @@ async fn command(app: &App, i: &Interaction) -> Option<Value> {
 
 pub async fn respond(app: &App, i: &Interaction, reply: Value) {
     let path = format!("/interactions/{}/{}/callback", i.id, i.token);
-    if call(app, Method::POST, &path, Some(reply)).await.is_none() {
+    if !matches!(call(app, Method::POST, &path, Some(reply)).await, Some((s, _)) if s < 300) {
         eprintln!("discord_event=interaction outcome=failed");
     }
 }
@@ -388,6 +410,32 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn long_embeds_are_cut_at_a_line() {
+        let line = "é".repeat(99);
+        let long = vec![line.as_str(); 60].join("\n");
+        let reply = embed(
+            json!({"description": long, "fields": [{"name": "A", "value": long}, {"name": "B", "value": "x".repeat(2000)}, {"name": "C", "value": "short"}]}),
+            true,
+        );
+        let e = &reply["data"]["embeds"][0];
+        let description = e["description"].as_str().unwrap();
+        assert!(description.chars().count() <= 4096 && description.ends_with("é\n…"));
+        assert_eq!(description.lines().count(), 41);
+        for f in e["fields"].as_array().unwrap() {
+            assert!(f["value"].as_str().unwrap().chars().count() <= 1024);
+        }
+        assert_eq!(e["fields"][2]["value"], "short");
+        // Nothing is added to an embed without a description.
+        assert!(embed(json!({"title": "T"}), true)["data"]["embeds"][0]["description"].is_null());
+    }
+    #[test]
+    fn help_shows_staff_every_command() {
+        let raw = json!({"id": "1", "token": "t", "type": 2, "member": {"user": {"id": "1"}, "permissions": "32"}});
+        let reply = help(&Interaction::parse(&raw).unwrap());
+        let text = &reply["data"]["embeds"][0]["description"];
+        assert_eq!(text.as_str().unwrap().lines().count(), definitions().len());
     }
     #[test]
     fn every_definition_follows_discords_rules() {

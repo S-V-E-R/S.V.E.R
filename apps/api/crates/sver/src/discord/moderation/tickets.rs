@@ -74,13 +74,21 @@ async fn record(
     }
     Ok(())
 }
-fn with_files(text: &str, attached: &[String]) -> String {
+/// What someone wrote, with who and their files, as one or more messages: Discord refuses one over
+/// 2,000 characters, and a member with Nitro can write 4,000.
+fn relayed(who: &str, text: &str, attached: &[String]) -> Vec<String> {
     let text = if text.is_empty() { "(no text)" } else { text };
-    if attached.is_empty() {
-        text.into()
-    } else {
-        format!("{text}\n{}", attached.join("\n"))
+    let all: Vec<char> = format!("**{who}:** {text}").chars().collect();
+    let mut parts: Vec<String> = all.chunks(2000).map(|c| c.iter().collect()).collect();
+    for file in attached {
+        match parts.last_mut() {
+            Some(p) if p.chars().count() + 1 + file.chars().count() <= 2000 => {
+                p.push_str(&format!("\n{file}"));
+            }
+            _ => parts.push(file.clone()),
+        }
     }
+    parts
 }
 fn title(t: &Ticket) -> String {
     match t.status.as_str() {
@@ -199,12 +207,9 @@ async fn open(
     if category == "appeal" {
         post(app, &thread, json!({"content": "Filed as an **appeal** (the member is timed out or mentioned a timeout)."})).await;
     }
-    post(
-        app,
-        &thread,
-        json!({"content": format!("**Member:** {}", with_files(content, attached))}),
-    )
-    .await;
+    for part in relayed("Member", content, attached) {
+        post(app, &thread, json!({"content": part})).await;
+    }
     record(app, id, user, "user", content, attached).await?;
     dm(app, user, json!({"embeds": [embed(&format!("Ticket #{id} opened"), 0x58_65F2,
         "The moderators have your message. Reply here to add to it; their answers arrive here too.")]})).await;
@@ -231,12 +236,9 @@ pub(super) async fn direct(app: &App, h: &Home, d: &Value) -> Res<()> {
     let attached = files(d);
     if let Some(t) = open_ticket(app, user).await? {
         if let Some(thread) = &t.thread_id {
-            post(
-                app,
-                thread,
-                json!({"content": format!("**Member:** {}", with_files(content, &attached))}),
-            )
-            .await;
+            for part in relayed("Member", content, &attached) {
+                post(app, thread, json!({"content": part})).await;
+            }
         }
         return record(app, t.id, user, "user", content, &attached).await;
     }
@@ -283,14 +285,14 @@ pub(super) async fn staff_reply(
     };
     let attached = files(d);
     record(app, id, author, "staff", content, &attached).await?;
-    if !blocked
-        && !dm(
-            app,
-            &user,
-            json!({"content": format!("**Staff:** {}", with_files(content, &attached))}),
-        )
-        .await
-    {
+    if blocked {
+        return Ok(());
+    }
+    let mut told = true;
+    for part in relayed("Staff", content, &attached) {
+        told = told && dm(app, &user, json!({"content": part})).await;
+    }
+    if !told {
         sqlx::query("UPDATE discord_tickets SET dm_blocked=true WHERE id=$1")
             .bind(id)
             .execute(&app.db)
@@ -558,4 +560,26 @@ pub(super) async fn tick(app: &App, h: &Home) -> Res<()> {
         close(app, h, id, None, "Closed after 7 days without activity").await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn long_messages_and_files_are_relayed_in_parts() {
+        let file = |n: usize| format!("https://files.example/{n}/{}", "f".repeat(300));
+        assert_eq!(
+            relayed("Member", "Hi", &[file(1)]),
+            [format!("**Member:** Hi\n{}", file(1))]
+        );
+        assert_eq!(relayed("Staff", "", &[]), ["**Staff:** (no text)"]);
+        // A Nitro member's 4,000 characters and ten files: nothing is lost, and every part fits.
+        let text = "é".repeat(4000);
+        let files: Vec<String> = (0..10).map(file).collect();
+        let parts = relayed("Member", &text, &files);
+        assert!(parts.iter().all(|p| p.chars().count() <= 2000));
+        let all = parts.concat();
+        assert_eq!(all.matches('é').count(), 4000);
+        assert!(files.iter().all(|f| all.contains(f)));
+    }
 }

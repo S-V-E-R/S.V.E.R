@@ -44,6 +44,10 @@ async fn fake(
         }
         ("POST", ["users", "@me", "channels"]) => {
             let to: Value = serde_json::from_str(&body).unwrap();
+            // 922 keeps DMs closed once `dms_closed` is set.
+            if to["recipient_id"] == "922" && live(&s, "dms_closed") {
+                return (StatusCode::FORBIDDEN, Json(json!({"code": 50007})));
+            }
             json!({"id": format!("dm-{}", to["recipient_id"].as_str().unwrap())})
         }
         // Twitch, and Kick's token.
@@ -183,6 +187,7 @@ pub async fn exercise(e: &Env) {
     };
     e.sql(broadcast("ds-b1", "ds-streamer", "sent")).await;
     e.sql(broadcast("ds-b2", "ds-outsider", "sent")).await;
+    e.sql("UPDATE broadcasts SET thumbnail_key='thumbs/ds-b1/1.webp',thumbnail_at=now() WHERE id='ds-b1'").await;
     minute().await;
     let c = taken();
     find(
@@ -191,6 +196,7 @@ pub async fn exercise(e: &Env) {
             "POST /channels/40/messages",
             "dsstreamer is LIVE!",
             "S.V.E.R",
+            "/api/discovery/thumbnails/ds-b1",
         ],
     );
     find(&c, &["PUT /guilds/900/members/920/roles/41"]);
@@ -223,6 +229,19 @@ pub async fn exercise(e: &Env) {
     assert!(
         count("SELECT stream_minutes::int8 FROM discord_xp WHERE discord_user='920'").await >= 61
     );
+    // Someone who has left the home server isn't posted about, though their account stays linked.
+    e.sql("INSERT INTO discord_stream_accounts(discord_user,platform,handle,platform_id) VALUES('921','sver','dsoutsider','ds-outsider')").await;
+    e.sql(broadcast("ds-left", "ds-outsider", "sent")).await;
+    minute().await;
+    let c = taken();
+    none(&c, "dsoutsider is LIVE");
+    none(&c, "members/921/roles");
+    e.sql("UPDATE broadcasts SET state='ENDED',ended_at=now() WHERE id='ds-left'")
+        .await;
+    minute().await;
+    e.sql("DELETE FROM discord_stream_accounts WHERE discord_user='921'")
+        .await;
+    taken();
     // A stream the platform throttled is tracked (the role) but not posted again.
     e.sql(broadcast("ds-b3", "ds-streamer", "throttled")).await;
     minute().await;
@@ -433,6 +452,9 @@ pub async fn exercise(e: &Env) {
     dispatch(&e.app, "PRESENCE_UPDATE", streaming.clone()).await;
     find(&taken(), &["POST /channels/dm-922/messages", "autostream"]);
     assert_eq!(count("SELECT count(*) FROM discord_stream_accounts WHERE discord_user='922' AND platform_id='t-2'").await, 1);
+    // Unlinking while live takes the Now Live role back with it.
+    e.sql("UPDATE discord_stream_accounts SET live_since=now() WHERE discord_user='922'")
+        .await;
     let unlink = sub(
         "alerts",
         "unlink",
@@ -443,12 +465,24 @@ pub async fn exercise(e: &Env) {
         gone.contains("autostream") && gone.contains("unlinked"),
         "{gone}"
     );
+    find(&taken(), &["DELETE /guilds/900/members/922/roles/41"]);
     assert_eq!(count("SELECT count(*) FROM discord_autolink_optouts WHERE discord_user='922' AND platform='twitch'").await, 1);
     dispatch(&e.app, "PRESENCE_UPDATE", streaming).await;
     assert_eq!(
         count("SELECT count(*) FROM discord_stream_accounts WHERE discord_user='922'").await,
         0
     );
+
+    // `/profile` names a linked account's supporter tier while it's paid.
+    let profile = || json!({"name": "profile"});
+    let free = ask("pr1", "920", false, 2, profile()).await;
+    assert!(
+        free.contains("dsstreamer") && !free.contains("Greycloak"),
+        "{free}"
+    );
+    e.sql("INSERT INTO platform_subscriptions(user_id,tier,paid_through) VALUES('ds-streamer',2,now()+interval '1 month')").await;
+    let paid = ask("pr2", "920", false, 2, profile()).await;
+    assert!(paid.contains("Greycloak"), "{paid}");
 
     // Profiles: edit, view and search; schedules in the member's own zone.
     for (field, value) in [
@@ -635,6 +669,20 @@ pub async fn exercise(e: &Env) {
     );
     let twice = ask("co6", "921", false, 3, respond).await;
     assert!(twice.contains("already said"), "{twice}");
+    // A poster with DMs closed wasn't told, and the answer says so.
+    set_live("dms_closed", true);
+    let posted = ask("co-q1", "922", false, 5, fields("Quiet")).await;
+    assert!(posted.contains("Collab request #"), "{posted}");
+    let quiet: i64 = count("SELECT id FROM discord_collabs WHERE discord_user='922'").await;
+    let respond = json!({"custom_id": format!("collab:respond:{quiet}"), "component_type": 2});
+    let untold = ask("co-q2", "921", false, 3, respond).await;
+    assert!(
+        untold.contains("<@922> has DMs closed") && !untold.contains("has been told"),
+        "{untold}"
+    );
+    e.sql("DELETE FROM discord_collabs WHERE discord_user='922'")
+        .await;
+    set_live("dms_closed", false);
     assert_eq!(count("SELECT count(*) FROM discord_achievements WHERE discord_user='920' AND key='collab_posted'").await, 1);
     let browse = sub(
         "collab",
