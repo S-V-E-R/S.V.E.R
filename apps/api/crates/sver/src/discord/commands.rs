@@ -306,20 +306,82 @@ pub async fn finish(app: &App, i: &Interaction, data: Value, file: Option<(&str,
     }
 }
 
+/// `/help`'s sections, in the order a new member needs them. Staff commands get their own.
+const HELP: &[(&str, &[&str])] = &[
+    (
+        "You and your faction",
+        &[
+            "faction",
+            "rank",
+            "ranks",
+            "profile",
+            "leaderboard",
+            "quests",
+            "achievements",
+            "territories",
+            "link",
+        ],
+    ),
+    (
+        "Join in",
+        &[
+            "freegames",
+            "event",
+            "giveaway",
+            "poll",
+            "lfg",
+            "birthday",
+            "rituals",
+            "mentor",
+            "thread",
+            "wow",
+        ],
+    ),
+    ("Streamers", &["alerts", "streamer", "schedule", "collab"]),
+    ("Help and tools", &["ticket", "remind", "c", "help"]),
+];
 fn help(i: &Interaction) -> Value {
-    let lines: Vec<String> = definitions()
-        .iter()
-        .filter(|d| i.staff() || d["default_member_permissions"].is_null())
-        .map(|d| {
-            format!(
-                "`/{}` {}",
-                d["name"].as_str().unwrap_or_default(),
-                d["description"].as_str().unwrap_or_default()
-            )
-        })
-        .collect();
+    let section = |d: &Value| {
+        let name = d["name"].as_str().unwrap_or_default();
+        if !d["default_member_permissions"].is_null() {
+            return "Staff";
+        }
+        HELP.iter()
+            .find(|(_, names)| names.contains(&name))
+            .map_or("More", |(title, _)| title)
+    };
+    let all = definitions();
+    let mut fields = Vec::new();
+    for title in HELP.iter().map(|(t, _)| *t).chain(["More", "Staff"]) {
+        let lines: Vec<String> = all
+            .iter()
+            .filter(|d| section(d) == title && (title != "Staff" || i.staff()))
+            .map(|d| {
+                format!(
+                    "`/{}` {}",
+                    d["name"].as_str().unwrap_or_default(),
+                    d["description"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        // Discord takes 1,024 characters a field.
+        let mut part = String::new();
+        let mut name = title;
+        for line in lines {
+            if part.chars().count() + line.chars().count() > 1000 {
+                fields.push(json!({"name": name, "value": std::mem::take(&mut part)}));
+                name = "\u{200b}";
+            }
+            part.push_str(&line);
+            part.push('\n');
+        }
+        if !part.is_empty() {
+            fields.push(json!({"name": name, "value": part}));
+        }
+    }
     embed(
-        json!({"title": "S.V.E.R bot", "description": lines.join("\n"), "color": 0x8b_9bb4}),
+        json!({"title": "S.V.E.R bot", "description": "New here? Start with `/faction join` and `/rank`. Need a person? `/ticket` reaches the moderators.",
+            "fields": fields, "color": 0x8b_9bb4}),
         true,
     )
 }
@@ -434,8 +496,14 @@ mod tests {
     fn help_shows_staff_every_command() {
         let raw = json!({"id": "1", "token": "t", "type": 2, "member": {"user": {"id": "1"}, "permissions": "32"}});
         let reply = help(&Interaction::parse(&raw).unwrap());
-        let text = &reply["data"]["embeds"][0]["description"];
-        assert_eq!(text.as_str().unwrap().lines().count(), definitions().len());
+        let fields = reply["data"]["embeds"][0]["fields"].as_array().unwrap();
+        let lines = |f: &Value| f["value"].as_str().unwrap().lines().count();
+        assert_eq!(fields.iter().map(lines).sum::<usize>(), definitions().len());
+        for f in fields {
+            assert!(f["value"].as_str().unwrap().chars().count() <= 1024);
+            // A new member command goes in `HELP`.
+            assert_ne!(f["name"], "More");
+        }
     }
     #[test]
     fn every_definition_follows_discords_rules() {

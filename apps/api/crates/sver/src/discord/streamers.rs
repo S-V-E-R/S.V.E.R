@@ -1187,9 +1187,13 @@ pub async fn presence(app: &App, d: &Value) -> Res<()> {
     // Linked once: unlinking later is final.
     sqlx::query("INSERT INTO discord_autolink_optouts(discord_user,platform) VALUES($1,'twitch') ON CONFLICT DO NOTHING")
         .bind(user).execute(&app.db).await?;
-    super::dm(app, user, json!({"content": format!(
-        "🎉 You're streaming on Twitch as **{handle}**, so your go-lives now post in the S.V.E.R server's go-live channel. `/alerts off` turns the posts off; `/alerts unlink` removes the link."
-    ), "allowed_mentions": {"parse": []}})).await;
+    // Said once, where their go-lives post.
+    let Some(channel) = home::id(&home::settings(app).await, "go_live") else {
+        return Ok(());
+    };
+    send(app, &channel, json!({"content": format!(
+        "🎉 <@{user}>, you're streaming on Twitch as **{handle}**, so your go-lives now post here. `/alerts off` turns the posts off; `/alerts unlink` removes the link."
+    ), "allowed_mentions": {"users": [user]}})).await;
     Ok(())
 }
 

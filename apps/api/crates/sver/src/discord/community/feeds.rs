@@ -1,9 +1,9 @@
 //! Outside feeds on the home server (docs/DISCORD_BOT.md "Community"):
 //!
-//! - **Free games** every 30 minutes from Epic, Steam (GamerPower giveaways and the featured free
-//!   weekend) and GOG (its catalog, games discounted to free: the legacy giveaway endpoint no
-//!   longer exists, so it never found anything), each posted once, the Free Games role pinged on
-//!   the first post of a batch.
+//! - **Free games** every 15 minutes from Epic, Steam (its store's games at 100% off and the
+//!   featured free weekend), GOG (its catalog, games discounted to free) and GamerPower (giveaways
+//!   on Steam, GOG, Ubisoft, EA, Battle.net and other PC sites), each posted once per giveaway, the
+//!   Free Games role pinged on the first post of a batch. `/freegames` lists what's free now.
 //! - **GitHub changelog**: published releases of S.V.E.R repositories, from a webhook signed with
 //!   `GITHUB_WEBHOOK_SECRET` (the legacy bot accepted releases and never posted them).
 //! - **WoW and Chromely** (`/wow`) against the Chromely API (`CHROMELY_API_URL`), and speedrun
@@ -13,7 +13,7 @@ use crate::discord::{
     call,
     commands::{ANSWERED, Interaction, embed, private},
     home, send,
-    streamers::later,
+    streamers::{answer, later},
 };
 use crate::{App, profiles::Res};
 use axum::{
@@ -66,13 +66,23 @@ async fn get(app: &App, url: &str, query: &[(&str, &str)]) -> Option<Value> {
 
 // ---- Free games ----
 
+/// A store's list. When it can't be read the log says which, or a source could go quiet unseen.
+async fn listing(app: &App, name: &str, url: &str, query: &[(&str, &str)]) -> Option<Value> {
+    let list = get(app, url, query).await;
+    if list.is_none() {
+        eprintln!("discord_event=free_games source={name} outcome=retry");
+    }
+    list
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Game {
     pub store: &'static str,
     pub title: String,
     pub url: String,
     pub image: Option<String>,
-    pub price: String,
+    /// What it costs otherwise, when the store says.
+    pub price: Option<String>,
     pub expires: Option<DateTime<Utc>>,
 }
 fn time(v: &Value) -> Option<DateTime<Utc>> {
@@ -117,27 +127,51 @@ pub fn epic(body: &Value) -> Vec<Game> {
                 image,
                 price: g["price"]["totalPrice"]["fmtPrice"]["originalPrice"]
                     .as_str()
-                    .unwrap_or("Free")
-                    .into(),
+                    .map(String::from),
                 expires: end,
             })
         })
         .collect()
 }
-/// GamerPower's active Steam giveaways (keys to keep).
+/// A giveaway's name without the store and "Giveaway" GamerPower adds: "Moonrise Fall (Steam)
+/// Giveaway" is Moonrise Fall, so it matches the store's own name for it.
+fn plain_title(title: &str) -> &str {
+    let t = title.trim();
+    let t = t.strip_suffix("Giveaway").unwrap_or(t).trim_end();
+    match t.rfind(" (") {
+        Some(at) if t.ends_with(')') => t[..at].trim_end(),
+        _ => t,
+    }
+}
+/// GamerPower's active PC giveaways (games to keep). Epic's are read from Epic, and itch.io's are
+/// left out: there are too many small ones to ping people for.
 pub fn gamerpower(body: &Value) -> Vec<Game> {
     body.as_array()
         .into_iter()
         .flatten()
         .filter(|g| g["status"] == "Active")
         .filter_map(|g| {
+            let on = g["platforms"].as_str().unwrap_or_default().to_lowercase();
+            if on.contains("epic") || on.contains("itch") {
+                return None;
+            }
+            let store = [
+                ("steam", "steam"),
+                ("gog", "gog"),
+                ("ubisoft", "ubisoft"),
+                ("origin", "ea"),
+                ("battle", "battlenet"),
+            ]
+            .into_iter()
+            .find(|(name, _)| on.contains(name))
+            .map_or("pc", |(_, store)| store);
             let expires = g["end_date"]
                 .as_str()
                 .and_then(|t| chrono::NaiveDateTime::parse_from_str(t, "%Y-%m-%d %H:%M:%S").ok())
                 .map(|t| t.and_utc());
             Some(Game {
-                store: "steam",
-                title: g["title"].as_str()?.into(),
+                store,
+                title: plain_title(g["title"].as_str()?).into(),
                 url: g["open_giveaway_url"]
                     .as_str()
                     .or(g["gamerpower_url"].as_str())?
@@ -149,8 +183,7 @@ pub fn gamerpower(body: &Value) -> Vec<Game> {
                 price: g["worth"]
                     .as_str()
                     .filter(|w| *w != "N/A")
-                    .unwrap_or("Free")
-                    .into(),
+                    .map(String::from),
                 expires,
             })
         })
@@ -177,43 +210,75 @@ pub fn gog(body: &Value) -> Vec<Game> {
                         )
                     }),
                 image: p["coverHorizontal"].as_str().map(String::from),
-                price: p["price"]["base"].as_str().unwrap_or("Free").into(),
+                price: p["price"]["base"].as_str().map(String::from),
                 expires: None,
             })
         })
         .collect()
 }
-/// Steam's featured free weekend, when the store spotlights one (Steam lists no others).
-async fn free_weekends(app: &App) -> Vec<Game> {
+/// The app ids in a page of Steam's search results, in order.
+fn app_ids(html: &str) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for part in html.split("data-ds-appid=\"").skip(1) {
+        let id = part.split('"').next().unwrap_or_default();
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && !ids.iter().any(|x| x == id)
+        {
+            ids.push(id.into());
+        }
+    }
+    ids
+}
+/// Steam's games at 100% off, and its featured free weekend when the store spotlights one (Steam
+/// lists no others). Each is checked on its own store entry.
+async fn steam(app: &App) -> Vec<Game> {
     let base = env_or("STEAM_STORE_BASE", "https://store.steampowered.com");
-    let Some(featured) = get(
+    let mut found: Vec<(String, bool)> = Vec::new();
+    if let Some(page) = listing(
         app,
+        "steam-specials",
+        &format!("{base}/search/results/"),
+        &[
+            ("maxprice", "free"),
+            ("specials", "1"),
+            ("infinite", "1"),
+            ("cc", "us"),
+            ("l", "english"),
+        ],
+    )
+    .await
+    {
+        let ids = app_ids(page["results_html"].as_str().unwrap_or_default());
+        found.extend(ids.into_iter().take(15).map(|id| (id, false)));
+    }
+    if let Some(featured) = listing(
+        app,
+        "steam-featured",
         &format!("{base}/api/featuredcategories"),
         &[("cc", "us"), ("l", "english")],
     )
     .await
-    else {
-        return vec![];
-    };
-    let mut ids: Vec<String> = featured
-        .as_object()
-        .into_iter()
-        .flat_map(|o| o.values())
-        .flat_map(|c| c["items"].as_array().cloned().unwrap_or_default())
-        .filter(|i| {
-            i["name"]
-                .as_str()
-                .is_some_and(|n| n.to_lowercase().contains("free weekend"))
-        })
-        .filter_map(|i| {
-            let url = i["url"].as_str()?;
-            let id = url.split("/app/").nth(1)?.split(['/', '?']).next()?;
-            (!id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then(|| id.to_string())
-        })
-        .collect();
-    ids.dedup();
+    {
+        let mut ids: Vec<String> = featured
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.values())
+            .flat_map(|c| c["items"].as_array().cloned().unwrap_or_default())
+            .filter(|i| {
+                i["name"]
+                    .as_str()
+                    .is_some_and(|n| n.to_lowercase().contains("free weekend"))
+            })
+            .filter_map(|i| {
+                let url = i["url"].as_str()?;
+                let id = url.split("/app/").nth(1)?.split(['/', '?']).next()?;
+                (!id.is_empty() && id.chars().all(|c| c.is_ascii_digit())).then(|| id.to_string())
+            })
+            .collect();
+        ids.dedup();
+        found.extend(ids.into_iter().take(5).map(|id| (id, true)));
+    }
     let mut games = Vec::new();
-    for id in ids.into_iter().take(5) {
+    for (id, weekend) in found {
         let Some(details) = get(
             app,
             &format!("{base}/api/appdetails"),
@@ -227,27 +292,35 @@ async fn free_weekends(app: &App) -> Vec<Game> {
         let Some(title) = d["name"].as_str() else {
             continue;
         };
+        // To keep: a game (not a soundtrack or an add-on) whose price really is 100% off now.
+        if !weekend && (d["type"] != "game" || d["price_overview"]["discount_percent"] != 100) {
+            continue;
+        }
         games.push(Game {
             store: "steam",
-            title: format!("{title} (free weekend)"),
+            title: if weekend {
+                format!("{title} (free weekend)")
+            } else {
+                title.into()
+            },
             url: format!("https://store.steampowered.com/app/{id}"),
             image: d["header_image"].as_str().map(String::from),
             price: d["price_overview"]["initial_formatted"]
                 .as_str()
                 .filter(|p| !p.is_empty())
                 .or(d["price_overview"]["final_formatted"].as_str())
-                .unwrap_or("Free")
-                .into(),
+                .map(String::from),
             expires: None,
         });
     }
     games
 }
-/// Every free game the stores list now.
+/// Every free game the stores list now; the stores' own lists first, so their links win.
 async fn find_games(app: &App) -> Vec<Game> {
     let mut all = Vec::new();
-    if let Some(b) = get(
+    if let Some(b) = listing(
         app,
+        "epic",
         &env_or(
             "EPIC_FREE_GAMES",
             "https://store-site-backend-static-ipv4.ak.epicgames.com/freeGamesPromotions",
@@ -262,18 +335,10 @@ async fn find_games(app: &App) -> Vec<Game> {
     {
         all.extend(epic(&b));
     }
-    if let Some(b) = get(
+    all.extend(steam(app).await);
+    if let Some(b) = listing(
         app,
-        &env_or("GAMERPOWER_API", "https://www.gamerpower.com/api/giveaways"),
-        &[("platform", "steam"), ("type", "game")],
-    )
-    .await
-    {
-        all.extend(gamerpower(&b));
-    }
-    all.extend(free_weekends(app).await);
-    if let Some(b) = get(
-        app,
+        "gog",
         &env_or("GOG_CATALOG", "https://catalog.gog.com/v1/catalog"),
         &[
             ("limit", "48"),
@@ -289,16 +354,31 @@ async fn find_games(app: &App) -> Vec<Game> {
     {
         all.extend(gog(&b));
     }
+    if let Some(b) = listing(
+        app,
+        "gamerpower",
+        &env_or("GAMERPOWER_API", "https://www.gamerpower.com/api/giveaways"),
+        &[("platform", "pc"), ("type", "game")],
+    )
+    .await
+    {
+        all.extend(gamerpower(&b));
+    }
     all
 }
 fn store_name(store: &str) -> &'static str {
     match store {
         "epic" => "Epic Games Store",
         "steam" => "Steam",
-        _ => "GOG",
+        "gog" => "GOG",
+        "ubisoft" => "Ubisoft Connect",
+        "ea" => "EA app",
+        "battlenet" => "Battle.net",
+        _ => "PC",
     }
 }
-/// Every 30 minutes: free games not posted before, each claimed first so it's posted once.
+/// Every 15 minutes: free games not posted before, each claimed first so it's posted once. A game
+/// given away again a month or more later, once the last time is over, is posted again.
 pub async fn free_games(app: &App) -> Res<()> {
     let settings = home::settings(app).await;
     let Some(channel) =
@@ -312,7 +392,10 @@ pub async fn free_games(app: &App) -> Res<()> {
         if g.expires.is_some_and(|t| t <= Utc::now()) {
             continue;
         }
-        let new = sqlx::query("INSERT INTO discord_free_games(store,title,url,expires_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+        let new = sqlx::query("INSERT INTO discord_free_games(store,title,url,expires_at) SELECT $1,$2,$3,$4
+            WHERE NOT EXISTS(SELECT 1 FROM discord_free_games WHERE store=$1 AND (lower(title)=lower($2) OR (store<>'epic' AND url=$3))
+                AND (posted_at>now()-interval '30 days' OR coalesce(expires_at,posted_at+interval '180 days')>now()))
+            ON CONFLICT(store,title) DO UPDATE SET url=$3,expires_at=$4,message_id=NULL,posted_at=now()")
             .bind(g.store).bind(&g.title).bind(&g.url).bind(g.expires).execute(&app.db).await?.rows_affected() == 1;
         if !new {
             continue;
@@ -321,8 +404,8 @@ pub async fn free_games(app: &App) -> Res<()> {
             format!("<t:{}:f>", t.timestamp())
         });
         let mut e = json!({"author": {"name": format!("🎮 Free on {}", store_name(g.store))}, "title": g.title, "url": g.url,
-            "color": match g.store { "epic" => 0x00_78f2, "steam" => 0x1b_2838, _ => 0x86_328a },
-            "fields": [{"name": "💰 Price", "value": format!("~~{}~~ → **FREE**", g.price), "inline": true},
+            "color": match g.store { "epic" => 0x00_78f2, "steam" => 0x1b_2838, "gog" => 0x86_328a, _ => 0x2e_cc71 },
+            "fields": [{"name": "💰 Price", "value": g.price.as_ref().map_or("**FREE**".into(), |p| format!("~~{p}~~ → **FREE**")), "inline": true},
                 {"name": "⏰ Ends", "value": ends, "inline": true},
                 {"name": "🏪 Store", "value": store_name(g.store), "inline": true}],
             "footer": {"text": "S.V.E.R bot • Free games"}});
@@ -357,6 +440,32 @@ pub async fn free_games(app: &App) -> Res<()> {
         }
     }
     Ok(())
+}
+
+type Listed = (String, String, String, Option<DateTime<Utc>>);
+/// `/freegames`: what was posted and is still free, soonest to end first. A store that gives no end
+/// counts for a week.
+async fn free_now(app: &App) -> Res<Value> {
+    let rows: Vec<Listed> = sqlx::query_as("SELECT store,title,url,expires_at FROM discord_free_games
+        WHERE coalesce(expires_at,posted_at+interval '7 days')>now() ORDER BY expires_at NULLS LAST,title LIMIT 15")
+        .fetch_all(&app.db).await?;
+    if rows.is_empty() {
+        return Ok(private(
+            "No free games right now. New ones are posted as they come.",
+        ));
+    }
+    let lines: Vec<String> = rows
+        .into_iter()
+        .map(|(store, title, url, ends)| {
+            let ends = ends.map_or(String::new(), |t| format!(", ends <t:{}:R>", t.timestamp()));
+            let title: String = title.replace(['[', ']'], "").chars().take(80).collect();
+            format!("[{title}]({url}) on {}{ends}", store_name(&store))
+        })
+        .collect();
+    Ok(embed(
+        json!({"title": "🎮 Free games right now", "color": 0x2e_cc71, "description": lines.join("\n")}),
+        true,
+    ))
 }
 
 // ---- GitHub changelog ----
@@ -868,20 +977,7 @@ async fn rival(app: App, i: Interaction) -> Res<Value> {
     let how = format!(
         "**Rival import string for {name}**\n\n1. Type `/cl import` in WoW\n2. Paste the string below\n3. Press Import\n\n```\n{string}\n```\n*This imports {name}'s fastest run as your rival in the Chromely addon.*"
     );
-    if super::dm(
-        &app,
-        &i.user,
-        json!({"content": how, "allowed_mentions": {"parse": []}}),
-    )
-    .await
-    {
-        return Ok(private(format!(
-            "✅ The rival string for **{name}** is in your DMs."
-        )));
-    }
-    Ok(private(format!(
-        "⚠️ Your DMs are closed, so here it is.\n\n{how}"
-    )))
+    Ok(private(how))
 }
 
 /// The bot's thread for `category` in `channel`, made on first use with `first` as its opening
@@ -1029,13 +1125,17 @@ pub fn definitions() -> Vec<Value> {
             {"type": 1, "name": "leaderboard", "description": "The speedrun leaderboard", "options": [milestone.clone()]},
             {"type": 1, "name": "record", "description": "The world record", "options": [milestone]},
             {"type": 1, "name": "rivals", "description": "Rival status"},
-            {"type": 1, "name": "rival", "description": "A character's fastest run as a rival import string (by DM)", "options": [
+            {"type": 1, "name": "rival", "description": "A character's fastest run as a rival import string", "options": [
                 {"type": 3, "name": "character", "description": "Character name", "required": true, "max_length": 40}]},
             {"type": 1, "name": "submit", "description": "Submit a speedrun from the Chromely export"}]}),
+        json!({"name": "freegames", "description": "Games that are free to keep or play right now."}),
     ]
 }
 
 pub async fn command(app: &App, i: &Interaction) -> Option<Value> {
+    if i.name() == "freegames" {
+        return Some(answer(free_now(app).await));
+    }
     if i.name() != "wow" {
         return None;
     }
@@ -1084,6 +1184,25 @@ pub async fn component(app: &App, i: &Interaction) -> Option<Value> {
 mod tests {
     use super::*;
     #[test]
+    fn reads_giveaway_names_stores_and_app_ids() {
+        assert_eq!(
+            plain_title("Moonrise Fall (Steam) Giveaway"),
+            "Moonrise Fall"
+        );
+        assert_eq!(plain_title("Half (Part 1) Tale"), "Half (Part 1) Tale");
+        let giveaway = |title: &str, on: &str| json!({"title": title, "status": "Active", "platforms": on, "open_giveaway_url": "https://x.test/1"});
+        let found = gamerpower(&json!([
+            giveaway("A (Ubisoft) Giveaway", "PC, Ubisoft"),
+            giveaway("B (Epic Games) Giveaway", "PC, Epic Games Store"),
+            giveaway("C (itch.io) Giveaway", "PC, Itch.io, DRM-Free"),
+            giveaway("D Giveaway", "PC, DRM-Free"),
+        ]));
+        let short: Vec<_> = found.iter().map(|g| (g.store, g.title.as_str())).collect();
+        assert_eq!(short, [("ubisoft", "A"), ("pc", "D")]);
+        let html = r#"<a data-ds-appid="12"></a><a data-ds-appid="12,13"></a><a data-ds-appid="12"></a><a data-ds-appid="9"></a>"#;
+        assert_eq!(app_ids(html), ["12", "9"]);
+    }
+    #[test]
     fn reads_the_stores_and_exports() {
         let soon = (Utc::now() + chrono::Duration::days(3)).to_rfc3339();
         let past = (Utc::now() - chrono::Duration::days(1)).to_rfc3339();
@@ -1096,7 +1215,7 @@ mod tests {
         let games = epic(&epic_body);
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].url, "https://store.epicgames.com/en-US/p/free-one");
-        assert_eq!(games[0].price, "$19.99");
+        assert_eq!(games[0].price.as_deref(), Some("$19.99"));
         let gog_body = json!({"products": [
             {"title": "Giveaway", "storeLink": "https://www.gog.com/en/game/giveaway", "price": {"base": "$9.99", "finalMoney": {"amount": "0.00"}}},
             {"title": "Sale", "slug": "sale", "price": {"base": "$9.99", "finalMoney": {"amount": "2.99"}}}]});
@@ -1107,7 +1226,7 @@ mod tests {
             {"title": "Old", "status": "Expired", "open_giveaway_url": "https://gp/open/2"}]);
         let games = gamerpower(&gp);
         assert_eq!(games.len(), 1);
-        assert_eq!(games[0].price, "Free");
+        assert_eq!(games[0].price, None);
         assert_eq!(
             games[0].expires.unwrap().to_rfc3339(),
             "2026-12-01T23:59:00+00:00"

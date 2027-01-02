@@ -6,7 +6,7 @@ use super::{button, field, form, name_of, row, text, update};
 use crate::discord::{
     call,
     commands::{ANSWERED, Interaction, MANAGE_GUILD, embed, private, say},
-    dm, home, role, send,
+    home, role, send,
     streamers::{answer, later},
 };
 use crate::{
@@ -69,7 +69,7 @@ const MENTORS: &str = "SELECT m.discord_user,m.platforms,m.specialties,m.games,m
 
 /// The best free mentor for a request: a platform match counts 5, each word of the request found
 /// in their specialties 3, and every mentee they already have takes one off. Mentors who passed
-/// on this member in the last week, and the member themself, are left out.
+/// on this member or whom they left, asked within the last week, and the member themself, are left out.
 async fn best_mentor(
     app: &App,
     mentee: &str,
@@ -77,7 +77,7 @@ async fn best_mentor(
     platform: Option<&str>,
 ) -> Res<Option<Mentor>> {
     let all: Vec<Mentor> = sqlx::query_as(sqlx::AssertSqlSafe(format!("{MENTORS} AND m.discord_user<>$1
-        AND NOT EXISTS(SELECT 1 FROM discord_mentorships p WHERE p.mentor=m.discord_user AND p.mentee=$1 AND p.status='passed' AND p.created_at>now()-interval '7 days')")))
+        AND NOT EXISTS(SELECT 1 FROM discord_mentorships p WHERE p.mentor=m.discord_user AND p.mentee=$1 AND p.status IN ('passed','cancelled') AND p.created_at>now()-interval '7 days')")))
         .bind(mentee).fetch_all(&app.db).await?;
     let words: Vec<String> = help_with
         .to_lowercase()
@@ -104,7 +104,7 @@ async fn best_mentor(
         .filter(|m| m.load < i64::from(m.max_mentees))
         .max_by_key(score))
 }
-/// Suggests a mentor (and tells them by DM): the match post with accept/pass buttons.
+/// Suggests a mentor: the match post with accept/pass buttons, which mentions them.
 async fn suggest(
     app: &App,
     mentee: &str,
@@ -120,10 +120,9 @@ async fn suggest(
     let Some(id) = id else {
         return Ok(None);
     };
-    dm(app, &m.discord_user, json!({"content": format!("🎓 <@{mentee}> could use your help with **{help_with}**. Accept or pass on the match in the server's stream-help channel."),
-        "allowed_mentions": {"parse": []}})).await;
     Ok(Some(
-        json!({"embeds": [{"title": "🎓 Mentor match!", "color": 0x34_98db,
+        // Only the text above an embed notifies anyone.
+        json!({"content": format!("<@{}>, can you help?", m.discord_user), "embeds": [{"title": "🎓 Mentor match!", "color": 0x34_98db,
             "description": format!("<@{mentee}> is looking for help with: **{help_with}**\n\n**Suggested mentor:** <@{}>\n**Specialties:** {}\n**Platforms:** {}",
                 m.discord_user, m.specialties.join(", "), m.platforms.join(", ")),
             "footer": {"text": format!("S.V.E.R bot • Match #{id} • only the mentor can answer")}}],
@@ -180,12 +179,14 @@ async fn mentor(app: App, i: Interaction) -> Res<Value> {
                 return Ok(private("Say what you'd like help with."));
             };
             let platform = text(&i, "platform", 40);
-            let open: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM discord_mentorships WHERE mentee=$1 AND status IN ('pending','active'))")
-                .bind(&i.user).fetch_one(&app.db).await?;
-            if open {
-                return Ok(private(
-                    "You already have a mentorship going. Finish it before asking for another.",
-                ));
+            let open: Option<String> = sqlx::query_scalar("SELECT status FROM discord_mentorships WHERE mentee=$1 AND status IN ('pending','active')")
+                .bind(&i.user).fetch_optional(&app.db).await?;
+            if let Some(status) = open {
+                return Ok(private(if status == "pending" {
+                    "You're still waiting for a mentor to answer. `/mentor leave` cancels that, and then you can ask someone else."
+                } else {
+                    "You already have a mentor. `/mentor leave` ends it, and then you can ask for another."
+                }));
             }
             let Some(help) = help else {
                 return Ok(private(
@@ -199,7 +200,53 @@ async fn mentor(app: App, i: Interaction) -> Res<Value> {
             };
             post_in(&app, &help, "🎓 Mentor match", body).await;
             Ok(private(
-                "🎓 We found a mentor and let them know. You'll hear back here or by DM.",
+                "🎓 We found a mentor and let them know. You'll be mentioned in <#{help}> when they answer.",
+            ))
+        }
+        // A mentee out of an unanswered request or a mentorship that went quiet.
+        Some("leave") => {
+            let ended: Option<(String, Option<String>)> = sqlx::query_as("UPDATE discord_mentorships SET status='cancelled',completed_at=now() WHERE mentee=$1 AND status IN ('pending','active') RETURNING mentor,thread_id")
+                .bind(&i.user).fetch_optional(&app.db).await?;
+            let Some((mentor, thread)) = ended else {
+                return Ok(private("You have no mentorship to leave."));
+            };
+            if let Some(t) = thread {
+                send(&app, &t, json!({"content": format!("🎓 <@{}> has ended this mentorship. Thanks for helping, <@{mentor}>.", i.user),
+                    "allowed_mentions": {"users": [mentor]}})).await;
+            }
+            Ok(private(
+                "🎓 That's ended. Ask for someone else any time with `/mentor request`.",
+            ))
+        }
+        Some("stepdown") => {
+            let was = sqlx::query(
+                "UPDATE discord_mentors SET active=false WHERE discord_user=$1 AND active",
+            )
+            .bind(&i.user)
+            .execute(&app.db)
+            .await?
+            .rows_affected();
+            if was == 0 {
+                return Ok(private("You're not signed up as a mentor."));
+            }
+            if let (Some(g), Some(r)) =
+                (home::guild(&app).await, home::id(&settings, "mentor_role"))
+            {
+                role(&app, &g, &i.user, &r, false).await;
+            }
+            let mentees: Vec<(String, Option<String>)> = sqlx::query_as("UPDATE discord_mentorships SET status='cancelled',completed_at=now() WHERE mentor=$1 AND status IN ('pending','active') RETURNING mentee,thread_id")
+                .bind(&i.user).fetch_all(&app.db).await?;
+            for (mentee, thread) in mentees {
+                let body = json!({"content": format!("🎓 <@{mentee}>, <@{}> has stepped down as a mentor. Ask for someone else with `/mentor request`.", i.user),
+                    "allowed_mentions": {"users": [mentee]}});
+                match (&thread, &help) {
+                    (Some(t), _) => send(&app, t, body).await,
+                    (None, Some(h)) => post_in(&app, h, "🎓 Mentor stepped down", body).await,
+                    _ => None,
+                };
+            }
+            Ok(private(
+                "🎓 You've stepped down as a mentor, and anyone you were helping has been told. Thank you! `/mentor signup` brings you back.",
             ))
         }
         Some("complete") => {
@@ -278,17 +325,21 @@ async fn mentor_answer(app: App, i: Interaction) -> Res<Value> {
         ));
     };
     if !accept {
-        if let Some(body) = suggest(&app, &mentee, &help_with, platform.as_deref()).await? {
-            return Ok(update(body));
+        // A new post, because an edit notifies nobody.
+        let next = suggest(&app, &mentee, &help_with, platform.as_deref()).await?;
+        let body = next.unwrap_or_else(|| {
+            json!({"content": format!("🎓 <@{mentee}>, no mentor is free for **{help_with}** right now. Try `/mentor request` again later."),
+                "allowed_mentions": {"users": [mentee]}})
+        });
+        if let Some(c) = &i.channel {
+            send(&app, c, body).await;
         }
-        dm(&app, &mentee, json!({"content": format!("🎓 No mentor is free for **{help_with}** right now. Try `/mentor request` again later."),
-            "allowed_mentions": {"parse": []}})).await;
         return Ok(update(
-            json!({"content": format!("<@{mentor}> passed; no other mentor is free for <@{mentee}> right now."),
+            json!({"content": format!("<@{mentor}> passed on this one."),
             "embeds": [], "components": [], "allowed_mentions": {"parse": []}}),
         ));
     }
-    // A private thread for the two of them, or DMs when the channel can't hold one.
+    // A private thread for the two of them, or right here when the channel can't hold one.
     let help = home::id(&home::settings(&app).await, "stream_help");
     let thread = match &help {
         Some(h) => created(call(&app, Method::POST, &format!("/channels/{h}/threads"),
@@ -296,7 +347,7 @@ async fn mentor_answer(app: App, i: Interaction) -> Res<Value> {
         None => None,
     };
     let intro = format!(
-        "Welcome! <@{mentor}> is mentoring <@{mentee}> on **{help_with}**.\n\nWhen you're done, the mentor runs `/mentor complete`."
+        "Welcome! <@{mentor}> is mentoring <@{mentee}> on **{help_with}**.\n\nWhen you're done, the mentor runs `/mentor complete`. Not working out? `/mentor leave` ends it."
     );
     match &thread {
         Some(t) => {
@@ -322,15 +373,17 @@ async fn mentor_answer(app: App, i: Interaction) -> Res<Value> {
                 .await?;
         }
         None => {
-            for (who, other) in [(&mentor, &mentee), (&mentee, &mentor)] {
-                dm(&app, who, json!({"content": format!("🎓 You're matched with <@{other}> for **{help_with}**. Send them a message to get started!"),
-                    "allowed_mentions": {"parse": []}})).await;
+            if let Some(c) = &i.channel {
+                send(
+                    &app,
+                    c,
+                    json!({"content": intro, "allowed_mentions": {"users": [mentor, mentee]}}),
+                )
+                .await;
             }
         }
     }
-    let place = thread
-        .map(|t| format!(" in <#{t}>"))
-        .unwrap_or_else(|| " (by DM)".into());
+    let place = thread.map(|t| format!(" in <#{t}>")).unwrap_or_default();
     Ok(update(
         json!({"content": format!("✅ <@{mentor}> is mentoring <@{mentee}>{place}."), "embeds": [], "components": [],
         "allowed_mentions": {"parse": []}}),
@@ -1087,6 +1140,8 @@ pub fn definitions() -> Vec<Value> {
                 string("help_with", "What you'd like help with", true, 200),
                 string("platform", "Your platform", false, 40)]},
             {"type": 1, "name": "list", "description": "Mentors"},
+            {"type": 1, "name": "leave", "description": "Cancel your request, or leave your mentor"},
+            {"type": 1, "name": "stepdown", "description": "Stop being a mentor"},
             {"type": 1, "name": "complete", "description": "Finish a mentorship", "options": [
                 {"type": 6, "name": "mentee", "description": "Your mentee", "required": true}]}]}),
         json!({"name": "thread", "description": "Threads in the managed channels.", "options": [

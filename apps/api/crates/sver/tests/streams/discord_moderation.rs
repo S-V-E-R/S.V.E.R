@@ -192,6 +192,84 @@ pub async fn exercise(e: &Env) {
     find(&c, &["Duplicate messages", "Same message 3x"]);
     none(&c, "messages/8004");
 
+    // An established member may chat fast, loud and twice; the first banned word in a week is only
+    // removed with a note, the next is a strike. A link posted over and over still counts.
+    let old = |id: &str, content: &str| {
+        let mut m = message(id, "710", content);
+        m["member"]["joined_at"] = json!("2020-01-01T00:00:00+00:00");
+        m
+    };
+    for n in 0..8 {
+        event(e, "MESSAGE_CREATE", old(&format!("81{n:02}"), "LETS GOOOO")).await;
+    }
+    none(&taken(&calls), "DELETE");
+    event(e, "MESSAGE_CREATE", old("8120", "examplebadword")).await;
+    let c = taken(&calls);
+    find(&c, &["DELETE /channels/30/messages/8120"]);
+    find(&c, &["POST /channels/10/messages", "removed, no strike"]);
+    find(
+        &c,
+        &["POST /channels/30/messages", "<@710>", "not a strike"],
+    );
+    none(&c, "dm-710");
+    let strikes =
+        "SELECT count(*) FROM discord_cases WHERE user_id='710' AND action='warn' AND active";
+    assert_eq!(count(e, strikes).await, 0);
+    event(e, "MESSAGE_CREATE", old("8121", "examplebadword")).await;
+    assert_eq!(count(e, strikes).await, 1);
+    // A banned word inside a longer one isn't a hit.
+    event(e, "MESSAGE_CREATE", old("8122", "myexamplebadwordy")).await;
+    assert_eq!(count(e, strikes).await, 1);
+    e.sql("DELETE FROM discord_messages WHERE author_id='710'")
+        .await;
+    for id in ["8123", "8124", "8125"] {
+        event(e, "MESSAGE_CREATE", old(id, "free stuff https://x.test")).await;
+    }
+    assert_eq!(count(e, strikes).await, 2);
+    // A strike stops counting after a while: the next one is the first again.
+    e.sql("UPDATE discord_cases SET created_at=now()-interval '91 days' WHERE user_id='710'")
+        .await;
+    e.sql("UPDATE discord_escalations SET resolved_at=now() WHERE user_id='710'")
+        .await;
+    taken(&calls);
+    event(e, "MESSAGE_CREATE", old("8126", "examplebadword")).await;
+    find(&taken(&calls), &["Automod", "**Strikes:** 1"]);
+    // An old message's deletion is logged, though its copy is gone.
+    event(
+        e,
+        "MESSAGE_DELETE",
+        json!({"id": "175928847299117063", "channel_id": "30", "guild_id": "900"}),
+    )
+    .await;
+    find(&taken(&calls), &["Old message deleted", "<#30>"]);
+
+    // Joins and leaves, and edits and deletes, go to their own channels once staff pick them.
+    e.sql(
+        r#"UPDATE discord_home SET settings=settings||'{"member_log": "13", "message_log": "14"}'"#,
+    )
+    .await;
+    let gone = json!({"guild_id": "900", "user": {"id": "710", "username": "oldtimer"}});
+    event(e, "GUILD_MEMBER_REMOVE", gone).await;
+    find(
+        &taken(&calls),
+        &[
+            "POST /channels/13/messages",
+            "Member left",
+            "oldtimer",
+            "1 active strike",
+        ],
+    );
+    event(e, "MESSAGE_CREATE", message("8130", "711", "oops")).await;
+    event(
+        e,
+        "MESSAGE_DELETE",
+        json!({"id": "8130", "channel_id": "30", "guild_id": "900"}),
+    )
+    .await;
+    find(&taken(&calls), &["POST /channels/14/messages", "oops"]);
+    e.sql("UPDATE discord_home SET settings=settings-'member_log'-'message_log'")
+        .await;
+
     // Evidence: a deleted message is logged with its text and kept; an edit is logged and scanned.
     event(e, "MESSAGE_CREATE", message("8010", "703", "hello there")).await;
     event(

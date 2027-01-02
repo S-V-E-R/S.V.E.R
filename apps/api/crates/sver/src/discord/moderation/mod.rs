@@ -110,6 +110,7 @@ pub async fn event(app: &App, kind: &str, data: &Value) -> bool {
         return false;
     };
     let home = data["guild_id"].as_str() == Some(h.guild.as_str());
+    let channel = data["channel_id"].as_str().unwrap_or_default();
     let result = match kind {
         "MESSAGE_CREATE" if data["guild_id"].is_null() => {
             tickets::direct(app, &h, data).await.map(|()| false)
@@ -117,12 +118,16 @@ pub async fn event(app: &App, kind: &str, data: &Value) -> bool {
         _ if !home => Ok(false),
         "MESSAGE_CREATE" => automod::message(app, &h, data).await,
         "MESSAGE_UPDATE" => automod::edited(app, &h, data).await.map(|()| false),
-        "MESSAGE_DELETE" => automod::deleted(app, &h, std::slice::from_ref(&data["id"]), false)
-            .await
-            .map(|()| false),
+        "MESSAGE_DELETE" => {
+            automod::deleted(app, &h, channel, std::slice::from_ref(&data["id"]), false)
+                .await
+                .map(|()| false)
+        }
         "MESSAGE_DELETE_BULK" => {
             let ids = data["ids"].as_array().cloned().unwrap_or_default();
-            automod::deleted(app, &h, &ids, true).await.map(|()| false)
+            automod::deleted(app, &h, channel, &ids, true)
+                .await
+                .map(|()| false)
         }
         "GUILD_MEMBER_ADD" => actions::joined(app, &h, data).await,
         "GUILD_MEMBER_REMOVE" => actions::left(app, &h, data).await.map(|()| false),
@@ -379,6 +384,12 @@ fn field<'a>(i: &'a Interaction, key: &str) -> Option<&'a str> {
 /// Posts in the mod log; the message id.
 async fn log(app: &App, h: &Home, body: Value) -> Option<String> {
     post(app, &home::id(&h.s, "mod_log")?, body).await
+}
+/// Posts in a log with its own channel (`member_log`, `message_log`), or the mod log without one.
+async fn log_in(app: &App, h: &Home, key: &str, body: Value) {
+    if let Some(to) = home::id(&h.s, key).or_else(|| home::id(&h.s, "mod_log")) {
+        post(app, &to, body).await;
+    }
 }
 async fn note(app: &App, h: &Home, title: &str, colour: u32, description: impl Into<String>) {
     log(

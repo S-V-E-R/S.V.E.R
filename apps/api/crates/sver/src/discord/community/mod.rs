@@ -1,5 +1,5 @@
 //! Community features on the home server (docs/DISCORD_BOT.md "Community"): the public welcome,
-//! DM onboarding (rules, faction, platform roles, S.V.E.R link, birthday), the goodbye post and the
+//! onboarding (rules, faction, platform roles, S.V.E.R link, birthday), the goodbye post and the
 //! role-select panel live here. Birthdays, anniversaries, seasonal events and spotlights are in
 //! `rituals`; events, polls, giveaways and reminders in `events`; mentors, threads and forums, temp
 //! voice rooms, custom commands and embeds in `tools`; free games, the GitHub changelog and
@@ -14,7 +14,7 @@ pub mod tools;
 
 use super::{
     commands::{ANSWERED, Interaction, MANAGE_GUILD, finish, private, respond},
-    dm, factions, home, levels,
+    factions, home, levels,
     moderation::restricted,
     quests, role, send,
     streamers::{answer, later, platform_name},
@@ -125,10 +125,10 @@ fn rules() -> Value {
 fn faction_step() -> Value {
     let pick = |f: &str, style: u8| json!({"type": 2, "style": style, "label": factions::title(f), "emoji": {"name": levels::emoji(Some(f))}, "custom_id": format!("onb:faction:{f}")});
     json!({"content": "", "embeds": [step_embed(2, "Choose your faction", format!(
-        "Three factions fight a seasonal war on S.V.E.R. Yours sets your rank names, your team and the territory you fight for.\n\n\
+        "Three factions fight a seasonal war on S.V.E.R. Yours sets your rank names, your team and the territory you fight for. Not sure yet? Decide later: you can take part either way.\n\n\
         {} **Myria**: bold, fiery, always on the attack\n{} **Aetheron**: disciplined guardians, calculated and steady\n{} **Glint**: creative, unconventional, brilliant",
         levels::emoji(Some("myria")), levels::emoji(Some("aetheron")), levels::emoji(Some("glint"))), 0x58_65f2)],
-        "components": [row(vec![pick("myria", 4), pick("aetheron", 1), pick("glint", 2)])]})
+        "components": [row(vec![pick("myria", 4), pick("aetheron", 1), pick("glint", 2), button("Decide later", 2, "onb:faction:later".into())])]})
 }
 fn platforms_step(faction: Option<&str>) -> Value {
     let options: Vec<Value> = ["twitch", "youtube", "kick"]
@@ -168,8 +168,7 @@ fn birthday_step() -> Value {
 }
 
 /// Starts onboarding for a member who just joined (or was approved after being held): the Pending
-/// role, the public welcome and the first DM step, or a note in the welcome channel when their DMs
-/// are closed. A member who finished onboarding before only gets Community Member back. `user` is
+/// role, and the public welcome with a button to the steps. No DM (Joe, January 2, 2027). A member who finished onboarding before only gets Community Member back. `user` is
 /// Discord's user object.
 pub(crate) async fn welcome(app: &App, user: &Value) -> Res<()> {
     let Some(id) = user["id"].as_str() else {
@@ -193,46 +192,54 @@ pub(crate) async fn welcome(app: &App, user: &Value) -> Res<()> {
         }
         return Ok(());
     }
-    if let (true, Some(channel)) = (
-        home::on(&settings, "welcome_post"),
-        home::id(&settings, "welcome"),
-    ) {
-        let start = home::id(&settings, "factions_channel").unwrap_or_else(|| channel.clone());
+    let steps = home::on(&settings, "welcome_dm");
+    if steps {
+        sqlx::query("UPDATE discord_members SET onboarding='rules' WHERE discord_user=$1")
+            .bind(id)
+            .execute(&app.db)
+            .await?;
+        if let Some(r) = home::id(&settings, "pending") {
+            role(app, &guild, id, &r, true).await;
+        }
+    }
+    let Some(channel) = home::id(&settings, "welcome") else {
+        return Ok(());
+    };
+    // One post: the public welcome, and the button to the steps, which mentions them because it's
+    // theirs to press.
+    let mut body = json!({"allowed_mentions": {"parse": []}});
+    if home::on(&settings, "welcome_post") {
         let mut e = json!({"title": "Welcome to S.V.E.R! ⚔️", "color": 0x43_b581,
-            "description": format!("Hey <@{id}>, welcome to the community! 🎉\n\nHead to <#{start}> to pick your faction, link your accounts and get started.")});
+            "description": format!("Hey <@{id}>, welcome to the community! 🎉")});
         if let Some(a) = user["avatar"].as_str() {
             e["thumbnail"] =
                 json!({"url": format!("https://cdn.discordapp.com/avatars/{id}/{a}.png")});
         }
-        send(
-            app,
-            &channel,
-            json!({"embeds": [e], "allowed_mentions": {"parse": []}}),
-        )
-        .await;
+        body["embeds"] = json!([e]);
     }
-    if !home::on(&settings, "welcome_dm") {
-        return Ok(());
+    if steps {
+        body["content"] = json!(format!(
+            "<@{id}> Press the button to get started. Only you will see the steps."
+        ));
+        body["components"] = start_button();
+        body["allowed_mentions"] = json!({"users": [id]});
     }
-    sqlx::query("UPDATE discord_members SET onboarding='rules' WHERE discord_user=$1")
-        .bind(id)
-        .execute(&app.db)
-        .await?;
-    if let Some(r) = home::id(&settings, "pending") {
-        role(app, &guild, id, &r, true).await;
-    }
-    if !dm(app, id, rules()).await
-        && let Some(channel) = home::id(&settings, "welcome")
-    {
-        send(app, &channel, json!({"content": format!(
-            "<@{id}> Welcome! I couldn't send you a DM. Turn on DMs from server members, or use the role-select panel to set yourself up."),
-            "allowed_mentions": {"users": [id]}})).await;
+    if body["embeds"].is_array() || steps {
+        send(app, &channel, body).await;
     }
     Ok(())
 }
+/// The button that opens the welcome steps in the server.
+pub(crate) fn start_button() -> Value {
+    json!([row(vec![button(
+        "Start the welcome steps",
+        3,
+        "onb:start".into()
+    )])])
+}
 
 /// The onboarding step a member is on, to send them again: from the start for one who never had it.
-/// None when they finished it, while staff are still deciding about them, or when the DM steps are off.
+/// None when they finished it, while staff are still deciding about them, or when the steps are off.
 pub(crate) async fn resume(app: &App, user: &str) -> Res<Option<Value>> {
     if !home::on(&home::settings(app).await, "welcome_dm") || restricted(app, user).await? {
         return Ok(None);
@@ -363,7 +370,7 @@ async fn faction_chosen(app: App, i: Interaction) -> Res<Value> {
     let Some(pick) = i
         .custom_id()
         .strip_prefix("onb:faction:")
-        .filter(|f| levels::FACTIONS.contains(f))
+        .filter(|f| *f == "later" || levels::FACTIONS.contains(f))
         .map(String::from)
     else {
         return stale(&app, &i.user).await;
@@ -375,9 +382,11 @@ async fn faction_chosen(app: App, i: Interaction) -> Res<Value> {
     let faction = sync::linked(&app, &i.user)
         .await?
         .and_then(|a| a.faction)
-        .unwrap_or(pick);
-    factions::set(&app, &i.user, &faction).await?;
-    Ok(update(platforms_step(Some(&faction))))
+        .or((pick != "later").then_some(pick));
+    if let Some(f) = &faction {
+        factions::set(&app, &i.user, f).await?;
+    }
+    Ok(update(platforms_step(faction.as_deref())))
 }
 async fn platforms_chosen(app: App, i: Interaction) -> Res<Value> {
     if !advance(&app, &i.user, "platforms", Some("link")).await? {
@@ -437,9 +446,37 @@ pub(super) async fn complete(app: &App, user: &str, name: &str) -> Res<Value> {
         send(app, &channel, json!({"embeds": [{"title": title, "description": format!("Welcome to the community, <@{user}>!"),
             "color": levels::color(faction.as_deref())}], "allowed_mentions": {"parse": []}})).await;
     }
+    // Still undecided: the three buttons once more, to press whenever they like.
     Ok(update(
-        json!({"content": "🎉 You're all set! Welcome to S.V.E.R.", "embeds": [], "components": []}),
+        if faction.is_none() && home::on(&settings, "factions_on") {
+            json!({"content": "🎉 You're all set! Welcome to S.V.E.R.\n\nWhen you're ready to pick a faction, press one here or use `/faction join`. It sets your rank names and the team your points count for.",
+                "embeds": [], "components": [faction_buttons()]})
+        } else {
+            json!({"content": "🎉 You're all set! Welcome to S.V.E.R.", "embeds": [], "components": []})
+        },
     ))
+}
+/// The welcome steps: a private message in the server that moves from one to the next.
+async fn started(app: App, i: Interaction) -> Res<Value> {
+    if restricted(&app, &i.user).await? {
+        return Ok(private("A moderator is still reviewing your access."));
+    }
+    let Some(mut step) = resume(&app, &i.user).await? else {
+        return Ok(private(
+            "There are no welcome steps left for you: you're all set.",
+        ));
+    };
+    step["flags"] = json!(64);
+    Ok(json!({"type": 4, "data": step}))
+}
+/// A button per faction that joins it (the role-select panel's).
+fn faction_buttons() -> Value {
+    let pick = |x: &str, style: u8| json!({"type": 2, "style": style, "label": factions::title(x), "emoji": {"name": levels::emoji(Some(x))}, "custom_id": format!("panel:faction:{x}")});
+    row(vec![
+        pick("myria", 4),
+        pick("aetheron", 1),
+        pick("glint", 2),
+    ])
 }
 async fn skipped(app: App, i: Interaction) -> Res<Value> {
     let name = name_of(&i);
@@ -460,7 +497,6 @@ async fn panel(app: App, i: Interaction) -> Res<Value> {
     let f = |x: &str| levels::emoji(Some(x));
     // The link buttons are the streamer panel's own (`str:link:`).
     let link = |p: &str, emoji: &str| json!({"type": 2, "style": 2, "label": format!("Link {}", platform_name(p)), "emoji": {"name": emoji}, "custom_id": format!("str:link:{p}")});
-    let faction = |x: &str, style: u8| json!({"type": 2, "style": style, "label": factions::title(x), "emoji": {"name": f(x)}, "custom_id": format!("panel:faction:{x}")});
     let body = json!({"embeds": [
             {"color": 0x9b_59b6, "title": "📺 Link your streaming accounts", "description": format!("Get go-live posts and streaming XP. Link your Discord to S.V.E.R first ({}/account, sign-in methods); for Twitch or Kick, connect it there too, so we know the channel is yours. Then press a button.", app.config.origin)},
             {"color": 0xe7_4c3c, "title": "Choose your faction", "description": format!("Join the war! Earn points for your team and unlock your faction's ranks.\n\n{} **Myria**: strength and conquest\n{} **Aetheron**: knowledge and strategy\n{} **Glint**: creativity and energy", f("myria"), f("aetheron"), f("glint"))},
@@ -468,10 +504,11 @@ async fn panel(app: App, i: Interaction) -> Res<Value> {
             {"color": 0xff_69b4, "title": "🎂 Set your birthday", "description": "A shout-out and **2× XP** all day on your birthday."}],
         "components": [
             row(vec![link("sver", "⚔️"), link("twitch", "💜"), link("kick", "💚")]),
-            row(vec![faction("myria", 4), faction("aetheron", 1), faction("glint", 2)]),
+            faction_buttons(),
             row(vec![json!({"type": 2, "style": 2, "label": "Free Games", "emoji": {"name": "🎁"}, "custom_id": "panel:freegames"}),
                 json!({"type": 2, "style": 2, "label": "Stream alerts on/off", "emoji": {"name": "📺"}, "custom_id": "panel:alerts"})]),
-            row(vec![json!({"type": 2, "style": 2, "label": "Set my birthday", "emoji": {"name": "🎂"}, "custom_id": "bday:open:panel"})])],
+            row(vec![json!({"type": 2, "style": 2, "label": "Set my birthday", "emoji": {"name": "🎂"}, "custom_id": "bday:open:panel"}),
+                button("Finish the welcome steps", 3, "onb:start".into())])],
         "allowed_mentions": {"parse": []}});
     Ok(private(match send(&app, &to, body).await {
         Some(_) => format!("Role-select panel posted in <#{to}>."),
@@ -576,6 +613,10 @@ pub async fn component(app: &App, i: &Interaction) -> Option<Value> {
             updating(app, i, platforms_chosen);
             ANSWERED
         }
+        "onb:start" => {
+            later(app, i, true, started);
+            ANSWERED
+        }
         "onb:link" => {
             updating(app, i, link_done);
             ANSWERED
@@ -629,7 +670,7 @@ pub async fn minute(app: &App) -> Res<()> {
     rituals::minute(app).await?;
     events::minute(app).await?;
     tools::minute(app).await?;
-    if factions::due("free_games", 30) {
+    if factions::due("free_games", 15) {
         feeds::free_games(app).await?;
     }
     Ok(())

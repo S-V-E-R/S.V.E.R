@@ -44,10 +44,6 @@ async fn fake(
         }
         ("POST", ["users", "@me", "channels"]) => {
             let to: Value = serde_json::from_str(&body).unwrap();
-            // 922 keeps DMs closed once `dms_closed` is set.
-            if to["recipient_id"] == "922" && live(&s, "dms_closed") {
-                return (StatusCode::FORBIDDEN, Json(json!({"code": 50007})));
-            }
             json!({"id": format!("dm-{}", to["recipient_id"].as_str().unwrap())})
         }
         // Twitch, and Kick's token.
@@ -450,7 +446,9 @@ pub async fn exercise(e: &Env) {
     let streaming = json!({"guild_id": "900", "user": {"id": "922"},
         "activities": [{"type": 1, "url": "https://www.twitch.tv/autostream"}]});
     dispatch(&e.app, "PRESENCE_UPDATE", streaming.clone()).await;
-    find(&taken(), &["POST /channels/dm-922/messages", "autostream"]);
+    let c = taken();
+    find(&c, &["<@922>", "autostream", "`/alerts off`"]);
+    none(&c, "dm-922");
     assert_eq!(count("SELECT count(*) FROM discord_stream_accounts WHERE discord_user='922' AND platform_id='t-2'").await, 1);
     // Unlinking while live takes the Now Live role back with it.
     e.sql("UPDATE discord_stream_accounts SET live_since=now() WHERE discord_user='922'")
@@ -663,26 +661,13 @@ pub async fn exercise(e: &Env) {
     find(
         &taken(),
         &[
-            "POST /channels/dm-920/messages",
+            "POST /channels/10/messages",
+            "<@920>",
             "interested in your collab request",
         ],
     );
     let twice = ask("co6", "921", false, 3, respond).await;
     assert!(twice.contains("already said"), "{twice}");
-    // A poster with DMs closed wasn't told, and the answer says so.
-    set_live("dms_closed", true);
-    let posted = ask("co-q1", "922", false, 5, fields("Quiet")).await;
-    assert!(posted.contains("Collab request #"), "{posted}");
-    let quiet: i64 = count("SELECT id FROM discord_collabs WHERE discord_user='922'").await;
-    let respond = json!({"custom_id": format!("collab:respond:{quiet}"), "component_type": 2});
-    let untold = ask("co-q2", "921", false, 3, respond).await;
-    assert!(
-        untold.contains("<@922> has DMs closed") && !untold.contains("has been told"),
-        "{untold}"
-    );
-    e.sql("DELETE FROM discord_collabs WHERE discord_user='922'")
-        .await;
-    set_live("dms_closed", false);
     assert_eq!(count("SELECT count(*) FROM discord_achievements WHERE discord_user='920' AND key='collab_posted'").await, 1);
     let browse = sub(
         "collab",

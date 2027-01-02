@@ -38,11 +38,18 @@ pub(super) async fn warn_case(app: &App, user: &str, by: Option<&str>, reason: &
     .await?;
     strikes(app, user).await
 }
+/// How long a strike counts when staff haven't said: one bad day isn't held against someone for good.
+const STRIKE_DAYS: i64 = 90;
+async fn strike_days(app: &App) -> i32 {
+    home::number(&home::settings(app).await, "strike_days").unwrap_or(STRIKE_DAYS) as i32
+}
+/// A member's strikes that still count: not cleared, and recent enough.
 async fn strikes(app: &App, user: &str) -> Res<i64> {
     Ok(sqlx::query_scalar(
-        "SELECT count(*) FROM discord_cases WHERE user_id=$1 AND action='warn' AND active",
+        "SELECT count(*) FROM discord_cases WHERE user_id=$1 AND action='warn' AND active AND created_at>now()-make_interval(days=>$2)",
     )
     .bind(user)
+    .bind(strike_days(app).await)
     .fetch_one(&app.db)
     .await?)
 }
@@ -707,17 +714,16 @@ pub(super) async fn joined(app: &App, h: &Home, d: &Value) -> Res<bool> {
         .execute(&app.db)
         .await?;
     let made = created(user);
-    note(
-        app,
-        h,
-        "Member joined",
-        0x2E_CC71,
-        format!(
-            "**Member:** <@{user}>\n**Account created:** {}",
-            made.map_or("unknown".into(), ago)
-        ),
-    )
-    .await;
+    let (before, record) = past(app, user).await?;
+    let before = before.map_or(String::new(), |t| {
+        format!("\n**Been here before:** joined {}", ago(t))
+    });
+    let text = format!(
+        "**Member:** {}\n**Account created:** {}{before}{record}",
+        who(&d["user"]),
+        made.map_or("unknown".into(), ago)
+    );
+    member_note(app, h, &d["user"], "Member joined", 0x2E_CC71, text).await;
     let restricted = restricted(app, user).await?;
     if restricted {
         let why = "left while restricted and came back";
@@ -782,7 +788,13 @@ pub(super) async fn joined(app: &App, h: &Home, d: &Value) -> Res<bool> {
     if let (Some(days), Some(made)) = (home::number(&h.s, "new_account_days"), made)
         && Utc::now() - made < Duration::days(days)
     {
-        dm(app, user, json!({"content": "Welcome to the S.V.E.R server! Your account is new, so a moderator will review your access shortly."})).await;
+        if let Some(c) = home::id(&h.s, "welcome") {
+            let body = json!({"content": format!("<@{user}> Welcome! Your account is new, so a moderator will review your access shortly."),
+                "allowed_mentions": {"users": [user]}});
+            if let Some(id) = post(app, &c, body).await {
+                crate::discord::personal::delete_later(app, &c, &id, 3600).await?;
+            }
+        }
         let why = format!("joined with an account created {}", ago(made));
         hold(app, h, user, "New account held", &why).await?;
         return Ok(true);
@@ -794,16 +806,50 @@ pub(super) async fn left(app: &App, h: &Home, d: &Value) -> Res<()> {
         .as_str()
         .filter(|_| d["user"]["bot"] != true)
     {
-        note(
-            app,
-            h,
-            "Member left",
-            0x95_A5A6,
-            format!("**Member:** <@{user}>"),
-        )
-        .await;
+        let (joined, record) = past(app, user).await?;
+        let joined = joined.map_or(String::new(), |t| format!("\n**Joined:** {}", ago(t)));
+        let text = format!("**Member:** {}{joined}{record}", who(&d["user"]));
+        member_note(app, h, &d["user"], "Member left", 0x95_A5A6, text).await;
     }
     Ok(())
+}
+/// A member by mention and name: the mention alone goes blank once they've left.
+fn who(user: &Value) -> String {
+    let id = user["id"].as_str().unwrap_or_default();
+    match user["username"].as_str() {
+        Some(name) => format!("<@{id}> (`{}`)", super::clip(name, 40)),
+        None => format!("<@{id}>"),
+    }
+}
+/// When they last joined, as far as the bot knows, and their moderation record as a line (empty
+/// without one).
+async fn past(app: &App, user: &str) -> Res<(Option<chrono::DateTime<Utc>>, String)> {
+    let joined: Option<Option<chrono::DateTime<Utc>>> =
+        sqlx::query_scalar("SELECT joined_at FROM discord_members WHERE discord_user=$1")
+            .bind(user)
+            .fetch_optional(&app.db)
+            .await?;
+    let actions: i64 = sqlx::query_scalar("SELECT count(*) FROM discord_cases WHERE user_id=$1 AND action IN ('mute','kick','ban','softban')")
+        .bind(user).fetch_one(&app.db).await?;
+    let strikes = strikes(app, user).await?;
+    let record = if strikes + actions == 0 {
+        String::new()
+    } else {
+        format!(
+            "\n**Record:** {strikes} active strike(s), {actions} past mute(s), kick(s) or ban(s)"
+        )
+    };
+    Ok((joined.flatten(), record))
+}
+/// A join or leave in the member log, with their picture and ID.
+async fn member_note(app: &App, h: &Home, user: &Value, title: &str, colour: u32, text: String) {
+    let id = user["id"].as_str().unwrap_or_default();
+    let mut e = embed(title, colour, text);
+    e["footer"] = json!({"text": format!("ID {id}")});
+    if let Some(a) = user["avatar"].as_str() {
+        e["thumbnail"] = json!({"url": format!("https://cdn.discordapp.com/avatars/{id}/{a}.png")});
+    }
+    super::log_in(app, h, "member_log", json!({"embeds": [e]})).await;
 }
 
 /// Someone posted in the ban trap: banned, with a week of their messages deleted. Staff, the mod
@@ -1144,9 +1190,9 @@ type CaseRow = (
 async fn cases(app: &App, user: &str, which: &str) -> Res<Vec<String>> {
     let rows: Vec<CaseRow> = sqlx::query_as(
         "SELECT id,action,reason,moderator_id,created_at,active FROM discord_cases WHERE user_id=$1 AND
-            CASE $2 WHEN 'warnings' THEN action='warn' AND active WHEN 'notes' THEN action='note' ELSE true END
+            CASE $2 WHEN 'warnings' THEN action='warn' AND active AND created_at>now()-make_interval(days=>$3) WHEN 'notes' THEN action='note' ELSE true END
          ORDER BY id DESC LIMIT 15")
-        .bind(user).bind(which).fetch_all(&app.db).await?;
+        .bind(user).bind(which).bind(strike_days(app).await).fetch_all(&app.db).await?;
     Ok(rows
         .into_iter()
         .map(|(id, action, reason, by, at, active)| {
