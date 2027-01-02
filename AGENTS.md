@@ -178,7 +178,7 @@ Several AI sessions land PRs here minutes apart, and anyone fixes anything:
 This repo is public and licensed AGPL-3.0.
 
 - **Everything is public except secrets, anti-abuse tuning and the private files above.** Tuning loads at runtime from private server config; the repo ships safe example values.
-- **Write every commit and PR as if the world reads it.** No secrets, real user data, internal hostnames or server addresses, or tuning values in code, tests, commits, PR text or docs; only deployable config under `infra/` may hold a server path. Pushing publishes, so scan before every push (`gitleaks git --redact .`, or push with `scripts/publish.ps1`).
+- **Write every commit and PR as if the world reads it.** No secrets, real user data, internal hostnames or server addresses, or tuning values in code, tests, commits, PR text or docs; only deployable config under `infra/` may hold a server path. Pushing publishes, so every push is scanned first: run `git config core.hooksPath scripts/hooks` once in each clone (its worktrees share it), and the pre-push hook there stops a push that holds a secret. It fetches gitleaks itself where it's missing. Never skip it with `--no-verify`.
 - **CI's secret scan reads every branch,** so a fake secret on any branch fails every PR. Use obviously fake, low-entropy test values. For a confirmed false positive, add its `commit:path:rule:line` fingerprint to `.gitleaksignore` on main.
 - **The CLA, issue templates and PR template are for outside contributors.** They never slow work Joe asks for: no waiting on reviews or extra approvals.
 - **Dependabot:** merge its patch, minor and GitHub Actions bumps when CI passes. `dependabot-credits.yml` regenerates `/credits` on the branch; if the list is still stale, regenerate it there by hand. A breaking bump (a new major, or a new 0.x minor for a Rust crate) is a normal task, not a click-merge. Dependabot skips `apps/mobile`, Docker images and the Rust toolchain; bump the toolchain in `rust-toolchain.toml`, `.github/workflows/ci.yml` and `infra/api.Dockerfile` together.
@@ -196,6 +196,7 @@ The first S.V.E.R was retired on October 21, 2026; its code is frozen in its own
 - **The helper ships only the API and web containers: their images and `compose.stage.yaml` entries.** Nginx, the media server, backup units, server env files and the Plays runtime change by hand on the server (`nginx -t` before any reload); record each change and its rollback in `docs/OPERATIONS.md`. After a new or changed socket route ships, open a real socket through sver.tv with the site's `Origin` header; health checks don't cover sockets.
 - Back up and verify the database by hand before any production data change outside a release. A dump's sealed data reads back only with its matching `ENCRYPTION_KEY`, which is backed up separately. Never change that key.
 - Nightly backups and their offsite copy must keep working. If you touch the backup script, its lock or its permissions, confirm the next nightly dump and the offsite pull both succeed.
+- `.github/workflows/site-check.yml` and `infra/backup/sver-rebuild-backup-failed.service` tell Joe about an outage or a failed backup in a private Discord channel (`docs/NOTIFICATIONS.md`, "Outage and backup alerts"). Joe gets too much GitHub email: never make a scheduled check report by failing its run, or by commenting.
 - Production secrets and private tuning live in root-only server files outside the release directories, plus a private backup; `docs/OPERATIONS.md` says where. Treat everything in `%USERPROFILE%\SVER-dev\` as secret too. Never put any of it in the repo, a release, a PR or a log; compare by hash, never print it.
 - Passwords, stream keys, tokens (token URLs included) and 2FA setup or recovery values never go in logs.
 
@@ -229,7 +230,7 @@ Adapted from Ponytail (github.com/dietrichgebert/ponytail, MIT). Lazy means effi
 - TypeScript is strict in web and mobile. No `any`: web lint rejects it. If one is unavoidable, disable the rule on that line and say why.
 - Every endpoint validates input and checks permissions.
 - Accessible markup: real buttons and links, labels on inputs, keyboard reachable.
-- UI changes follow `docs/design/README.md`: check each changed page at 1440 px and 390 px beside its mockup and include the screenshots it asks for (say so when your tools can't attach them). To check a web-only change against live data, run `pnpm dev` in `apps/web` with `API_INTERNAL_ORIGIN=https://sver.tv` (signed out, read-only).
+- UI changes follow `docs/design/README.md`: check each changed page at 1440 px and 390 px beside its mockup and link the screenshots it asks for. The Screenshots check (`.github/workflows/screenshots.yml`) takes them for the public pages a PR changes, again on every push; a new public page goes in `PAGES` in `scripts/screenshots.mjs`. It is signed out, so check signed-in pages yourself and say so. To check a web-only change against live data, run `pnpm dev` in `apps/web` with `API_INTERNAL_ORIGIN=https://sver.tv` (signed out, read-only).
 
 ## When a task is done
 
